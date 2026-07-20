@@ -32,7 +32,12 @@
     "typescript-eslint": "^8.65.0",
     "vitest": "^3.2.0",
     "vue-tsc": "^2.2.0",
-    "web-ext": "^9.0.0",
+    "web-ext": "^10.5.0",
     "wxt": "^0.20.0"
+  },
+  "overrides": {
+    "web-ext-run": {
+      "fx-runner": "1.5.0"
+    }
   }
 }
