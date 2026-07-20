@@ -29,14 +29,14 @@ const eligiblePage = {
 describe('reader popup', () => {
   afterEach(() => {
     vi.useRealTimers();
-    vi.clearAllMocks();
+    vi.resetAllMocks();
   });
 
   it('retries page discovery while the AO3 content script starts', async () => {
     vi.useFakeTimers();
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage
-      .mockRejectedValueOnce(new Error('Could not establish connection'))
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(eligiblePage);
     browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
 

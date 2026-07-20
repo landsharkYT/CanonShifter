@@ -37,7 +37,9 @@ async function discoverPage(targetTabId: number): Promise<PageInfo> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      return await browser.tabs.sendMessage(targetTabId, { type: 'page-info' }) as PageInfo;
+      const response = await browser.tabs.sendMessage(targetTabId, { type: 'page-info' }) as PageInfo | undefined;
+      if (!response?.extraction) throw new Error('The AO3 content script returned no page information.');
+      return response;
     } catch (error) {
       lastError = error;
       if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 150));
