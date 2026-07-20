@@ -12,16 +12,18 @@ export default defineContentScript({
     'https://archiveofourown.org/works/*',
     ...(__CANONSHIFTER_E2E__ ? ['http://127.0.0.1/works/*'] : [])
   ],
-  main: async () => {
+  main: async (ctx) => {
     const extraction = await extractAo3Work(
       document,
       location.href,
       __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
     );
     if (extraction.status !== 'eligible') {
-      browser.runtime.onMessage.addListener((message: RuntimeMessage) => message.type === 'page-info'
+      const listener = (message: RuntimeMessage) => message.type === 'page-info'
         ? { extraction, state: 'Source' }
-        : undefined);
+        : undefined;
+      browser.runtime.onMessage.addListener(listener);
+      ctx.onInvalidated(() => browser.runtime.onMessage.removeListener(listener));
       return;
     }
     const story = document.querySelector<HTMLElement>('#chapters .userstuff[role="article"], #chapters .userstuff');
@@ -32,7 +34,7 @@ export default defineContentScript({
 
     // Register before awaiting storage so the popup can query the page while
     // restoration is still in progress.
-    browser.runtime.onMessage.addListener((message: RuntimeMessage) => {
+    const listener = (message: RuntimeMessage) => {
       switch (message.type) {
         case 'page-info': return { extraction, state, saved };
         case 'apply':
@@ -51,6 +53,11 @@ export default defineContentScript({
         case 'set-notes-hidden': renderer.setNotesHidden(message.hidden); return { ok: true };
         default: return undefined;
       }
+    };
+    browser.runtime.onMessage.addListener(listener);
+    ctx.onInvalidated(() => {
+      browser.runtime.onMessage.removeListener(listener);
+      document.querySelector('#canonshifter-indicator')?.remove();
     });
 
     const restored = await browser.runtime.sendMessage({ type: 'restore', extraction }) as {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { extractAo3Work } from '../src/ao3/extract';
+import { Ao3Renderer } from '../src/ao3/render';
 
 function page(markup: string): Document {
   const document = new DOMParser().parseFromString(markup, 'text/html');
@@ -48,5 +49,16 @@ describe('AO3 adapter', () => {
     );
 
     expect(result).toEqual({ status: 'ineligible', reason: 'multi-chapter' });
+  });
+
+  it('keeps one status indicator when a development reload starts a replacement reader', () => {
+    const document = page('<div id="chapters"><div class="userstuff" role="article"><p>Story.</p></div></div>');
+    const story = document.querySelector<HTMLElement>('#chapters .userstuff');
+    expect(story).not.toBeNull();
+
+    new Ao3Renderer(story!, document);
+    new Ao3Renderer(story!, document);
+
+    expect(document.querySelectorAll('#canonshifter-indicator')).toHaveLength(1);
   });
 });

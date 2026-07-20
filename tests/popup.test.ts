@@ -48,10 +48,18 @@ describe('reader popup', () => {
     expect(wrapper.text()).toContain('Transformation instruction');
   });
 
-  it('offers to reload an AO3 tab whose content script is disconnected', async () => {
+  it('reconnects after reloading an AO3 tab whose content script was disconnected', async () => {
     vi.useFakeTimers();
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
-    browserMock.tabs.sendMessage.mockRejectedValue(new Error('Could not establish connection'));
+    browserMock.tabs.sendMessage
+      .mockRejectedValueOnce(new Error('Could not establish connection'))
+      .mockRejectedValueOnce(new Error('Could not establish connection'))
+      .mockRejectedValueOnce(new Error('Could not establish connection'))
+      .mockRejectedValueOnce(new Error('Could not establish connection'))
+      .mockRejectedValueOnce(new Error('Tab is still loading'))
+      .mockResolvedValueOnce(eligiblePage);
+    browserMock.tabs.reload.mockResolvedValue(undefined);
+    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
 
     const wrapper = mount(App);
     await vi.runAllTimersAsync();
@@ -59,6 +67,11 @@ describe('reader popup', () => {
 
     const reload = wrapper.get('[data-testid="reload-ao3"]');
     await reload.trigger('click');
+    await vi.runAllTimersAsync();
+    await flushPromises();
+
     expect(browserMock.tabs.reload).toHaveBeenCalledWith(7);
+    expect(wrapper.text()).toContain('Transformation instruction');
+    expect(wrapper.find('[data-testid="reload-ao3"]').exists()).toBe(false);
   });
 });

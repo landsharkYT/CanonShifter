@@ -33,16 +33,16 @@ onMounted(async () => {
   }
 });
 
-async function discoverPage(targetTabId: number): Promise<PageInfo> {
+async function discoverPage(targetTabId: number, attempts = 4, delayMs = 150): Promise<PageInfo> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       const response = await browser.tabs.sendMessage(targetTabId, { type: 'page-info' }) as PageInfo | undefined;
       if (!response?.extraction) throw new Error('The AO3 content script returned no page information.');
       return response;
     } catch (error) {
       lastError = error;
-      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 150));
+      if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw lastError;
@@ -55,7 +55,18 @@ async function refreshPage(): Promise<void> {
 async function reloadAo3Page(): Promise<void> {
   if (!tabId.value) return;
   error.value = 'Reloading the AO3 page…';
-  await browser.tabs.reload(tabId.value);
+  canReloadAo3.value = false;
+  try {
+    await browser.tabs.reload(tabId.value);
+    page.value = await discoverPage(tabId.value, 40, 250);
+    const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean };
+    paused.value = preferences.paused;
+    notesHidden.value = preferences.notesHidden;
+    error.value = '';
+  } catch {
+    canReloadAo3.value = true;
+    error.value = 'CanonShifter still could not connect after reloading. Reload the extension from about:debugging, then try again.';
+  }
 }
 
 async function generate(): Promise<void> {

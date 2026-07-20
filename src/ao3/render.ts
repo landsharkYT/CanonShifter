@@ -36,6 +36,7 @@ export class Ao3Renderer {
   }
 
   private createIndicator(): void {
+    this.document.querySelector('#canonshifter-indicator')?.remove();
     const host = this.document.createElement('aside');
     host.id = 'canonshifter-indicator';
     const shadow = host.attachShadow({ mode: 'open' });
