@@ -21,11 +21,14 @@ export class OpenAiCompatibleProvider {
   private readonly endpoint: string;
 
   constructor(private readonly config: ProviderSettings, private readonly fetcher: FetchLike = fetch) {
+    if (!isSecureProviderEndpoint(config.baseUrl)) throw new Error('Custom providers must use HTTPS, except keyless loopback endpoints.');
+    if (isLoopbackEndpoint(config.baseUrl) && config.apiKey) throw new Error('Loopback provider configurations must not include an API key.');
     this.endpoint = `${config.baseUrl.replace(/\/+$/u, '')}/chat/completions`;
   }
 
   async testConnection(): Promise<void> {
-    await this.request([{ role: 'user', content: 'Reply with OK.' }], 1);
+    const response = await this.request([{ role: 'user', content: 'Reply with OK.' }], 1);
+    if (typeof response.choices?.[0]?.message?.content !== 'string') throw new Error('Provider returned an incompatible completion response.');
   }
 
   async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal): Promise<{

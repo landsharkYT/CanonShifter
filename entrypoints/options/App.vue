@@ -2,6 +2,7 @@
 import { onMounted, ref } from 'vue';
 import { browser } from 'wxt/browser';
 import type { ProviderModel } from '../../src/provider/client';
+import type { DiagnosticRecord } from '../../src/retention/service';
 
 const baseUrl = ref('https://nano-gpt.com/api/v1');
 const apiKey = ref('');
@@ -11,9 +12,11 @@ const message = ref('');
 const restoring = ref<HTMLInputElement>();
 const acknowledged = ref(false);
 const models = ref<ProviderModel[]>([]);
+const diagnostics = ref<DiagnosticRecord[]>([]);
 
 onMounted(async () => {
   acknowledged.value = (await browser.runtime.sendMessage({ type: 'get-preferences' }) as { onboarded: boolean }).onboarded;
+  diagnostics.value = await browser.runtime.sendMessage({ type: 'get-diagnostics' }) as DiagnosticRecord[];
 });
 
 function provider() {
@@ -68,6 +71,12 @@ async function clearData(): Promise<void> {
   await browser.runtime.sendMessage({ type: 'clear-data' });
   apiKey.value = ''; message.value = 'All CanonShifter data was deleted.';
 }
+
+async function copyDiagnostics(): Promise<void> {
+  diagnostics.value = await browser.runtime.sendMessage({ type: 'get-diagnostics' }) as DiagnosticRecord[];
+  await navigator.clipboard.writeText(JSON.stringify(diagnostics.value, null, 2));
+  message.value = 'Redacted diagnostic report copied.';
+}
 </script>
 
 <template>
@@ -77,16 +86,17 @@ async function clearData(): Promise<void> {
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
     <h2>Provider</h2>
     <label>Base URL <input v-model="baseUrl" type="url" required></label>
-    <label>API key <input v-model="apiKey" type="password" required autocomplete="off"></label>
+    <label>API key <input v-model="apiKey" type="password" autocomplete="off" placeholder="Required except for a keyless local provider"></label>
     <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @change="selectModel"></label>
     <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
     <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
-    <button :disabled="!acknowledged || !baseUrl || !apiKey" @click="loadModels">Load available models</button>
-    <button :disabled="!acknowledged || !baseUrl || !apiKey || !model" @click="testAndSave">Test connection and save</button>
+    <button :disabled="!acknowledged || !baseUrl" @click="loadModels">Load available models</button>
+    <button :disabled="!acknowledged || !baseUrl || !model" @click="testAndSave">Test connection and save</button>
     <h2>Data</h2>
     <button @click="exportBackup">Export credential-free backup</button>
     <input ref="restoring" type="file" accept="application/json" @change="importBackup">
     <button @click="clearData">Delete all CanonShifter data</button>
+    <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
     <p role="status">{{ message }}</p>
   </main>
 </template>

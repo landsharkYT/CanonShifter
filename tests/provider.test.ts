@@ -21,4 +21,13 @@ describe('OpenAI-compatible provider', () => {
     expect(fetcher.mock.calls[0]?.[0]).toBe('https://provider.example/v1/chat/completions');
     expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).max_tokens).toBe(1);
   });
+
+  it('allows a keyless loopback provider but rejects a credential on HTTP loopback', () => {
+    expect(() => new OpenAiCompatibleProvider({
+      baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'local-model', contextLimit: 8000
+    })).not.toThrow();
+    expect(() => new OpenAiCompatibleProvider({
+      baseUrl: 'http://localhost:11434/v1', apiKey: 'secret', model: 'local-model', contextLimit: 8000
+    })).toThrow('must not include an API key');
+  });
 });

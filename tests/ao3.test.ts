@@ -31,6 +31,7 @@ describe('AO3 adapter', () => {
     if (result.status !== 'eligible') return;
     expect(result.workId).toBe('12345');
     expect(result.sourceText).toBe('First story paragraph.\nSecond paragraph.');
+    expect(result.modelText).toBe('First story paragraph.\n[[IMAGE:0]]\nSecond paragraph.');
     expect(result.notes).toEqual(['Beginning author note', 'Ending author note']);
     expect(result.segments).toEqual([
       { kind: 'html', html: '<p>First <em>story</em> paragraph.</p>' },

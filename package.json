@@ -8,6 +8,7 @@
     "build": "wxt build -b firefox",
     "zip": "wxt zip -b firefox",
     "typecheck": "vue-tsc --noEmit",
+    "lint": "eslint src entrypoints tests wxt.config.ts vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint:extension": "web-ext lint --source-dir .output/firefox-mv3"
@@ -17,10 +18,14 @@
     "vue": "^3.5.0"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^24.0.0",
     "@vue/test-utils": "^2.4.6",
+    "eslint": "^9.39.5",
+    "eslint-plugin-vue": "^10.10.0",
     "jsdom": "^26.0.0",
     "typescript": "^5.8.0",
+    "typescript-eslint": "^8.65.0",
     "vitest": "^3.2.0",
     "vue-tsc": "^2.2.0",
     "web-ext": "^9.0.0",

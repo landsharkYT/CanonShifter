@@ -16,12 +16,20 @@ export interface ProviderSettings {
   providerName?: string;
 }
 
+export interface DiagnosticRecord {
+  at: string;
+  category: 'provider' | 'storage' | 'extraction' | 'page';
+  code: string;
+  httpStatus?: number;
+}
+
 interface PersistedState {
   transformations: Record<string, SavedTransformation>;
   provider?: ProviderSettings;
   paused: boolean;
   notesHidden: boolean;
   onboarded: boolean;
+  diagnostics: DiagnosticRecord[];
 }
 
 interface BackupPayload {
@@ -56,7 +64,8 @@ export function createRetentionService(store: KeyValueStore) {
       transformations: {},
       paused: false,
       notesHidden: false,
-      onboarded: false
+      onboarded: false,
+      diagnostics: []
     };
   }
 
@@ -80,7 +89,8 @@ export function createRetentionService(store: KeyValueStore) {
 
     async remove(workId: string): Promise<void> {
       const current = await state();
-      const { [workId]: _removed, ...transformations } = current.transformations;
+      const transformations = { ...current.transformations };
+      delete transformations[workId];
       await persist({ ...current, transformations });
     },
 
@@ -110,10 +120,24 @@ export function createRetentionService(store: KeyValueStore) {
       await persist({ ...(await state()), onboarded });
     },
 
+    async recordDiagnostic(record: Omit<DiagnosticRecord, 'at'>): Promise<void> {
+      const current = await state();
+      await persist({ ...current, diagnostics: [...current.diagnostics, { ...record, at: new Date().toISOString() }].slice(-50) });
+    },
+
+    async diagnostics(): Promise<DiagnosticRecord[]> {
+      return (await state()).diagnostics;
+    },
+
     async exportBackup(): Promise<string> {
       const current = await state();
       const provider = current.provider
-        ? (({ apiKey: _apiKey, ...nonSecret }) => nonSecret)(current.provider)
+        ? {
+            baseUrl: current.provider.baseUrl,
+            model: current.provider.model,
+            contextLimit: current.provider.contextLimit,
+            providerName: current.provider.providerName
+          }
         : undefined;
       const backup: BackupPayload = {
         version: 1,
@@ -134,12 +158,16 @@ export function createRetentionService(store: KeyValueStore) {
       const transformations = Object.fromEntries(parsed.transformations.map((record) => [record.workId, record]));
       await persist({
         transformations,
-        provider: parsed.provider && current.provider
-          ? { ...parsed.provider, apiKey: current.provider.apiKey }
+        // Credentials are deliberately never part of a backup. Preserve the
+        // local credential when there is one; otherwise retain the imported
+        // provider configuration and require the user to enter a key later.
+        provider: parsed.provider
+          ? { ...parsed.provider, apiKey: current.provider?.apiKey ?? '' }
           : current.provider,
         paused: parsed.paused,
         notesHidden: parsed.notesHidden,
-        onboarded: parsed.onboarded
+        onboarded: parsed.onboarded,
+        diagnostics: []
       });
     },
 

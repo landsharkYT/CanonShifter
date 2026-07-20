@@ -20,9 +20,6 @@ export default defineConfig({
         data_collection_permissions: {
           required: ['authenticationInfo', 'websiteContent']
         }
-      },
-      gecko_android: {
-        strict_min_version: '142.0'
       }
     }
   }

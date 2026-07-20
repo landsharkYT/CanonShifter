@@ -30,4 +30,17 @@ describe('retention service', () => {
     expect(JSON.parse(backup).transformations).toHaveLength(1);
     await expect(service.restore('{"version":999}')).rejects.toThrow('Unsupported backup');
   });
+
+  it('imports provider configuration without importing a credential', async () => {
+    const source = createRetentionService(createMemoryStore());
+    await source.saveProvider({ baseUrl: 'https://nano-gpt.com/api/v1', apiKey: 'secret', model: 'test-model', contextLimit: 128000 });
+    const backup = await source.exportBackup();
+
+    const target = createRetentionService(createMemoryStore());
+    await target.restore(backup);
+
+    await expect(target.provider()).resolves.toEqual({
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'test-model', contextLimit: 128000, providerName: undefined
+    });
+  });
 });

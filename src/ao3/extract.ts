@@ -10,6 +10,7 @@ export type Ao3Extraction =
       status: 'eligible';
       workId: string;
       sourceText: string;
+      modelText: string;
       fingerprint: string;
       notes: string[];
       segments: StorySegment[];
@@ -42,11 +43,16 @@ export async function extractAo3Work(document: Document, pageUrl: string): Promi
       .map((segment) => htmlToText(segment.html))
   );
   if (!sourceText) return { status: 'ineligible', reason: 'missing-story-body' };
+  let imageIndex = 0;
+  const modelText = segments.map((segment) => segment.kind === 'image'
+    ? `[[IMAGE:${imageIndex++}]]`
+    : htmlToText(segment.html)).join('\n');
 
   return {
     status: 'eligible',
     workId,
     sourceText,
+    modelText,
     fingerprint: await fingerprintSource([sourceText]),
     notes: [...document.querySelectorAll<HTMLElement>('#chapters .notes')]
       .map((note) => normalizeSource([note.textContent ?? '']))
