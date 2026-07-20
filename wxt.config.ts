@@ -1,4 +1,5 @@
 import { defineConfig } from 'wxt';
+import type { Plugin } from 'vite';
 
 const isE2eBuild = process.env.CANONSHIFTER_E2E === '1';
 
@@ -29,6 +30,31 @@ export default defineConfig({
     }
   },
   vite: () => ({
-    define: { __CANONSHIFTER_E2E__: JSON.stringify(isE2eBuild) }
+    define: { __CANONSHIFTER_E2E__: JSON.stringify(isE2eBuild) },
+    plugins: [bundleInventory()]
   })
 });
+
+function bundleInventory(): Plugin {
+  return {
+    name: 'canonshifter-bundle-inventory',
+    generateBundle(_options, bundle) {
+      const packages = new Set<string>();
+      for (const output of Object.values(bundle)) {
+        if (output.type !== 'chunk') continue;
+        for (const moduleId of Object.keys(output.modules)) {
+          const marker = '/node_modules/';
+          const index = moduleId.lastIndexOf(marker);
+          if (index < 0) continue;
+          const segments = moduleId.slice(index + marker.length).split('/');
+          packages.add(segments[0]?.startsWith('@') ? `${segments[0]}/${segments[1]}` : segments[0]);
+        }
+      }
+      this.emitFile({
+        type: 'asset',
+        fileName: 'canonshifter-bundled-packages.json',
+        source: `${JSON.stringify({ schemaVersion: 1, packages: [...packages].sort() }, null, 2)}\n`
+      });
+    }
+  };
+}

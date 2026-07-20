@@ -24,6 +24,10 @@ export default [
     }
   },
   {
+    files: ['scripts/**'],
+    languageOptions: { globals: globals.node }
+  },
+  {
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       'vue/max-attributes-per-line': 'off',

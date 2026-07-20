@@ -265,6 +265,12 @@ Deferred items require fresh evidence and requirements before implementation.
 - Provider origins are optional host permissions requested only as part of the reader-initiated Test connection action.
 - CanonShifter requests only the configured provider's exact origin at runtime, even when a broader optional HTTPS match pattern must be declared in the manifest.
 - Custom provider endpoints require HTTPS, except loopback HTTP endpoints for local models; loopback configurations must not require an API key.
+- Authenticated provider requests reject redirects. CanonShifter grants only the active provider's Firefox scheme-and-host permission scope, revokes the previous scope when the provider changes or its credential is cleared, and pins requests to the configured base URL because Firefox host permissions cannot restrict ports.
+- Provider credentials remain background-owned in local extension storage, are disclosed as non-vault storage, and never enter content-script messages, diagnostics, or backups. The options page provides a separate credential-clear action.
+- Model-produced and restored markup is reconstructed through a fixed grammar limited to paragraphs, line breaks, headings, emphasis, strong emphasis, block quotes, and horizontal rules. Elements outside that grammar contribute no attributes; executable and foreign-namespace subtrees are discarded.
+- Backup restore treats files as hostile input: backups are at most 10 MiB, contain at most 1,000 transformations and 2 MiB of markup per transformation, use the exact supported schema, contain no credentials or unknown fields, and satisfy all identifier, timestamp, length, and safe-markup constraints before replacement begins.
+- A release is blocked by any known reachable runtime vulnerability, any unknown high- or critical-severity build advisory, an expired exception, a credential/permission review failure, or a hostile-output test failure. Build-only exceptions have an owner, documented reachability assessment, and expiry of no more than 90 days.
+- Release candidates use Node 24.18.0, npm 11.16.0, `npm ci`, a clean Git commit, paired extension/source archives, and a machine-readable report containing tool versions, audit findings, commit, and SHA-256 artifact hashes.
 - Denying a provider-origin permission leaves its settings editable but prevents testing and transformation.
 - Revoking provider-origin permission does not delete credentials, settings, or saved transformations.
 

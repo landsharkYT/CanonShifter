@@ -1,0 +1,3 @@
+# Reconstruct transformed markup with a fixed grammar
+
+CanonShifter will treat all AI-produced text as hostile and reconstruct safe transformed markup using only paragraphs, line breaks, headings, emphasis, strong emphasis, blockquotes, and horizontal rules, preserving no attributes, URLs, styles, executable elements, foreign namespaces, or unknown elements. This deliberately small grammar is easier to audit and test than a configurable general-purpose HTML sanitizer and avoids adding another runtime supply-chain dependency; expanding the grammar requires revisiting this decision and its adversarial test corpus.

@@ -26,14 +26,13 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-preferences': return retention.preferences();
     case 'get-diagnostics': return retention.diagnostics();
     case 'acknowledge-onboarding': await retention.setOnboarded(true); return { ok: true };
-    case 'save-provider': await retention.saveProvider(message.provider); return { ok: true };
-    case 'test-provider':
-      if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
-      if (!(await browser.permissions.contains({ origins: [providerOriginPattern(message.provider.baseUrl)] }))) {
-        throw new Error('Grant provider origin permission from the Test connection button first.');
-      }
-      await new OpenAiCompatibleProvider(message.provider).testConnection();
+    case 'verify-and-save-provider': return verifyAndSaveProvider(message.provider);
+    case 'clear-provider-credential': {
+      const provider = await retention.provider();
+      if (provider) await revokeProviderOrigin(provider.baseUrl);
+      await retention.clearProviderCredential();
       return { ok: true };
+    }
     case 'list-models':
       if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
       if (!(await browser.permissions.contains({ origins: [providerOriginPattern(message.provider.baseUrl)] }))) {
@@ -46,8 +45,21 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       await notifyAo3Tabs({ type: 'forget-saved', workId: message.workId });
       return { ok: true };
     case 'export-backup': return retention.exportBackup();
-    case 'restore-backup': await retention.restore(message.raw); return { ok: true };
-    case 'clear-data': await retention.clearAll(); return { ok: true };
+    case 'restore-backup': {
+      const previous = await retention.provider();
+      await retention.restore(message.raw, async (restored) => {
+        if (previous && (!restored || providerOriginPattern(previous.baseUrl) !== providerOriginPattern(restored.baseUrl))) {
+          await revokeProviderOrigin(previous.baseUrl);
+        }
+      });
+      return { ok: true };
+    }
+    case 'clear-data': {
+      const provider = await retention.provider();
+      if (provider) await revokeProviderOrigin(provider.baseUrl);
+      await retention.clearAll();
+      return { ok: true };
+    }
     case 'set-paused': return setPaused(message.paused);
     case 'transform': return transform(message);
     case 'cancel-transformation': active?.controller.abort(); return { ok: true };
@@ -118,4 +130,27 @@ async function setPaused(paused: boolean): Promise<{ ok: true }> {
 async function notifyAo3Tabs(message: RuntimeMessage): Promise<void> {
   const tabs = await browser.tabs.query({ url: 'https://archiveofourown.org/*' });
   await Promise.all(tabs.flatMap((tab) => tab.id ? [browser.tabs.sendMessage(tab.id, message).catch(() => undefined)] : []));
+}
+
+async function revokeProviderOrigin(baseUrl: string): Promise<void> {
+  await browser.permissions.remove({ origins: [providerOriginPattern(baseUrl)] });
+}
+
+async function verifyAndSaveProvider(provider: Parameters<typeof retention.saveProvider>[0]): Promise<{ ok: true }> {
+  if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
+  const candidateOrigin = providerOriginPattern(provider.baseUrl);
+  if (!(await browser.permissions.contains({ origins: [candidateOrigin] }))) {
+    throw new Error('Grant provider origin permission from the Test connection button first.');
+  }
+  const previous = await retention.provider();
+  const previousOrigin = previous ? providerOriginPattern(previous.baseUrl) : undefined;
+  try {
+    await new OpenAiCompatibleProvider(provider).testConnection();
+    if (previousOrigin && previousOrigin !== candidateOrigin) await browser.permissions.remove({ origins: [previousOrigin] });
+    await retention.saveProvider(provider);
+    return { ok: true };
+  } catch (error) {
+    if (candidateOrigin !== previousOrigin) await browser.permissions.remove({ origins: [candidateOrigin] });
+    throw error;
+  }
 }

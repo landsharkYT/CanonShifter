@@ -61,4 +61,15 @@ describe('AO3 adapter', () => {
 
     expect(document.querySelectorAll('#canonshifter-indicator')).toHaveLength(1);
   });
+
+  it('inserts only reconstructed safe markup into the story body', () => {
+    const document = page('<div id="chapters"><div class="userstuff" role="article"><p>Source.</p></div></div>');
+    const story = document.querySelector<HTMLElement>('#chapters .userstuff');
+    const renderer = new Ao3Renderer(story!, document);
+
+    renderer.apply('<p onclick="steal()">Changed <em>text</em>.</p><svg><script>steal()</script></svg>');
+
+    expect(story?.querySelector('script, svg, [onclick]')).toBeNull();
+    expect(story?.textContent).toBe('Changed text.');
+  });
 });

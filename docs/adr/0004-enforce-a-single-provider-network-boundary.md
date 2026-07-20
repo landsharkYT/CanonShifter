@@ -1,0 +1,3 @@
+# Enforce a single provider network boundary
+
+CanonShifter will request permission only for the active provider's Firefox scheme-and-host match pattern during explicit connection testing, revoke the previous grant when the provider or credential is cleared or replaced, and reject redirects for authenticated model and transformation requests. Firefox match patterns cannot restrict ports, so supporting arbitrary OpenAI-compatible providers requires a broad optional HTTPS declaration and the granted host scope may cover other ports; credential-bearing traffic nevertheless remains pinned to the configured base URL. Providers that redirect must be configured with their final canonical API URL.

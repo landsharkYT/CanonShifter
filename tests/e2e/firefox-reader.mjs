@@ -15,7 +15,7 @@ console.log('Firefox reader E2E: starting local fixture');
 const server = createServer((request, response) => {
   if (request.url === '/works/12345') {
     response.writeHead(200, { 'content-type': 'text/html' });
-    response.end(`<!doctype html><main><div id="workskin"><div id="chapters"><div class="chapter"><div class="preface"><div class="notes">Author note</div></div><div class="userstuff" role="article"><p>Source sentence.</p><img src="/map.png" alt="Map"><p>Source ending.</p></div><div class="notes end">Ending note</div></div></div></div></main>`);
+    response.end(`<!doctype html><html lang="en"><head><title>Fixture work</title></head><body><main><h1>Fixture work</h1><div id="workskin"><div id="chapters"><div class="chapter"><div class="preface"><div class="notes">Author note</div></div><div class="userstuff" role="article"><p>Source sentence.</p><img src="/map.png" alt="Map"><p>Source ending.</p></div><div class="notes end">Ending note</div></div></div></div></main></body></html>`);
     return;
   }
   if (request.url === '/api/v1/chat/completions' && request.method === 'POST') {
@@ -23,7 +23,9 @@ const server = createServer((request, response) => {
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       const parsed = JSON.parse(body);
-      const content = parsed.max_tokens === 1 ? 'OK' : '<p>Transformed sentence.</p>[[IMAGE:0]]<p>Transformed ending.</p>';
+      const content = parsed.max_tokens === 1
+        ? 'OK'
+        : '<p onclick="steal()">Transformed sentence.</p><script>steal()</script><svg><script>steal()</script></svg>[[IMAGE:0]]<p>Transformed ending.</p>';
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 12 } }));
     });
@@ -37,7 +39,6 @@ const fixtureUrl = `http://127.0.0.1:${port}/works/12345`;
 const providerUrl = `http://127.0.0.1:${port}/api/v1`;
 const options = new firefox.Options()
   .addArguments('-headless')
-  .addExtensions(extensionArchive)
   .setPreference('extensions.webextensions.uuids', JSON.stringify({ [extensionId]: extensionUuid }))
   .setPreference('xpinstall.signatures.required', false);
 if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
@@ -48,19 +49,17 @@ try {
   const builder = new Builder().forBrowser('firefox').setFirefoxOptions(options);
   if (process.env.GECKODRIVER_PATH) builder.setFirefoxService(new ServiceBuilder(process.env.GECKODRIVER_PATH));
   driver = await builder.build();
+  await driver.installAddon(extensionArchive, true);
   await driver.manage().setTimeouts({ implicit: 2_000, pageLoad: 10_000, script: 10_000 });
   const browserVersion = (await driver.getCapabilities()).getBrowserVersion();
   assert.ok(Number.parseInt(browserVersion, 10) >= 140, `Firefox 140+ is required; got ${browserVersion}.`);
   console.log(`Firefox reader E2E: browser started (${browserVersion})`);
-  const profilePath = (await driver.getCapabilities()).get('moz:profile');
-  const registeredExtensions = await readFile(`${profilePath}/extensions.json`, 'utf8').catch(() => '');
-  if (!registeredExtensions.includes(extensionId)) {
-    throw new Error('Firefox did not register the unsigned test add-on. Run this test with Firefox Developer Edition or a CI profile that permits temporary unsigned extensions.');
-  }
   await withTimeout(driver.get('about:blank'), 5_000, 'open a control page');
   await withTimeout(driver.get(extensionUrl), 5_000, 'open extension options');
   await driver.wait(until.elementLocated(By.xpath("//button[normalize-space()='I understand']")), 10_000).click();
-  await driver.findElement(By.css('input[type="url"]')).sendKeys(providerUrl);
+  const baseUrlInput = await driver.findElement(By.css('input[type="url"]'));
+  await baseUrlInput.clear();
+  await baseUrlInput.sendKeys(providerUrl);
   await driver.findElement(By.css('input[list="models"]')).sendKeys('fixture-model');
   await driver.findElement(By.xpath("//button[normalize-space()='Test connection and save']")).click();
   await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Provider verified'), 10_000);
@@ -74,11 +73,14 @@ try {
   await assertAccessible(driver, 'reader page');
 
   await driver.switchTo().window(optionsHandle);
-  await transformReader(driver, fixtureUrl);
+  const transformResult = await transformReader(driver, fixtureUrl);
+  assert.deepEqual(transformResult, { ok: true }, `Transformation failed: ${JSON.stringify(transformResult)}`);
 
   await driver.switchTo().window(readerHandle);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
   assert.equal(await driver.findElement(By.css('#chapters .userstuff img')).getAttribute('alt'), 'Map');
+  assert.equal((await driver.findElements(By.css('#chapters .userstuff script, #chapters .userstuff svg, #chapters .userstuff [onclick]'))).length, 0);
+  assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('steal()'), false);
 
   await driver.navigate().refresh();
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
@@ -96,6 +98,11 @@ try {
   console.log('Firefox reader E2E: passed');
 } catch (error) {
   console.error('Firefox reader E2E: failed', error);
+  if (driver) {
+    console.error('Firefox reader E2E: failure URL', await driver.getCurrentUrl().catch(() => 'unavailable'));
+    const statuses = await driver.findElements(By.css('[role="status"]')).catch(() => []);
+    console.error('Firefox reader E2E: status text', await Promise.all(statuses.map((status) => status.getText())).catch(() => []));
+  }
   process.exitCode = 1;
 } finally {
   if (driver) await withTimeout(driver.quit(), 5_000, 'close Firefox').catch((error) => console.error('Firefox reader E2E: cleanup failed', error));
@@ -119,13 +126,14 @@ async function extensionMessage(driver, message) {
 
 async function sendToReader(driver, fixtureUrl, message) {
   return driver.executeAsyncScript((url, runtimeMessage, done) => {
-    browser.tabs.query({ url }).then(([tab]) => browser.tabs.sendMessage(tab.id, runtimeMessage)).then(done).catch((error) => done({ error: error.message }));
+    browser.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === url))
+      .then((tab) => browser.tabs.sendMessage(tab.id, runtimeMessage)).then(done).catch((error) => done({ error: error.message }));
   }, fixtureUrl, message);
 }
 
 async function transformReader(driver, fixtureUrl) {
   return driver.executeAsyncScript((url, done) => {
-    browser.tabs.query({ url }).then(([tab]) => browser.tabs.sendMessage(tab.id, { type: 'page-info' })
+    browser.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === url)).then((tab) => browser.tabs.sendMessage(tab.id, { type: 'page-info' })
       .then((page) => browser.runtime.sendMessage({ type: 'transform', tabId: tab.id, extraction: page.extraction, instruction: 'Rewrite the story.' })))
       .then(done)
       .catch((error) => done({ error: error.message }));

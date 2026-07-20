@@ -67,13 +67,14 @@ function appendSafeNode(document: Document, target: HTMLElement, node: Node): vo
   if (node.nodeType !== Node.ELEMENT_NODE) return;
 
   const element = node as HTMLElement;
-  if (DROP_CONTENT_TAGS.has(element.tagName)) return;
-  if (!ALLOWED_TAGS.has(element.tagName)) {
+  const tagName = element.tagName.toUpperCase();
+  if (DROP_CONTENT_TAGS.has(tagName) || element.namespaceURI !== 'http://www.w3.org/1999/xhtml') return;
+  if (!ALLOWED_TAGS.has(tagName)) {
     for (const child of [...element.childNodes]) appendSafeNode(document, target, child);
     return;
   }
 
-  const safe = document.createElement(element.tagName.toLowerCase());
+  const safe = document.createElement(tagName.toLowerCase());
   for (const child of [...element.childNodes]) appendSafeNode(document, safe, child);
   target.append(safe);
 }

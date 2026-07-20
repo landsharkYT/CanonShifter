@@ -43,4 +43,129 @@ describe('retention service', () => {
       baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'test-model', contextLimit: 128000, providerName: undefined
     });
   });
+
+  it('does not carry a stored credential to a different provider origin during restore', async () => {
+    const service = createRetentionService(createMemoryStore());
+    await service.saveProvider({ baseUrl: 'https://old.example/v1', apiKey: 'old-secret', model: 'old', contextLimit: 8000 });
+    const backup = JSON.stringify({
+      version: 1,
+      transformations: [],
+      provider: { baseUrl: 'https://new.example/v1', model: 'new', contextLimit: 8000 },
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    });
+
+    await service.restore(backup);
+
+    await expect(service.provider()).resolves.toMatchObject({ baseUrl: 'https://new.example/v1', apiKey: '' });
+  });
+
+  it('removes existing provider configuration when the restored backup omits it', async () => {
+    const service = createRetentionService(createMemoryStore());
+    await service.saveProvider({ baseUrl: 'https://old.example/v1', apiKey: 'old-secret', model: 'old', contextLimit: 8000 });
+
+    await service.restore(JSON.stringify({
+      version: 1,
+      transformations: [],
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    }));
+
+    await expect(service.provider()).resolves.toBeUndefined();
+  });
+
+  it('clears only the provider credential', async () => {
+    const service = createRetentionService(createMemoryStore());
+    await service.saveProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    });
+    await service.save(record);
+
+    await service.clearProviderCredential();
+
+    await expect(service.provider()).resolves.toEqual({
+      baseUrl: 'https://provider.example/v1', apiKey: '', model: 'fiction-model', contextLimit: 8000
+    });
+    await expect(service.forSource(record.workId, record.sourceFingerprint)).resolves.toMatchObject({ status: 'saved' });
+  });
+
+  it('rejects a backup containing unknown or credential-like fields', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const backup = JSON.stringify({
+      version: 1,
+      transformations: [{ ...record, apiKey: 'must-not-import' }],
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    });
+
+    await expect(service.restore(backup)).rejects.toThrow('Unsupported backup');
+  });
+
+  it('rejects duplicate work IDs and insecure imported provider endpoints', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const base = { version: 1, paused: false, notesHidden: false, onboarded: true };
+
+    await expect(service.restore(JSON.stringify({ ...base, transformations: [record, record] }))).rejects.toThrow('Unsupported backup');
+    await expect(service.restore(JSON.stringify({
+      ...base,
+      transformations: [],
+      provider: { baseUrl: 'http://provider.example/v1', model: 'model', contextLimit: 8000 }
+    }))).rejects.toThrow('Unsupported backup');
+  });
+
+  it('rejects a backup larger than 10 MiB before parsing it', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const oversized = JSON.stringify({
+      version: 1,
+      transformations: [],
+      paused: false,
+      notesHidden: false,
+      onboarded: true,
+      padding: 'x'.repeat(10 * 1024 * 1024)
+    });
+
+    await expect(service.restore(oversized)).rejects.toThrow('Backup exceeds 10 MiB limit');
+  });
+
+  it('rejects imported transformed markup that is not already safe', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const backup = JSON.stringify({
+      version: 1,
+      transformations: [{ ...record, transformedHtml: '<p onclick="steal()">Changed.</p>' }],
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    });
+
+    await expect(service.restore(backup)).rejects.toThrow('Unsupported backup');
+  });
+
+  it('rejects a backup containing more than 1,000 transformations', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const backup = JSON.stringify({
+      version: 1,
+      transformations: Array.from({ length: 1001 }, (_, index) => ({ ...record, workId: String(index + 1) })),
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    });
+
+    await expect(service.restore(backup)).rejects.toThrow('Unsupported backup');
+  });
+
+  it('rejects transformed markup larger than 2 MiB in one record', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const backup = JSON.stringify({
+      version: 1,
+      transformations: [{ ...record, transformedHtml: `<p>${'x'.repeat(2 * 1024 * 1024)}</p>` }],
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    });
+
+    await expect(service.restore(backup)).rejects.toThrow('Unsupported backup');
+  });
 });

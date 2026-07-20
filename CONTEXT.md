@@ -24,6 +24,10 @@ _Avoid_: Disabled, deleted, turned off
 AI-produced story text displayed locally in place of source text without changing the publishing site.
 _Avoid_: New original, published revision
 
+**Safe transformed markup**:
+The reconstructive markup format permitted for transformed text: a fixed set of structural and emphasis elements with no attributes, URLs, styles, executable elements, foreign namespaces, or unknown elements.
+_Avoid_: Sanitized HTML, trusted AI output
+
 **Supported page**:
 A publicly accessible, single-chapter AO3 work page whose story body CanonShifter can identify with sufficient confidence to transform safely.
 _Avoid_: Any webpage, compatible website
@@ -60,6 +64,30 @@ _Avoid_: CanonShifter server, AI backend
 The base URL, credential, model identifier, and context limit that tell CanonShifter which OpenAI-compatible AI provider to call safely.
 _Avoid_: Provider integration, account
 
+**Provider credential**:
+The reader-supplied secret used to authenticate directly with an AI provider, retained in local extension storage for convenience but excluded from backups, diagnostics, content-script messages, and other retained records.
+_Avoid_: CanonShifter key, encrypted key
+
+**Active provider origin**:
+The single Firefox permission scope for the configured provider's scheme and host. Firefox match patterns cannot restrict ports, so credential-bearing requests remain pinned to the configured base URL and reject redirects; replacing or clearing the active provider revokes the previous scope.
+_Avoid_: Allowed websites, provider allowlist
+
 **Backup**:
-A versioned, credential-free snapshot of CanonShifter's retained transformations, non-secret configuration, and preferences that can replace local extension data during restore.
+A bounded, strictly validated, credential-free snapshot of CanonShifter's retained transformations, non-secret configuration, and preferences that can replace local extension data during restore. Imported backups are untrusted and must already conform to the safe transformed-markup grammar.
 _Avoid_: Story export, synchronization
+
+**Release-security baseline**:
+The minimum evidence required before publishing CanonShifter: no known reachable vulnerability of any severity in shipped extension code, documented acceptance of build-only vulnerabilities, reviewed protection of provider credentials and permissions, and tested sanitization of AI-produced content before DOM insertion.
+_Avoid_: Zero audit findings, security complete
+
+**Accepted build-time vulnerability**:
+A known dependency advisory that is absent from the packaged extension, receives no untrusted input in the release workflow, has no safe maintained fix, and is documented with a reachability assessment, owner, and expiration no more than 90 days away. Renewal requires a fresh assessment, and every release reviews the acceptance.
+_Avoid_: Ignored vulnerability, harmless advisory
+
+**Release-security gate**:
+The automated and manual checks that demonstrate a build meets the release-security baseline, rejecting unknown high- or critical-severity advisories and expired vulnerability acceptances before publication.
+_Avoid_: Audit script, security checklist
+
+**Release build**:
+A clean, reproducible build from one identified commit and pinned Node, npm, and lockfile inputs, producing extension and source archives accompanied by artifact hashes, verification results, and vulnerability-acceptance evidence.
+_Avoid_: Production build, ZIP command

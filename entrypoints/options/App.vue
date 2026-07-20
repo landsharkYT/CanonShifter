@@ -27,8 +27,7 @@ async function testAndSave(): Promise<void> {
   message.value = 'Testing connection… this may incur a small provider charge.';
   try {
     await requestProviderPermission();
-    await browser.runtime.sendMessage({ type: 'test-provider', provider: provider() });
-    await browser.runtime.sendMessage({ type: 'save-provider', provider: provider() });
+    await browser.runtime.sendMessage({ type: 'verify-and-save-provider', provider: provider() });
     message.value = 'Provider verified and saved locally.';
   } catch (error) { message.value = error instanceof Error ? error.message : 'Connection failed.'; }
 }
@@ -81,6 +80,12 @@ async function clearData(): Promise<void> {
   apiKey.value = ''; message.value = 'All CanonShifter data was deleted.';
 }
 
+async function clearApiKey(): Promise<void> {
+  await browser.runtime.sendMessage({ type: 'clear-provider-credential' });
+  apiKey.value = '';
+  message.value = 'Provider credential cleared. Other settings and transformations were kept.';
+}
+
 async function copyDiagnostics(): Promise<void> {
   diagnostics.value = await browser.runtime.sendMessage({ type: 'get-diagnostics' }) as DiagnosticRecord[];
   await navigator.clipboard.writeText(JSON.stringify(diagnostics.value, null, 2));
@@ -102,10 +107,11 @@ async function copyDiagnostics(): Promise<void> {
       <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
       <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
       <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
+      <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>
       <p role="status" aria-live="polite">{{ message }}</p>
       <h2>Data</h2>
       <button @click="exportBackup">Export credential-free backup</button>
-      <input ref="restoring" type="file" accept="application/json" @change="importBackup">
+      <label>Restore backup <input ref="restoring" type="file" accept="application/json" @change="importBackup"></label>
       <button @click="clearData">Delete all CanonShifter data</button>
       <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
     </template>

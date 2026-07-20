@@ -13,8 +13,8 @@ export type RuntimeMessage =
   | { type: 'get-diagnostics' }
   | { type: 'acknowledge-onboarding' }
   | { type: 'set-paused'; paused: boolean }
-  | { type: 'save-provider'; provider: ProviderSettings }
-  | { type: 'test-provider'; provider: ProviderSettings }
+  | { type: 'verify-and-save-provider'; provider: ProviderSettings }
+  | { type: 'clear-provider-credential' }
   | { type: 'list-models'; provider: ProviderSettings }
   | { type: 'transform'; extraction: Extract<Ao3Extraction, { status: 'eligible' }>; instruction: string; tabId: number }
   | { type: 'cancel-transformation' }

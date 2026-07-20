@@ -3,23 +3,31 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "npm@11.16.0",
+  "engines": {
+    "node": "24.x",
+    "npm": "11.16.x"
+  },
   "scripts": {
     "dev": "wxt -b firefox",
     "build": "wxt build -b firefox",
     "zip": "wxt zip -b firefox",
     "typecheck": "vue-tsc --noEmit",
-    "lint": "eslint src entrypoints tests wxt.config.ts vitest.config.ts",
+    "lint": "eslint src entrypoints tests scripts wxt.config.ts vitest.config.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "build:e2e": "CANONSHIFTER_E2E=1 wxt zip -b firefox",
     "test:e2e": "npm run build:e2e && node tests/e2e/firefox-reader.mjs",
-    "lint:extension": "web-ext lint --source-dir .output/firefox-mv3"
+    "lint:extension": "web-ext lint --source-dir .output/firefox-mv3",
+    "verify": "npm run lint && npm test && npm run typecheck && npm run build && npm run lint:extension",
+    "security:check": "npm run verify && npm run zip && node scripts/security-check.mjs",
+    "release:check": "npm ci && npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"
   },
   "dependencies": {
-    "@wxt-dev/module-vue": "^1.0.0",
     "vue": "^3.5.0"
   },
   "devDependencies": {
+    "@wxt-dev/module-vue": "^1.0.0",
     "@eslint/js": "^9.39.5",
     "@types/node": "^24.0.0",
     "@vue/test-utils": "^2.4.6",

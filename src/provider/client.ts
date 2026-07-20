@@ -46,6 +46,7 @@ export class OpenAiCompatibleProvider {
 
   async listModels(): Promise<ProviderModel[]> {
     const response = await this.fetcher(`${this.config.baseUrl.replace(/\/+$/u, '')}/models?detailed=true`, {
+      redirect: 'error',
       headers: { authorization: `Bearer ${this.config.apiKey}` }
     });
     const payload = await response.json() as { data?: Array<{ id?: string; name?: string; context_length?: number; pricing?: { prompt?: number; completion?: number } }> };
@@ -64,6 +65,7 @@ export class OpenAiCompatibleProvider {
   private async request(messages: ChatMessage[], maxTokens: number, signal?: AbortSignal): Promise<ChatResponse> {
     const response = await this.fetcher(this.endpoint, {
       method: 'POST',
+      redirect: 'error',
       signal,
       headers: {
         'content-type': 'application/json',
@@ -95,5 +97,5 @@ export function isSecureProviderEndpoint(baseUrl: string): boolean {
 
 export function providerOriginPattern(baseUrl: string): string {
   const url = new URL(baseUrl);
-  return `${url.protocol}//${url.host}/*`;
+  return `${url.protocol}//${url.hostname}/*`;
 }

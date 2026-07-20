@@ -1,0 +1,3 @@
+# Retain provider credentials in local extension storage
+
+CanonShifter V1 will retain the reader's provider credential in Firefox local extension storage, disclose that this storage is not a dedicated secrets vault, and provide independent credential clearing while excluding the credential from backups, diagnostics, errors, and content-script messages. Requiring re-entry after every browser restart would materially harm normal use, while application-level encryption without an OS-backed key vault would store the decryption capability beside the ciphertext and create misleading security theater; provider communication remains owned by the background entry point.

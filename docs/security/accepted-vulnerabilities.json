@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "acceptances": [
+    { "id": "GHSA-xcpc-8h2w-3j85", "package": "adm-zip", "owner": "landsharkYT", "accepted": "2026-07-20", "expires": "2026-10-18" },
+    { "id": "GHSA-395f-4hp3-45gv", "package": "shell-quote", "owner": "landsharkYT", "accepted": "2026-07-20", "expires": "2026-10-18" },
+    { "id": "GHSA-ph9p-34f9-6g65", "package": "tmp", "owner": "landsharkYT", "accepted": "2026-07-20", "expires": "2026-10-18" },
+    { "id": "GHSA-g7r4-m6w7-qqqr", "package": "esbuild", "owner": "landsharkYT", "accepted": "2026-07-20", "expires": "2026-10-18" },
+    { "id": "GHSA-w5hq-g745-h8pq", "package": "uuid", "owner": "landsharkYT", "accepted": "2026-07-20", "expires": "2026-10-18" }
+  ]
+}

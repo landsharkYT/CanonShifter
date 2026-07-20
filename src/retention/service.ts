@@ -1,3 +1,5 @@
+import { sanitizeTransformedHtml } from '../transformation/service';
+
 export interface SavedTransformation {
   workId: string;
   sourceFingerprint: string;
@@ -48,6 +50,8 @@ export interface KeyValueStore {
 }
 
 const STATE_KEY = 'canonshifter-state-v1';
+const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+const MAX_TRANSFORMED_MARKUP_BYTES = 2 * 1024 * 1024;
 
 export function createMemoryStore(): KeyValueStore {
   const values = new Map<string, unknown>();
@@ -103,6 +107,12 @@ export function createRetentionService(store: KeyValueStore) {
       return (await state()).provider;
     },
 
+    async clearProviderCredential(): Promise<void> {
+      const current = await state();
+      if (!current.provider) return;
+      await persist({ ...current, provider: { ...current.provider, apiKey: '' } });
+    },
+
     async setPaused(paused: boolean): Promise<void> {
       await persist({ ...(await state()), paused });
     },
@@ -150,20 +160,28 @@ export function createRetentionService(store: KeyValueStore) {
       return JSON.stringify(backup, null, 2);
     },
 
-    async restore(raw: string): Promise<void> {
+    async restore(raw: string, beforePersist?: (provider: ProviderSettings | undefined) => Promise<void>): Promise<void> {
+      if (new TextEncoder().encode(raw).byteLength > MAX_BACKUP_BYTES) throw new Error('Backup exceeds 10 MiB limit');
       let parsed: unknown;
       try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid backup JSON'); }
       if (!isBackup(parsed)) throw new Error('Unsupported backup');
       const current = await state();
       const transformations = Object.fromEntries(parsed.transformations.map((record) => [record.workId, record]));
+      const provider = parsed.provider
+        ? {
+            ...parsed.provider,
+            apiKey: current.provider && providerOrigin(current.provider.baseUrl) === providerOrigin(parsed.provider.baseUrl)
+              ? current.provider.apiKey
+              : ''
+          }
+        : undefined;
+      await beforePersist?.(provider);
       await persist({
         transformations,
         // Credentials are deliberately never part of a backup. Preserve the
         // local credential when there is one; otherwise retain the imported
         // provider configuration and require the user to enter a key later.
-        provider: parsed.provider
-          ? { ...parsed.provider, apiKey: current.provider?.apiKey ?? '' }
-          : current.provider,
+        provider,
         paused: parsed.paused,
         notesHidden: parsed.notesHidden,
         onboarded: parsed.onboarded,
@@ -176,7 +194,82 @@ export function createRetentionService(store: KeyValueStore) {
 }
 
 function isBackup(value: unknown): value is BackupPayload {
-  if (!value || typeof value !== 'object') return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['version', 'transformations', 'provider', 'paused', 'notesHidden', 'onboarded'])) return false;
   const backup = value as Partial<BackupPayload>;
-  return backup.version === 1 && Array.isArray(backup.transformations) && typeof backup.paused === 'boolean' && typeof backup.notesHidden === 'boolean' && typeof backup.onboarded === 'boolean';
+  return backup.version === 1
+    && Array.isArray(backup.transformations)
+    && backup.transformations.length <= 1000
+    && new Set(backup.transformations.map((record) => isRecord(record) ? record.workId : undefined)).size === backup.transformations.length
+    && backup.transformations.every(isSavedTransformation)
+    && (backup.provider === undefined || isBackupProvider(backup.provider))
+    && typeof backup.paused === 'boolean'
+    && typeof backup.notesHidden === 'boolean'
+    && typeof backup.onboarded === 'boolean';
+}
+
+function isSavedTransformation(value: unknown): value is SavedTransformation {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt'])) return false;
+  return typeof value.workId === 'string'
+    && /^\d{1,32}$/u.test(value.workId)
+    && typeof value.sourceFingerprint === 'string'
+    && /^[a-f\d]{64}$/u.test(value.sourceFingerprint)
+    && typeof value.transformedHtml === 'string'
+    && byteLength(value.transformedHtml) <= MAX_TRANSFORMED_MARKUP_BYTES
+    && sanitizeTransformedHtml(value.transformedHtml) === value.transformedHtml
+    && typeof value.instruction === 'string'
+    && value.instruction.length <= 10_000
+    && typeof value.provider === 'string'
+    && value.provider.length <= 1000
+    && typeof value.model === 'string'
+    && value.model.length <= 1000
+    && typeof value.createdAt === 'string'
+    && isIsoTimestamp(value.createdAt);
+}
+
+function isBackupProvider(value: unknown): value is Omit<ProviderSettings, 'apiKey'> {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'model', 'contextLimit', 'providerName'])) return false;
+  return typeof value.baseUrl === 'string'
+    && value.baseUrl.length <= 2048
+    && isSecureProviderUrl(value.baseUrl)
+    && typeof value.model === 'string'
+    && value.model.length > 0
+    && value.model.length <= 1000
+    && typeof value.contextLimit === 'number'
+    && Number.isInteger(value.contextLimit)
+    && value.contextLimit >= 256
+    && value.contextLimit <= 10_000_000
+    && (value.providerName === undefined || (typeof value.providerName === 'string' && value.providerName.length <= 1000));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasOnlyKeys(value: Record<string, unknown>, allowed: string[]): boolean {
+  const allowedKeys = new Set(allowed);
+  return Object.keys(value).every((key) => allowedKeys.has(key));
+}
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function isIsoTimestamp(value: string): boolean {
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value;
+}
+
+function providerOrigin(baseUrl: string): string {
+  return new URL(baseUrl).origin;
+}
+
+function isSecureProviderUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    if (url.username || url.password) return false;
+    return url.protocol === 'https:'
+      || (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname));
+  } catch {
+    return false;
+  }
 }
