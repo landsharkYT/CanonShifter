@@ -29,7 +29,9 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'save-provider': await retention.saveProvider(message.provider); return { ok: true };
     case 'test-provider':
       if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
-      await ensureProviderPermission(message.provider.baseUrl);
+      if (!(await browser.permissions.contains({ origins: [providerOriginPattern(message.provider.baseUrl)] }))) {
+        throw new Error('Grant provider origin permission from the Test connection button first.');
+      }
       await new OpenAiCompatibleProvider(message.provider).testConnection();
       return { ok: true };
     case 'list-models':
@@ -104,13 +106,6 @@ async function transform(message: Extract<RuntimeMessage, { type: 'transform' }>
   } finally {
     active = undefined;
   }
-}
-
-async function ensureProviderPermission(baseUrl: string): Promise<void> {
-  const origin = providerOriginPattern(baseUrl);
-  if (await browser.permissions.contains({ origins: [origin] })) return;
-  const granted = await browser.permissions.request({ origins: [origin] });
-  if (!granted) throw new Error('Provider origin permission was not granted.');
 }
 
 async function setPaused(paused: boolean): Promise<{ ok: true }> {

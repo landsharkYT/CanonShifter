@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { browser } from 'wxt/browser';
-import type { ProviderModel } from '../../src/provider/client';
+import { providerOriginPattern, type ProviderModel } from '../../src/provider/client';
 import type { DiagnosticRecord } from '../../src/retention/service';
 
 const baseUrl = ref('https://nano-gpt.com/api/v1');
@@ -26,10 +26,19 @@ function provider() {
 async function testAndSave(): Promise<void> {
   message.value = 'Testing connection… this may incur a small provider charge.';
   try {
+    await requestProviderPermission();
     await browser.runtime.sendMessage({ type: 'test-provider', provider: provider() });
     await browser.runtime.sendMessage({ type: 'save-provider', provider: provider() });
     message.value = 'Provider verified and saved locally.';
   } catch (error) { message.value = error instanceof Error ? error.message : 'Connection failed.'; }
+}
+
+async function requestProviderPermission(): Promise<void> {
+  const origin = providerOriginPattern(baseUrl.value.trim());
+  const granted = await browser.permissions.request({ origins: [origin] });
+  if (!granted && !(await browser.permissions.contains({ origins: [origin] }))) {
+    throw new Error('Provider origin permission was not granted.');
+  }
 }
 
 async function loadModels(): Promise<void> {
@@ -92,12 +101,12 @@ async function copyDiagnostics(): Promise<void> {
     <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
     <button :disabled="!acknowledged || !baseUrl" @click="loadModels">Load available models</button>
     <button :disabled="!acknowledged || !baseUrl || !model" @click="testAndSave">Test connection and save</button>
+    <p role="status" aria-live="polite">{{ message }}</p>
     <h2>Data</h2>
     <button @click="exportBackup">Export credential-free backup</button>
     <input ref="restoring" type="file" accept="application/json" @change="importBackup">
     <button @click="clearData">Delete all CanonShifter data</button>
     <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
-    <p role="status">{{ message }}</p>
   </main>
 </template>
 
