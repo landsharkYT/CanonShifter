@@ -3,8 +3,10 @@ import vue from '@vitejs/plugin-vue';
 
 export default defineConfig({
   plugins: [vue()],
+  define: { __CANONSHIFTER_E2E__: 'false' },
   test: {
     environment: 'jsdom',
+    environmentOptions: { jsdom: { url: 'https://archiveofourown.org/' } },
     include: ['tests/**/*.test.ts']
   }
 });

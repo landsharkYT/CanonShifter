@@ -20,7 +20,7 @@ export default defineContentScript({
     );
     if (extraction.status !== 'eligible') {
       const listener = (message: RuntimeMessage) => message.type === 'page-info'
-        ? { extraction, state: 'Source' }
+        ? Promise.resolve({ extraction, state: 'Source' as const })
         : undefined;
       browser.runtime.onMessage.addListener(listener);
       ctx.onInvalidated(() => browser.runtime.onMessage.removeListener(listener));
@@ -36,21 +36,21 @@ export default defineContentScript({
     // restoration is still in progress.
     const listener = (message: RuntimeMessage) => {
       switch (message.type) {
-        case 'page-info': return { extraction, state, saved };
+        case 'page-info': return Promise.resolve({ extraction, state, saved });
         case 'apply':
           renderer.apply(message.html, message.unsaved ? 'Unsaved' : 'Transformed');
           if (message.saved) saved = message.saved;
           state = message.unsaved ? 'Unsaved' : 'Transformed';
-          return { ok: true };
-        case 'apply-state': renderer.setState(message.state); state = message.state; return { ok: true };
-        case 'restore-source': renderer.restore(); state = 'Source'; return { ok: true };
+          return Promise.resolve({ ok: true });
+        case 'apply-state': renderer.setState(message.state); state = message.state; return Promise.resolve({ ok: true });
+        case 'restore-source': renderer.restore(); state = 'Source'; return Promise.resolve({ ok: true });
         case 'restore-saved':
           if (saved && state !== 'Stale') { renderer.apply(saved.transformedHtml); state = 'Transformed'; }
-          return { ok: true };
+          return Promise.resolve({ ok: true });
         case 'forget-saved':
           if (saved?.workId === message.workId) saved = undefined;
-          return { ok: true };
-        case 'set-notes-hidden': renderer.setNotesHidden(message.hidden); return { ok: true };
+          return Promise.resolve({ ok: true });
+        case 'set-notes-hidden': renderer.setNotesHidden(message.hidden); return Promise.resolve({ ok: true });
         default: return undefined;
       }
     };
