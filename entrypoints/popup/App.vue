@@ -1,0 +1,84 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import { browser } from 'wxt/browser';
+import type { PageInfo } from '../../src/messages';
+
+const page = ref<PageInfo | null>(null);
+const tabId = ref<number>();
+const instruction = ref('');
+const error = ref('');
+const busy = ref(false);
+const paused = ref(false);
+const notesHidden = ref(false);
+
+const eligible = computed(() => page.value?.extraction.status === 'eligible');
+const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
+const estimate = computed(() => extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0);
+
+onMounted(async () => {
+  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) return;
+  tabId.value = tab.id;
+  try {
+    page.value = await browser.tabs.sendMessage(tab.id, { type: 'page-info' }) as PageInfo;
+    const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean };
+    paused.value = preferences.paused;
+    notesHidden.value = preferences.notesHidden;
+  } catch {
+    error.value = 'Open a publicly accessible, single-chapter AO3 work to use CanonShifter.';
+  }
+});
+
+async function generate(): Promise<void> {
+  if (!tabId.value || !page.value || page.value.extraction.status !== 'eligible' || !instruction.value.trim()) return;
+  busy.value = true;
+  error.value = '';
+  const result = await browser.runtime.sendMessage({ type: 'transform', tabId: tabId.value, extraction: page.value.extraction, instruction: instruction.value.trim() }) as { ok: boolean; error?: string };
+  busy.value = false;
+  if (!result.ok) error.value = result.error ?? 'Transformation failed.';
+}
+
+async function togglePaused(): Promise<void> {
+  paused.value = !paused.value;
+  await browser.runtime.sendMessage({ type: 'set-paused', paused: paused.value });
+}
+
+async function toggleNotes(): Promise<void> {
+  notesHidden.value = !notesHidden.value;
+  await browser.runtime.sendMessage({ type: 'set-notes-hidden', hidden: notesHidden.value });
+  if (tabId.value) await browser.tabs.sendMessage(tabId.value, { type: 'set-notes-hidden', hidden: notesHidden.value });
+}
+
+async function showSource(): Promise<void> {
+  if (tabId.value) await browser.tabs.sendMessage(tabId.value, { type: 'restore-source' });
+}
+</script>
+
+<template>
+  <main>
+    <header><h1>CanonShifter</h1><button @click="togglePaused">{{ paused ? 'Resume' : 'Pause' }}</button></header>
+    <p v-if="error" class="error">{{ error }}</p>
+    <template v-else-if="eligible">
+      <p class="status">{{ page?.state }}</p>
+      <button @click="showSource">Show source</button>
+      <label><input type="checkbox" :checked="notesHidden" @change="toggleNotes"> Hide author notes</label>
+      <div class="presets">
+        <button @click="instruction = 'Remove clear author intrusions, including update messages, apologies, review requests, and author-to-reader asides. Preserve intentional narrator and character fourth-wall breaks.'">Remove author intrusions</button>
+        <button @click="instruction = 'Soften the reader-selected content below with non-explicit summary or fade-to-black treatment while preserving plot consequences. Content to avoid: '">Soften selected content</button>
+      </div>
+      <label for="instruction">Transformation instruction</label>
+      <textarea id="instruction" v-model="instruction" rows="5" placeholder="Describe the change you want"></textarea>
+      <p class="estimate">Estimated input: {{ estimate }} tokens. Cost unknown—check your provider.</p>
+      <button class="primary" :disabled="busy || paused || !instruction.trim()" @click="generate">{{ busy ? 'Generating…' : 'Generate' }}</button>
+      <a href="/options.html" target="_blank">Settings, provider, backups</a>
+    </template>
+    <p v-else>Open a supported AO3 work.</p>
+  </main>
+</template>
+
+<style>
+:global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
+main { display: grid; gap: .7rem; padding: 1rem; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea { font: inherit; } button { cursor: pointer; } textarea { resize: vertical; } .presets { display: grid; gap: .4rem; } .primary { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .error { color: #8a1f11; } .status, .estimate { margin: 0; color: #63584e; font-size: .9rem; }
+</style>

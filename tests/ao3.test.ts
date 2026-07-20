@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'vitest';
+import { extractAo3Work } from '../src/ao3/extract';
+
+function page(markup: string): Document {
+  const document = new DOMParser().parseFromString(markup, 'text/html');
+  return document;
+}
+
+describe('AO3 adapter', () => {
+  it('extracts the story body while keeping notes and images outside model input', async () => {
+    const result = await extractAo3Work(
+      page(`
+        <div id="workskin">
+          <div id="chapters">
+            <div class="chapter">
+              <div class="preface"><div class="notes">Beginning author note</div></div>
+              <div class="userstuff" role="article">
+                <p>First <em>story</em> paragraph.</p>
+                <img src="https://cdn.example/image.png" alt="A map">
+                <p>Second paragraph.</p>
+              </div>
+              <div class="notes end">Ending author note</div>
+            </div>
+          </div>
+        </div>
+      `),
+      'https://archiveofourown.org/works/12345?view_adult=true'
+    );
+
+    expect(result.status).toBe('eligible');
+    if (result.status !== 'eligible') return;
+    expect(result.workId).toBe('12345');
+    expect(result.sourceText).toBe('First story paragraph.\nSecond paragraph.');
+    expect(result.notes).toEqual(['Beginning author note', 'Ending author note']);
+    expect(result.segments).toEqual([
+      { kind: 'html', html: '<p>First <em>story</em> paragraph.</p>' },
+      { kind: 'image', src: 'https://cdn.example/image.png', alt: 'A map' },
+      { kind: 'html', html: '<p>Second paragraph.</p>' }
+    ]);
+    expect(result.fingerprint).toHaveLength(64);
+  });
+
+  it('rejects a multi-chapter work', async () => {
+    const result = await extractAo3Work(
+      page('<div id="chapters"><div class="chapter"></div><div class="chapter"></div></div>'),
+      'https://archiveofourown.org/works/12345'
+    );
+
+    expect(result).toEqual({ status: 'ineligible', reason: 'multi-chapter' });
+  });
+});

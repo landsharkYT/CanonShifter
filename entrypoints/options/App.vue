@@ -1,0 +1,96 @@
+<script setup lang="ts">
+import { onMounted, ref } from 'vue';
+import { browser } from 'wxt/browser';
+import type { ProviderModel } from '../../src/provider/client';
+
+const baseUrl = ref('https://nano-gpt.com/api/v1');
+const apiKey = ref('');
+const model = ref('');
+const contextLimit = ref(128000);
+const message = ref('');
+const restoring = ref<HTMLInputElement>();
+const acknowledged = ref(false);
+const models = ref<ProviderModel[]>([]);
+
+onMounted(async () => {
+  acknowledged.value = (await browser.runtime.sendMessage({ type: 'get-preferences' }) as { onboarded: boolean }).onboarded;
+});
+
+function provider() {
+  return { baseUrl: baseUrl.value.trim(), apiKey: apiKey.value, model: model.value.trim(), contextLimit: Number(contextLimit.value), providerName: baseUrl.value.includes('nano-gpt.com') ? 'NanoGPT' : 'Custom OpenAI-compatible provider' };
+}
+
+async function testAndSave(): Promise<void> {
+  message.value = 'Testing connection… this may incur a small provider charge.';
+  try {
+    await browser.runtime.sendMessage({ type: 'test-provider', provider: provider() });
+    await browser.runtime.sendMessage({ type: 'save-provider', provider: provider() });
+    message.value = 'Provider verified and saved locally.';
+  } catch (error) { message.value = error instanceof Error ? error.message : 'Connection failed.'; }
+}
+
+async function loadModels(): Promise<void> {
+  message.value = 'Loading models…';
+  try {
+    models.value = await browser.runtime.sendMessage({ type: 'list-models', provider: provider() }) as ProviderModel[];
+    message.value = `Loaded ${models.value.length} models.`;
+  } catch (error) { message.value = error instanceof Error ? error.message : 'Could not load models.'; }
+}
+
+function selectModel(): void {
+  const selected = models.value.find((candidate) => candidate.id === model.value);
+  if (selected?.contextLimit) contextLimit.value = selected.contextLimit;
+}
+
+async function acknowledge(): Promise<void> {
+  await browser.runtime.sendMessage({ type: 'acknowledge-onboarding' });
+  acknowledged.value = true;
+}
+
+async function exportBackup(): Promise<void> {
+  const raw = await browser.runtime.sendMessage({ type: 'export-backup' }) as string;
+  const anchor = document.createElement('a');
+  anchor.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
+  anchor.download = 'canonshifter-backup.json';
+  anchor.click();
+  URL.revokeObjectURL(anchor.href);
+}
+
+async function importBackup(event: Event): Promise<void> {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file || !confirm('Restore will replace existing non-credential CanonShifter data. Continue?')) return;
+  try { await browser.runtime.sendMessage({ type: 'restore-backup', raw: await file.text() }); message.value = 'Backup restored.'; }
+  catch (error) { message.value = error instanceof Error ? error.message : 'Restore failed.'; }
+}
+
+async function clearData(): Promise<void> {
+  if (!confirm('Delete all CanonShifter data, including the saved provider credential?')) return;
+  await browser.runtime.sendMessage({ type: 'clear-data' });
+  apiKey.value = ''; message.value = 'All CanonShifter data was deleted.';
+}
+</script>
+
+<template>
+  <main>
+    <h1>CanonShifter settings</h1>
+    <p>Story text is sent directly to your configured provider only after you choose Generate. Provider charges and retention policies apply. CanonShifter stores credentials locally, does not synchronize them, and sends no telemetry.</p>
+    <button v-if="!acknowledged" @click="acknowledge">I understand</button>
+    <h2>Provider</h2>
+    <label>Base URL <input v-model="baseUrl" type="url" required></label>
+    <label>API key <input v-model="apiKey" type="password" required autocomplete="off"></label>
+    <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @change="selectModel"></label>
+    <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
+    <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
+    <button :disabled="!acknowledged || !baseUrl || !apiKey" @click="loadModels">Load available models</button>
+    <button :disabled="!acknowledged || !baseUrl || !apiKey || !model" @click="testAndSave">Test connection and save</button>
+    <h2>Data</h2>
+    <button @click="exportBackup">Export credential-free backup</button>
+    <input ref="restoring" type="file" accept="application/json" @change="importBackup">
+    <button @click="clearData">Delete all CanonShifter data</button>
+    <p role="status">{{ message }}</p>
+  </main>
+</template>
+
+<style>
+body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; }
+</style>
