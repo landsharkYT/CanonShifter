@@ -5,10 +5,19 @@ import { Ao3Renderer } from '../src/ao3/render';
 import type { RuntimeMessage } from '../src/messages';
 import type { SavedTransformation } from '../src/retention/service';
 
+declare const __CANONSHIFTER_E2E__: boolean;
+
 export default defineContentScript({
-  matches: ['https://archiveofourown.org/works/*'],
+  matches: [
+    'https://archiveofourown.org/works/*',
+    ...(__CANONSHIFTER_E2E__ ? ['http://127.0.0.1/works/*'] : [])
+  ],
   main: async () => {
-    const extraction = await extractAo3Work(document, location.href);
+    const extraction = await extractAo3Work(
+      document,
+      location.href,
+      __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
+    );
     if (extraction.status !== 'eligible') return;
     const story = document.querySelector<HTMLElement>('#chapters .userstuff[role="article"], #chapters .userstuff');
     if (!story) return;

@@ -23,8 +23,8 @@ const STORY_SELECTOR = [
   '#chapters .userstuff'
 ].join(', ');
 
-export async function extractAo3Work(document: Document, pageUrl: string): Promise<Ao3Extraction> {
-  const workId = workIdFromUrl(pageUrl);
+export async function extractAo3Work(document: Document, pageUrl: string, allowedHosts?: string[]): Promise<Ao3Extraction> {
+  const workId = workIdFromUrl(pageUrl, allowedHosts);
   if (!workId) return { status: 'ineligible', reason: 'not-ao3-work' };
 
   const chapters = document.querySelector('#chapters');

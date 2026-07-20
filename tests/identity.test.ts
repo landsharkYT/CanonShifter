@@ -8,6 +8,11 @@ describe('AO3 work identity', () => {
     expect(workIdFromUrl('https://archiveofourown.org/users/example')).toBeNull();
   });
 
+  it('permits an explicitly supplied local fixture host without broadening production identity', () => {
+    expect(workIdFromUrl('http://127.0.0.1:4173/works/12345', ['127.0.0.1'])).toBe('12345');
+    expect(workIdFromUrl('http://127.0.0.1:4173/works/12345')).toBeNull();
+  });
+
   it('creates the same fingerprint for insignificant whitespace changes', async () => {
     const first = await fingerprintSource(['One paragraph.\n\nSecond paragraph.']);
     const second = await fingerprintSource(['One paragraph.  \n Second paragraph.']);

@@ -18,6 +18,12 @@ export default [
     }
   },
   {
+    files: ['tests/e2e/**'],
+    languageOptions: {
+      globals: { ...globals.node, browser: 'readonly', axe: 'readonly' }
+    }
+  },
+  {
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       'vue/max-attributes-per-line': 'off',

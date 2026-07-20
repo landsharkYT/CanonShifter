@@ -1,5 +1,7 @@
 import { defineConfig } from 'wxt';
 
+const isE2eBuild = process.env.CANONSHIFTER_E2E === '1';
+
 export default defineConfig({
   manifestVersion: 3,
   modules: ['@wxt-dev/module-vue'],
@@ -7,7 +9,10 @@ export default defineConfig({
     name: 'CanonShifter',
     description: 'Reader-controlled local AI transformations for supported AO3 works.',
     permissions: ['storage'],
-    host_permissions: ['https://archiveofourown.org/*'],
+    host_permissions: [
+      'https://archiveofourown.org/*',
+      ...(isE2eBuild ? ['http://127.0.0.1/*'] : [])
+    ],
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     incognito: 'not_allowed',
     action: {
@@ -22,5 +27,8 @@ export default defineConfig({
         }
       }
     }
-  }
+  },
+  vite: () => ({
+    define: { __CANONSHIFTER_E2E__: JSON.stringify(isE2eBuild) }
+  })
 });

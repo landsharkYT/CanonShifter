@@ -1,8 +1,8 @@
 const AO3_WORK_PATH = /^\/works\/(\d+)(?:\/|$)/;
 
-export function workIdFromUrl(value: string | URL): string | null {
+export function workIdFromUrl(value: string | URL, allowedHosts = ['archiveofourown.org']): string | null {
   const url = typeof value === 'string' ? new URL(value) : value;
-  if (url.hostname !== 'archiveofourown.org') return null;
+  if (!allowedHosts.includes(url.hostname)) return null;
 
   return url.pathname.match(AO3_WORK_PATH)?.[1] ?? null;
 }
