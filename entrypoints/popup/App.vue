@@ -15,6 +15,7 @@ const canReloadAo3 = ref(false);
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
 const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
 const estimate = computed(() => extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0);
+const sourceVisible = computed(() => page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
 
 onMounted(async () => {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -109,6 +110,12 @@ async function showTransformed(): Promise<void> {
   }
 }
 
+async function toggleSource(event: Event): Promise<void> {
+  const checked = (event.target as HTMLInputElement).checked;
+  if (checked) await showSource();
+  else await showTransformed();
+}
+
 async function deleteTransformation(): Promise<void> {
   if (!page.value?.saved || !confirm('Delete the saved transformation for this work?')) return;
   await browser.runtime.sendMessage({ type: 'delete-transformation', workId: page.value.saved.workId });
@@ -126,8 +133,7 @@ async function deleteTransformation(): Promise<void> {
     </template>
     <template v-else-if="eligible">
       <p class="status">{{ page?.state }}</p>
-      <button @click="showSource">Show source</button>
-      <button v-if="page?.saved" @click="showTransformed">Show transformed</button>
+      <label><input data-testid="show-source" type="checkbox" :checked="sourceVisible" :disabled="sourceVisible && !page?.saved" @change="toggleSource"> Show source</label>
       <button v-if="page?.saved" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" @change="toggleNotes"> Hide author notes</label>
       <div class="presets">
