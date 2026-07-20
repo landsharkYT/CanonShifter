@@ -18,28 +18,20 @@ export default defineContentScript({
       location.href,
       __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
     );
-    if (extraction.status !== 'eligible') return;
+    if (extraction.status !== 'eligible') {
+      browser.runtime.onMessage.addListener((message: RuntimeMessage) => message.type === 'page-info'
+        ? { extraction, state: 'Source' }
+        : undefined);
+      return;
+    }
     const story = document.querySelector<HTMLElement>('#chapters .userstuff[role="article"], #chapters .userstuff');
     if (!story) return;
     const renderer = new Ao3Renderer(story, document);
     let saved: SavedTransformation | undefined;
     let state: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved' = 'Source';
 
-    const restored = await browser.runtime.sendMessage({ type: 'restore', extraction }) as {
-      preferences: { paused: boolean; notesHidden: boolean; onboarded: boolean };
-      result: { status: 'none' } | { status: 'saved' | 'stale'; record: SavedTransformation };
-    };
-    renderer.setNotesHidden(restored.preferences.notesHidden);
-    if (!restored.preferences.paused && restored.result.status === 'saved') {
-      saved = restored.result.record;
-      renderer.apply(saved.transformedHtml);
-      state = 'Transformed';
-    } else if (restored.result.status === 'stale') {
-      saved = restored.result.record;
-      renderer.setState('Stale');
-      state = 'Stale';
-    }
-
+    // Register before awaiting storage so the popup can query the page while
+    // restoration is still in progress.
     browser.runtime.onMessage.addListener((message: RuntimeMessage) => {
       switch (message.type) {
         case 'page-info': return { extraction, state, saved };
@@ -60,5 +52,20 @@ export default defineContentScript({
         default: return undefined;
       }
     });
+
+    const restored = await browser.runtime.sendMessage({ type: 'restore', extraction }) as {
+      preferences: { paused: boolean; notesHidden: boolean; onboarded: boolean };
+      result: { status: 'none' } | { status: 'saved' | 'stale'; record: SavedTransformation };
+    };
+    renderer.setNotesHidden(restored.preferences.notesHidden);
+    if (!restored.preferences.paused && restored.result.status === 'saved') {
+      saved = restored.result.record;
+      renderer.apply(saved.transformedHtml);
+      state = 'Transformed';
+    } else if (restored.result.status === 'stale') {
+      saved = restored.result.record;
+      renderer.setState('Stale');
+      state = 'Stale';
+    }
   }
 });

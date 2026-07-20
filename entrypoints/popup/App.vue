@@ -25,7 +25,9 @@ onMounted(async () => {
     paused.value = preferences.paused;
     notesHidden.value = preferences.notesHidden;
   } catch {
-    error.value = 'Open a publicly accessible, single-chapter AO3 work to use CanonShifter.';
+    error.value = tab.url?.startsWith('https://archiveofourown.org/works/')
+      ? 'CanonShifter is still loading this work. Open the popup again in a moment.'
+      : 'Open a publicly accessible, single-chapter AO3 work to use CanonShifter.';
   }
 });
 
@@ -102,6 +104,7 @@ async function deleteTransformation(): Promise<void> {
       <button v-else class="primary" :disabled="paused || !instruction.trim()" @click="generate">Generate</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
+    <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
     <p v-else>Open a supported AO3 work.</p>
   </main>
 </template>
