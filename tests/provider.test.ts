@@ -30,4 +30,19 @@ describe('OpenAI-compatible provider', () => {
       baseUrl: 'http://localhost:11434/v1', apiKey: 'secret', model: 'local-model', contextLimit: 8000
     })).toThrow('must not include an API key');
   });
+
+  it('uses the browser fetch function without changing its receiver', async () => {
+    const fetcher = vi.fn(function(this: unknown) {
+      if (this !== globalThis) throw new TypeError("'fetch' called on an object that does not implement interface Window.");
+      return Promise.resolve(new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), { status: 200 }));
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    });
+
+    await expect(provider.testConnection()).resolves.toBeUndefined();
+    expect(fetcher).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+  });
 });

@@ -93,20 +93,23 @@ async function copyDiagnostics(): Promise<void> {
     <h1>CanonShifter settings</h1>
     <p>Story text is sent directly to your configured provider only after you choose Generate. Provider charges and retention policies apply. CanonShifter stores credentials locally, does not synchronize them, and sends no telemetry.</p>
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
-    <h2>Provider</h2>
-    <label>Base URL <input v-model="baseUrl" type="url" required></label>
-    <label>API key <input v-model="apiKey" type="password" autocomplete="off" placeholder="Required except for a keyless local provider"></label>
-    <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @change="selectModel"></label>
-    <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
-    <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
-    <button :disabled="!acknowledged || !baseUrl" @click="loadModels">Load available models</button>
-    <button :disabled="!acknowledged || !baseUrl || !model" @click="testAndSave">Test connection and save</button>
-    <p role="status" aria-live="polite">{{ message }}</p>
-    <h2>Data</h2>
-    <button @click="exportBackup">Export credential-free backup</button>
-    <input ref="restoring" type="file" accept="application/json" @change="importBackup">
-    <button @click="clearData">Delete all CanonShifter data</button>
-    <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
+    <template v-if="acknowledged">
+      <h2>Provider</h2>
+      <label>Base URL <input v-model="baseUrl" type="url" required></label>
+      <label>API key <input v-model="apiKey" type="password" autocomplete="off" placeholder="Required except for a keyless local provider"></label>
+      <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @change="selectModel"></label>
+      <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
+      <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
+      <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
+      <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
+      <p role="status" aria-live="polite">{{ message }}</p>
+      <h2>Data</h2>
+      <button @click="exportBackup">Export credential-free backup</button>
+      <input ref="restoring" type="file" accept="application/json" @change="importBackup">
+      <button @click="clearData">Delete all CanonShifter data</button>
+      <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
+    </template>
+    <p v-else role="status">Acknowledge the disclosure above to unlock provider setup and data controls.</p>
   </main>
 </template>
 

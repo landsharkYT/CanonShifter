@@ -20,7 +20,10 @@ export interface ProviderModel {
 export class OpenAiCompatibleProvider {
   private readonly endpoint: string;
 
-  constructor(private readonly config: ProviderSettings, private readonly fetcher: FetchLike = fetch) {
+  constructor(
+    private readonly config: ProviderSettings,
+    private readonly fetcher: FetchLike = (input, init) => globalThis.fetch(input, init)
+  ) {
     if (!isSecureProviderEndpoint(config.baseUrl)) throw new Error('Custom providers must use HTTPS, except keyless loopback endpoints.');
     if (isLoopbackEndpoint(config.baseUrl) && config.apiKey) throw new Error('Loopback provider configurations must not include an API key.');
     this.endpoint = `${config.baseUrl.replace(/\/+$/u, '')}/chat/completions`;
