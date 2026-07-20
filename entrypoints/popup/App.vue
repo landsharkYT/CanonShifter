@@ -10,6 +10,7 @@ const error = ref('');
 const busy = ref(false);
 const paused = ref(false);
 const notesHidden = ref(false);
+const canReloadAo3 = ref(false);
 
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
 const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
@@ -20,19 +21,39 @@ onMounted(async () => {
   if (!tab?.id) return;
   tabId.value = tab.id;
   try {
-    page.value = await browser.tabs.sendMessage(tab.id, { type: 'page-info' }) as PageInfo;
+    page.value = await discoverPage(tab.id);
     const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean };
     paused.value = preferences.paused;
     notesHidden.value = preferences.notesHidden;
   } catch {
-    error.value = tab.url?.startsWith('https://archiveofourown.org/works/')
-      ? 'CanonShifter is still loading this work. Open the popup again in a moment.'
+    canReloadAo3.value = Boolean(tab.url?.startsWith('https://archiveofourown.org/works/'));
+    error.value = canReloadAo3.value
+      ? 'CanonShifter is not connected to this tab. Reload the AO3 page to activate it.'
       : 'Open a publicly accessible, single-chapter AO3 work to use CanonShifter.';
   }
 });
 
+async function discoverPage(targetTabId: number): Promise<PageInfo> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      return await browser.tabs.sendMessage(targetTabId, { type: 'page-info' }) as PageInfo;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+  throw lastError;
+}
+
 async function refreshPage(): Promise<void> {
   if (tabId.value) page.value = await browser.tabs.sendMessage(tabId.value, { type: 'page-info' }) as PageInfo;
+}
+
+async function reloadAo3Page(): Promise<void> {
+  if (!tabId.value) return;
+  error.value = 'Reloading the AO3 page…';
+  await browser.tabs.reload(tabId.value);
 }
 
 async function generate(): Promise<void> {
@@ -86,7 +107,10 @@ async function deleteTransformation(): Promise<void> {
 <template>
   <main>
     <header><h1>CanonShifter</h1><button @click="togglePaused">{{ paused ? 'Resume' : 'Pause' }}</button></header>
-    <p v-if="error" class="error">{{ error }}</p>
+    <template v-if="error">
+      <p class="error">{{ error }}</p>
+      <button v-if="canReloadAo3" data-testid="reload-ao3" @click="reloadAo3Page">Reload AO3 page</button>
+    </template>
     <template v-else-if="eligible">
       <p class="status">{{ page?.state }}</p>
       <button @click="showSource">Show source</button>
