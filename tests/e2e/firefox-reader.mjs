@@ -11,7 +11,6 @@ const extensionUrl = `moz-extension://${extensionUuid}/options.html`;
 const extensionArchive = resolve('.output/canonshifter-0.1.0-firefox.zip');
 const axeSource = await readFile('node_modules/axe-core/axe.min.js', 'utf8');
 
-process.on('exit', (code) => console.log(`Firefox reader E2E: exit ${code}`));
 console.log('Firefox reader E2E: starting local fixture');
 const server = createServer((request, response) => {
   if (request.url === '/works/12345') {
@@ -53,6 +52,12 @@ try {
   const browserVersion = (await driver.getCapabilities()).getBrowserVersion();
   assert.ok(Number.parseInt(browserVersion, 10) >= 140, `Firefox 140+ is required; got ${browserVersion}.`);
   console.log(`Firefox reader E2E: browser started (${browserVersion})`);
+  const profilePath = (await driver.getCapabilities()).get('moz:profile');
+  const registeredExtensions = await readFile(`${profilePath}/extensions.json`, 'utf8').catch(() => '');
+  if (!registeredExtensions.includes(extensionId)) {
+    throw new Error('Firefox did not register the unsigned test add-on. Run this test with Firefox Developer Edition or a CI profile that permits temporary unsigned extensions.');
+  }
+  await withTimeout(driver.get('about:blank'), 5_000, 'open a control page');
   await withTimeout(driver.get(extensionUrl), 5_000, 'open extension options');
   await driver.wait(until.elementLocated(By.xpath("//button[normalize-space()='I understand']")), 10_000).click();
   await driver.findElement(By.css('input[type="url"]')).sendKeys(providerUrl);
