@@ -1,0 +1,65 @@
+# CanonShifter
+
+CanonShifter presents reader-requested variations of online stories while preserving a clear boundary between the published source and the reader's local experience.
+
+## Language
+
+**Source text**:
+The story text published on a supported page before CanonShifter changes its presentation.
+_Avoid_: Original, canonical text
+
+**Transformation instruction**:
+The reader-selected direction describing how source text should be changed.
+_Avoid_: Command, query
+
+**Transformation**:
+A locally retained relationship between source text, a transformation instruction, and the resulting transformed text.
+_Avoid_: Edit, revision
+
+**Paused**:
+The global state in which CanonShifter shows source text and suppresses automatic transformation reapplication while retaining saved transformations.
+_Avoid_: Disabled, deleted, turned off
+
+**Transformed text**:
+AI-produced story text displayed locally in place of source text without changing the publishing site.
+_Avoid_: New original, published revision
+
+**Supported page**:
+A publicly accessible, single-chapter AO3 work page whose story body CanonShifter can identify with sufficient confidence to transform safely.
+_Avoid_: Any webpage, compatible website
+
+**Story body**:
+The narrative text eligible for transformation, excluding author notes, site navigation, comments, ratings, and other surrounding page content.
+_Avoid_: Page content, document
+
+**Author notes**:
+Site-structured notes attached to a work but outside its story body. In the first release, these are AO3's beginning and ending note sections.
+_Avoid_: Story text, content warning
+
+**Author intrusion**:
+Clearly extradiegetic author commentary embedded inside a story body, such as an update, apology, review request, or author-to-reader aside. Intentional narrator or character fourth-wall breaks are not author intrusions by default.
+_Avoid_: Author notes, narrative voice
+
+**Page identity**:
+The AO3 work ID used to associate a supported page with a saved transformation across reloads, revisits, query parameters, and alternate URL forms.
+_Avoid_: URL
+
+**Source fingerprint**:
+A stable digest of the normalized source segments eligible for a transformation, used to recognize whether that source has changed.
+_Avoid_: Page version, work ID
+
+**Stale transformation**:
+A saved transformation whose source fingerprint no longer matches the current source text and therefore cannot be automatically reapplied.
+_Avoid_: Broken transformation, old version
+
+**AI provider**:
+The reader-selected external service that receives a transformation request and returns transformed text using the reader's own credential.
+_Avoid_: CanonShifter server, AI backend
+
+**Provider configuration**:
+The base URL, credential, model identifier, and context limit that tell CanonShifter which OpenAI-compatible AI provider to call safely.
+_Avoid_: Provider integration, account
+
+**Backup**:
+A versioned, credential-free snapshot of CanonShifter's retained transformations, non-secret configuration, and preferences that can replace local extension data during restore.
+_Avoid_: Story export, synchronization
