@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createGenerationSessionService, type StoredGeneration } from '../src/generation/service';
 import { createMemoryStore } from '../src/retention/service';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
 const generation: StoredGeneration = {
   session: {
@@ -17,10 +18,23 @@ describe('generation session service', () => {
     const service = createGenerationSessionService(createMemoryStore());
     await service.saveGeneration(generation, true);
 
-    await expect(service.draft(7, '12345')).resolves.toBe('Rewrite.');
+    await expect(service.draft(7, '12345')).resolves.toEqual({
+      instruction: 'Rewrite.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
     await expect(service.clearTab(7)).resolves.toMatchObject({ session: { id: 'session-1' } });
     await expect(service.generation()).resolves.toBeUndefined();
-    await expect(service.draft(7, '12345')).resolves.toBe('');
+    await expect(service.draft(7, '12345')).resolves.toEqual({
+      instruction: '', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
+  });
+
+  it('retains guardrails with an instruction draft', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    const guardrails = { length: 'expanded', dialogue: 'allow-rewrite', strict: false } as const;
+
+    await service.saveDraft(7, '12345', 'Add detail.', guardrails);
+
+    await expect(service.draft(7, '12345')).resolves.toEqual({ instruction: 'Add detail.', guardrails });
   });
 
   it('marks an interrupted session failed without retaining its partial snapshot', async () => {

@@ -28,6 +28,7 @@ The first release should prove one proposition: a reader can transform one publi
 - A toolbar or page menu where the reader can:
   - enter a custom transformation instruction;
   - choose a small preset instruction;
+  - adjust length, dialogue, and strict-editing guardrails;
   - start the transformation;
   - see progress and failure states;
   - restore the original page text;
@@ -130,6 +131,9 @@ Deferred items require fresh evidence and requirements before implementation.
 
 - The reader can review or enter an instruction before starting.
 - Before generation, CanonShifter displays estimated input tokens and reserved output tokens.
+- Length guardrails offer Automatic, Preserve (90–110%), Shorter (60–90%), and Expanded (100–200%). Their upper bounds determine the reserved output capacity; they are best-effort model instructions rather than exact counters.
+- Dialogue guardrails offer Preserve meaning, Keep verbatim, and Allow rewriting. Strict editing asks the model to change only what the instruction requires and is enabled by default.
+- Presets select conservative guardrail defaults, after which the reader may adjust them before generation.
 - When the provider supplies pricing metadata, CanonShifter displays an estimated maximum charge; otherwise it states that cost is unknown and should be checked with the provider.
 - Token and cost estimates are labeled as estimates rather than guarantees.
 - Activating Generate confirms the displayed estimate without an additional confirmation dialog.
@@ -191,13 +195,13 @@ Deferred items require fresh evidence and requirements before implementation.
 
 ### User interface surfaces
 
-- The toolbar popup contains page eligibility, global pause/resume, the current page's source/transformed toggle, Hide author notes, preset/custom transformation input, generate/cancel, progress, stale-result actions, and actionable errors.
+- The toolbar popup contains page eligibility, global pause/resume, the current page's source/transformed toggle, Hide author notes, preset/custom transformation input, compact transformation guardrails, generate/cancel, progress, stale-result actions, and actionable errors.
 - When a saved transformation exists, the popup separately shows a tab-scoped **Show source** checkbox, a persistent **Apply automatically on future visits** checkbox, and a confirmed **Delete saved transformation** action.
 - Before generation, the provider origin, model, token reservation, and available cost estimate remain visibly adjacent to Generate without another disclosure click. After completion, that area shows the saved transformation receipt and restores it whenever the popup is reopened for the work.
 - A compact persistent control near the AO3 work heading indicates Source, Generating, Transformed, or Stale and provides only the source/transformed presentation toggle; it does not change transformation enablement.
 - The options page contains provider setup and testing, privacy disclosure, backup and restore, credential clearing, deletion of all data, and infrequent preferences.
 - An active transformation request continues if the toolbar popup closes, and reopening the popup restores its current progress and controls.
-- Transformation instructions are retained temporarily per tab and page identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups.
+- Transformation instructions and their guardrails are retained temporarily per tab and page identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups.
 - Page presentation is temporary browser-session state excluded from backups; transformation enablement is retained local data included in backups.
 - Progress uses honest phases and elapsed time rather than a fabricated percentage. A compact in-page control shows phase, received characters, elapsed time, and Cancel while generation is active.
 - Cancellation and stream failure discard partial output, restore the pre-generation presentation, retain the instruction for manual retry, and never retry automatically.

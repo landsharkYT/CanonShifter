@@ -1,0 +1,5 @@
+# Model transformation guardrails as a small orthogonal contract
+
+CanonShifter exposes three reader-controlled guardrails: a mutually exclusive length mode, a mutually exclusive dialogue mode, and strict editing. They become explicit system-contract clauses while the reader's transformation remains a separate instruction. Length is a mode rather than a checkbox because preserving, shortening, and expanding are contradictory choices. The upper bound also controls output-token reservation, preventing an expanded request from retaining the ordinary 1.25-times rewrite allowance.
+
+Presets choose conservative defaults but do not hide them or create separate prompt engines. The guardrails remain editable, structured-clone-safe values and are retained with the temporary instruction draft when the popup closes. Plot preservation, untrusted-story isolation, image-placeholder integrity, and safe HTML output remain unconditional invariants. Additional tone, tense, point-of-view, name, and formatting toggles are deferred because they overlap with transformation instructions and presets.

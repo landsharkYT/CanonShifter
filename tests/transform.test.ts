@@ -71,4 +71,30 @@ describe('transformation service', () => {
     expect(budget.reservedOutputTokens).toBeGreaterThan(10);
     expect(budget).toMatchObject({ fits: false, reason: 'maximum-output' });
   });
+
+  it('turns reader-selected guardrails into an explicit system contract', () => {
+    const request = buildTransformationRequest({
+      instruction: 'Polish this chapter',
+      sourceText: 'Story.',
+      maxOutputTokens: 200,
+      guardrails: { length: 'preserve', dialogue: 'verbatim', strict: false }
+    });
+
+    expect(request.messages[0].content).toContain('90% and 110%');
+    expect(request.messages[0].content).toContain('original 1');
+    expect(request.messages[0].content).toContain('Keep dialogue verbatim');
+    expect(request.messages[0].content).not.toContain('Apply only the requested transformation');
+  });
+
+  it('reserves enough output for the selected length ceiling', () => {
+    const input = { instruction: 'Rewrite', sourceText: 'x'.repeat(400), contextLimit: 10_000 };
+    const automatic = estimateTransformationBudget(input);
+    const expanded = estimateTransformationBudget({
+      ...input,
+      guardrails: { length: 'expanded', dialogue: 'preserve-meaning', strict: true }
+    });
+
+    expect(automatic.reservedOutputTokens).toBe(189);
+    expect(expanded.reservedOutputTokens).toBe(264);
+  });
 });

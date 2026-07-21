@@ -1,5 +1,6 @@
 import type { GenerationSession } from '../messages';
 import type { KeyValueStore } from '../retention/service';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS, type TransformationGuardrails } from '../transformation/service';
 
 export interface StoredGeneration {
   session: GenerationSession;
@@ -10,8 +11,13 @@ export interface StoredGeneration {
 
 interface SessionState {
   generation?: StoredGeneration;
-  drafts: Record<string, string>;
+  drafts: Record<string, string | TransformationDraft>;
   presentations: Record<string, 'Source' | 'Transformed'>;
+}
+
+interface TransformationDraft {
+  instruction: string;
+  guardrails: TransformationGuardrails;
 }
 
 const STATE_KEY = 'canonshifter-generation-session-v1';
@@ -46,7 +52,10 @@ export function createGenerationSessionService(store: KeyValueStore) {
     async saveGeneration(generation: StoredGeneration, retainInstruction = false): Promise<void> {
       await update((current) => {
         current.generation = generation;
-        if (retainInstruction) current.drafts[draftKey(generation.session.tabId, generation.session.workId)] = generation.session.instruction;
+        if (retainInstruction) current.drafts[draftKey(generation.session.tabId, generation.session.workId)] = {
+          instruction: generation.session.instruction,
+          guardrails: generation.session.guardrails ?? { ...DEFAULT_TRANSFORMATION_GUARDRAILS }
+        };
       });
     },
 
@@ -56,14 +65,16 @@ export function createGenerationSessionService(store: KeyValueStore) {
       });
     },
 
-    async draft(tabId: number, workId: string): Promise<string> {
-      return (await state()).drafts[draftKey(tabId, workId)] ?? '';
+    async draft(tabId: number, workId: string): Promise<TransformationDraft> {
+      const stored = (await state()).drafts[draftKey(tabId, workId)];
+      if (typeof stored === 'string') return { instruction: stored, guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS } };
+      return stored ?? { instruction: '', guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS } };
     },
 
-    async saveDraft(tabId: number, workId: string, instruction: string): Promise<void> {
+    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }): Promise<void> {
       await update((current) => {
         const key = draftKey(tabId, workId);
-        if (instruction) current.drafts[key] = instruction;
+        if (instruction) current.drafts[key] = { instruction, guardrails };
         else delete current.drafts[key];
       });
     },

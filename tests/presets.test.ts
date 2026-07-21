@@ -17,4 +17,16 @@ describe('transformation presets', () => {
     expect(preset?.instruction).toContain('John');
     expect(preset?.instruction).toContain('he/him');
   });
+
+  it('selects conservative guardrails suited to each preset', () => {
+    expect(TRANSFORMATION_PRESETS.map(({ id, guardrails }) => [id, guardrails])).toEqual([
+      ['remove-author-intrusions', { length: 'preserve', dialogue: 'verbatim', strict: true }],
+      ['soften-selected-content', { length: 'automatic', dialogue: 'preserve-meaning', strict: true }],
+      ['character-reader', { length: 'preserve', dialogue: 'preserve-meaning', strict: true }],
+      ['epithet-eradicator', { length: 'preserve', dialogue: 'verbatim', strict: true }],
+      ['wall-of-text-breaker', { length: 'preserve', dialogue: 'verbatim', strict: true }],
+      ['tense-synchronizer', { length: 'preserve', dialogue: 'verbatim', strict: true }],
+      ['low-stakes-pacing-balancer', { length: 'shorter', dialogue: 'verbatim', strict: true }]
+    ]);
+  });
 });

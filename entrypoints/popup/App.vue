@@ -3,7 +3,13 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { browser } from 'wxt/browser';
 import type { GenerationSession, PageInfo } from '../../src/messages';
 import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
-import { estimateTransformationBudget } from '../../src/transformation/service';
+import {
+  DEFAULT_TRANSFORMATION_GUARDRAILS,
+  estimateTransformationBudget,
+  type DialogueGuardrail,
+  type LengthGuardrail,
+  type TransformationGuardrails
+} from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
 import { TRANSFORMATION_PRESETS } from '../../src/presets';
 
@@ -20,6 +26,13 @@ const canReloadAo3 = ref(false);
 const providerSummary = shallowRef<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
 const startingGeneration = ref(false);
+const lengthGuardrail = ref<LengthGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.length);
+const dialogueGuardrail = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
+const strictGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
+
+function selectedGuardrails(): TransformationGuardrails {
+  return { length: lengthGuardrail.value, dialogue: dialogueGuardrail.value, strict: strictGuardrail.value };
+}
 
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
 const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
@@ -30,7 +43,8 @@ const budget = computed(() => extracted.value && providerSummary.value?.provider
       model: providerSummary.value.provider.model,
       includeUsage: isNanoGptEndpoint(providerSummary.value.provider.baseUrl),
       contextLimit: providerSummary.value.provider.contextLimit,
-      maximumOutputTokens: providerSummary.value.provider.maxOutputTokens
+      maximumOutputTokens: providerSummary.value.provider.maxOutputTokens,
+      guardrails: selectedGuardrails()
     })
   : undefined);
 const estimate = computed(() => budget.value?.inputTokens ?? (extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0));
@@ -101,11 +115,14 @@ onUnmounted(() => {
   void persistDraft();
 });
 
-watch(instruction, (value) => {
+watch([instruction, lengthGuardrail, dialogueGuardrail, strictGuardrail], () => {
   if (!draftReady || !tabId.value || !extracted.value || generating.value) return;
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
-    void browser.runtime.sendMessage({ type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value?.workId, instruction: value });
+    void browser.runtime.sendMessage({
+      type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value?.workId,
+      instruction: instruction.value, guardrails: selectedGuardrails()
+    });
   }, 300);
 });
 
@@ -158,6 +175,7 @@ async function generate(): Promise<void> {
       tabId: tabId.value,
       extraction: page.value.extraction,
       instruction: instruction.value.trim(),
+      guardrails: selectedGuardrails(),
       baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
       baselineHtml: page.value.displayHtml
     }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession } | undefined;
@@ -204,10 +222,14 @@ async function initializeEligiblePage(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
   const [generation, draft] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ session: GenerationSession } | undefined>,
-    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string }>
+    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails }>
   ]);
   session.value = generation?.session;
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
+  const restoredGuardrails = generation?.session?.guardrails ?? draft?.guardrails ?? DEFAULT_TRANSFORMATION_GUARDRAILS;
+  lengthGuardrail.value = restoredGuardrails.length;
+  dialogueGuardrail.value = restoredGuardrails.dialogue;
+  strictGuardrail.value = restoredGuardrails.strict;
   draftReady = true;
   if (!pollTimer) pollTimer = setInterval(() => { void refreshGeneration(); }, 500);
 }
@@ -215,7 +237,8 @@ async function initializeEligiblePage(): Promise<void> {
 async function persistDraft(): Promise<void> {
   if (!draftReady || !tabId.value || !extracted.value || generating.value) return;
   await browser.runtime.sendMessage({
-    type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value.workId, instruction: instruction.value
+    type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value.workId,
+    instruction: instruction.value, guardrails: selectedGuardrails()
   });
 }
 
@@ -272,7 +295,12 @@ async function toggleSource(event: Event): Promise<void> {
 function applyPreset(event: Event): void {
   const select = event.target as HTMLSelectElement;
   const preset = TRANSFORMATION_PRESETS.find((candidate) => candidate.id === select.value);
-  if (preset) instruction.value = preset.instruction;
+  if (preset) {
+    instruction.value = preset.instruction;
+    lengthGuardrail.value = preset.guardrails.length;
+    dialogueGuardrail.value = preset.guardrails.dialogue;
+    strictGuardrail.value = preset.guardrails.strict;
+  }
   select.value = '';
 }
 
@@ -327,6 +355,25 @@ function usageText(usage: TokenUsage): string {
       </label>
       <label for="instruction">Transformation instruction</label>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
+      <fieldset class="guardrails" :disabled="controlsLocked">
+        <legend>Transformation guardrails</legend>
+        <label>Length
+          <select v-model="lengthGuardrail" data-testid="length-guardrail">
+            <option value="automatic">Automatic</option>
+            <option value="preserve">Preserve (90–110%)</option>
+            <option value="shorter">Shorter (60–90%)</option>
+            <option value="expanded">Expanded (100–200%)</option>
+          </select>
+        </label>
+        <label>Dialogue
+          <select v-model="dialogueGuardrail" data-testid="dialogue-guardrail">
+            <option value="preserve-meaning">Preserve meaning</option>
+            <option value="verbatim">Keep verbatim</option>
+            <option value="allow-rewrite">Allow rewriting</option>
+          </select>
+        </label>
+        <label><input v-model="strictGuardrail" data-testid="strict-guardrail" type="checkbox"> Change only what the instruction requires</label>
+      </fieldset>
       <div v-if="page?.saved?.receipt && !instruction.trim()" class="estimate receipt" aria-label="Saved transformation receipt">
         <p>Saved receipt · {{ page.saved.provider }} · {{ page.saved.model }}</p>
         <p>{{ usageText(page.saved.receipt.usage) || 'Token usage unavailable' }}</p>
@@ -354,5 +401,5 @@ function usageText(usage: TokenUsage): string {
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets { display: grid; gap: .25rem; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails label { display: grid; gap: .25rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails label:last-child { display: flex; align-items: center; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>

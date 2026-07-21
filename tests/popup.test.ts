@@ -161,6 +161,13 @@ describe('reader popup', () => {
     expect(instruction).toContain('John');
     expect(instruction).toContain('he/him');
     expect(instruction).not.toContain('{{text}}');
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="length-guardrail"]').element.value).toBe('preserve');
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('preserve-meaning');
+
+    await menu.setValue('low-stakes-pacing-balancer');
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="length-guardrail"]').element.value).toBe('shorter');
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('verbatim');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(true);
   });
 
   it('blocks Generate when provider metadata cannot be loaded', async () => {
@@ -178,6 +185,29 @@ describe('reader popup', () => {
 
     expect(wrapper.text()).toContain('Provider metadata could not be loaded');
     expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
+  });
+
+  it('restores guardrails with the temporary instruction draft', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return {
+        instruction: 'Add more detail.',
+        guardrails: { length: 'expanded', dialogue: 'allow-rewrite', strict: false }
+      };
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Add more detail.');
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="length-guardrail"]').element.value).toBe('expanded');
+    expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('allow-rewrite');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(false);
   });
 
   it('shows a useful error when the background rejects Generate', async () => {
@@ -239,6 +269,10 @@ describe('reader popup', () => {
 
     expect(wrapper.text()).toContain('Cancel generation');
     expect(wrapper.text()).not.toContain('could not be cloned');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'transform',
+      guardrails: { length: 'automatic', dialogue: 'preserve-meaning', strict: true }
+    }));
   });
 
   it('shows a retained usage and calculated-cost receipt when reopened', async () => {

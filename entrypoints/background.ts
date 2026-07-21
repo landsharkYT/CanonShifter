@@ -112,9 +112,9 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       if (!message.tabId || active?.generation.session.tabId === message.tabId) active?.controller.abort();
       return { ok: true };
     case 'get-generation-session': return generationFor(message.tabId, message.workId);
-    case 'get-instruction-draft': return { instruction: await generationSessions.draft(message.tabId, message.workId) };
+    case 'get-instruction-draft': return generationSessions.draft(message.tabId, message.workId);
     case 'save-instruction-draft':
-      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction);
+      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails);
       return { ok: true };
     case 'focus-generation-tab':
       if (active) await browser.tabs.update(active.generation.session.tabId, { active: true });
@@ -136,6 +136,7 @@ async function startTransformation(message: Extract<RuntimeMessage, { type: 'tra
 
   const budget = estimateTransformationBudget({
     instruction: message.instruction,
+    guardrails: message.guardrails,
     sourceText: message.extraction.modelText,
     model: providerSettings.model,
     includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
@@ -155,6 +156,7 @@ async function startTransformation(message: Extract<RuntimeMessage, { type: 'tra
     tabId: message.tabId,
     workId: message.extraction.workId,
     instruction: message.instruction,
+    guardrails: message.guardrails,
     phase: 'sending',
     status: 'active',
     startedAt: now,
@@ -205,7 +207,12 @@ async function runTransformation(
   };
 
   try {
-    const request = buildTransformationRequest({ instruction: message.instruction, sourceText: message.extraction.modelText, maxOutputTokens });
+    const request = buildTransformationRequest({
+      instruction: message.instruction,
+      sourceText: message.extraction.modelText,
+      maxOutputTokens,
+      guardrails: message.guardrails
+    });
     generation.session.phase = 'waiting';
     generation.session.updatedAt = Date.now();
     await generationSessions.saveGeneration(generation);
