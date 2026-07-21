@@ -59,6 +59,7 @@ The first release should prove one proposition: a reader can transform one publi
 - Remove author intrusions hides structured AO3 author notes and asks the AI to remove clearly extradiegetic text embedded in the story body, including author-note markers, update messages, apologies, review requests, and author-to-reader asides.
 - Remove author intrusions preserves intentional narrator or character fourth-wall breaks by default.
 - AI identification of inline author intrusions is described as best-effort.
+- Sensory dilation expands tactile, somatic, sensory, and emotional detail between existing actions while preserving the source scene's exact chronological boundaries, original events, and dialogue.
 
 AI presets are ordinary transformation instructions, not separate transformation engines. Their exact prompt wording may be refined during implementation only to satisfy the behaviors above.
 
@@ -131,7 +132,8 @@ Deferred items require fresh evidence and requirements before implementation.
 
 - The reader can review or enter an instruction before starting.
 - Before generation, CanonShifter displays estimated input tokens and reserved output tokens.
-- Length guardrails offer Automatic, Preserve (90–110%), Shorter (60–90%), and Expanded (100–200%). Their upper bounds determine the reserved output capacity; they are best-effort model instructions rather than exact counters.
+- Length guardrails provide reader-adjustable minimum and maximum bars from 25% through 200%. Their upper bound determines reserved output capacity, and they are best-effort model instructions rather than exact counters.
+- Checking **AI’s choice** disables and visually mutes both length bars, omits the word-count contract from the prompt, and retains a 200% API output ceiling rather than authorizing an unbounded response.
 - Dialogue guardrails offer Preserve meaning, Keep verbatim, and Allow rewriting. Strict editing asks the model to change only what the instruction requires and is enabled by default.
 - Presets select conservative guardrail defaults, after which the reader may adjust them before generation.
 - When the provider supplies pricing metadata, CanonShifter displays an estimated maximum charge; otherwise it states that cost is unknown and should be checked with the provider.

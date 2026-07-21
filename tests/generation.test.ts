@@ -30,11 +30,29 @@ describe('generation session service', () => {
 
   it('retains guardrails with an instruction draft', async () => {
     const service = createGenerationSessionService(createMemoryStore());
-    const guardrails = { length: 'expanded', dialogue: 'allow-rewrite', strict: false } as const;
+    const guardrails = {
+      length: { aiChoice: false, minPercent: 100, maxPercent: 200 }, dialogue: 'allow-rewrite', strict: false
+    } as const;
 
     await service.saveDraft(7, '12345', 'Add detail.', guardrails);
 
     await expect(service.draft(7, '12345')).resolves.toEqual({ instruction: 'Add detail.', guardrails });
+  });
+
+  it('migrates a draft saved with the previous fixed length modes', async () => {
+    const store = createMemoryStore();
+    await store.set('canonshifter-generation-session-v1', {
+      drafts: {
+        '7:12345': { instruction: 'Add detail.', guardrails: { length: 'expanded', dialogue: 'verbatim', strict: true } }
+      },
+      presentations: {}
+    });
+    const service = createGenerationSessionService(store);
+
+    await expect(service.draft(7, '12345')).resolves.toEqual({
+      instruction: 'Add detail.',
+      guardrails: { length: { aiChoice: false, minPercent: 100, maxPercent: 200 }, dialogue: 'verbatim', strict: true }
+    });
   });
 
   it('marks an interrupted session failed without retaining its partial snapshot', async () => {

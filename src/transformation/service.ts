@@ -8,8 +8,13 @@ export interface TransformationRequest {
   maxOutputTokens: number;
 }
 
-export type LengthGuardrail = 'automatic' | 'preserve' | 'shorter' | 'expanded';
 export type DialogueGuardrail = 'preserve-meaning' | 'verbatim' | 'allow-rewrite';
+
+export interface LengthGuardrail {
+  aiChoice: boolean;
+  minPercent: number;
+  maxPercent: number;
+}
 
 export interface TransformationGuardrails {
   length: LengthGuardrail;
@@ -18,10 +23,13 @@ export interface TransformationGuardrails {
 }
 
 export const DEFAULT_TRANSFORMATION_GUARDRAILS: Readonly<TransformationGuardrails> = {
-  length: 'automatic',
+  length: { aiChoice: true, minPercent: 90, maxPercent: 110 },
   dialogue: 'preserve-meaning',
   strict: true
 };
+
+export const MIN_LENGTH_PERCENT = 25;
+export const MAX_LENGTH_PERCENT = 200;
 
 const ALLOWED_TAGS = new Set(['P', 'BR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'EM', 'STRONG', 'BLOCKQUOTE', 'HR']);
 const DROP_CONTENT_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH']);
@@ -33,7 +41,7 @@ export function buildTransformationRequest(input: {
   guardrails?: TransformationGuardrails;
 }): TransformationRequest {
   const payload = JSON.stringify({ story: input.sourceText });
-  const guardrails = input.guardrails ?? DEFAULT_TRANSFORMATION_GUARDRAILS;
+  const guardrails = normalizeTransformationGuardrails(input.guardrails);
   return {
     messages: [
       {
@@ -60,13 +68,9 @@ export function buildTransformationRequest(input: {
 }
 
 function lengthContract(length: LengthGuardrail, sourceText: string): string {
+  if (length.aiChoice) return '';
   const originalWords = approximateWordCount(sourceText);
-  switch (length) {
-    case 'preserve': return `Keep the transformed story between 90% and 110% of the original word count: approximately ${Math.floor(originalWords * 0.9)} to ${Math.ceil(originalWords * 1.1)} words from an original ${originalWords}.`;
-    case 'shorter': return `Keep the transformed story between 60% and 90% of the original word count: approximately ${Math.floor(originalWords * 0.6)} to ${Math.ceil(originalWords * 0.9)} words from an original ${originalWords}.`;
-    case 'expanded': return `Keep the transformed story between 100% and 200% of the original word count: approximately ${originalWords} to ${originalWords * 2} words.`;
-    case 'automatic': return '';
-  }
+  return `Keep the transformed story between ${length.minPercent}% and ${length.maxPercent}% of the original word count: approximately ${Math.floor(originalWords * length.minPercent / 100)} to ${Math.ceil(originalWords * length.maxPercent / 100)} words from an original ${originalWords}.`;
 }
 
 function approximateWordCount(sourceText: string): number {
@@ -85,6 +89,47 @@ function dialogueContract(dialogue: DialogueGuardrail): string {
     case 'verbatim': return 'Keep dialogue verbatim, including its wording, except for changes explicitly required by the reader instruction.';
     case 'allow-rewrite': return 'Dialogue may be rewritten when doing so serves the reader instruction.';
   }
+}
+
+export function normalizeTransformationGuardrails(value: unknown): TransformationGuardrails {
+  const record = isRecord(value) ? value : {};
+  const legacyLength = typeof record.length === 'string' ? record.length : undefined;
+  const legacyRanges: Record<string, LengthGuardrail> = {
+    automatic: { aiChoice: true, minPercent: 90, maxPercent: 110 },
+    preserve: { aiChoice: false, minPercent: 90, maxPercent: 110 },
+    shorter: { aiChoice: false, minPercent: 60, maxPercent: 90 },
+    expanded: { aiChoice: false, minPercent: 100, maxPercent: 200 }
+  };
+  const lengthRecord = isRecord(record.length) ? record.length : undefined;
+  const fallback = legacyLength ? legacyRanges[legacyLength] : undefined;
+  const rawMin = finiteNumber(lengthRecord?.minPercent) ?? fallback?.minPercent ?? DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent;
+  const rawMax = finiteNumber(lengthRecord?.maxPercent) ?? fallback?.maxPercent ?? DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent;
+  const low = clampPercent(Math.min(rawMin, rawMax));
+  const high = clampPercent(Math.max(rawMin, rawMax));
+  const dialogue = record.dialogue === 'verbatim' || record.dialogue === 'allow-rewrite' || record.dialogue === 'preserve-meaning'
+    ? record.dialogue
+    : DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue;
+  return {
+    length: {
+      aiChoice: lengthRecord ? lengthRecord.aiChoice === true : (fallback?.aiChoice ?? DEFAULT_TRANSFORMATION_GUARDRAILS.length.aiChoice),
+      minPercent: low,
+      maxPercent: high
+    },
+    dialogue,
+    strict: typeof record.strict === 'boolean' ? record.strict : DEFAULT_TRANSFORMATION_GUARDRAILS.strict
+  };
+}
+
+function clampPercent(value: number): number {
+  return Math.min(MAX_LENGTH_PERCENT, Math.max(MIN_LENGTH_PERCENT, Math.round(value)));
+}
+
+function finiteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 export function estimateTokens(text: string): number {
@@ -106,9 +151,9 @@ export function estimateTransformationBudget(input: {
   fits: boolean;
   reason?: 'context-limit' | 'maximum-output';
 } {
-  const guardrails = input.guardrails ?? DEFAULT_TRANSFORMATION_GUARDRAILS;
-  const outputMultiplier: Record<LengthGuardrail, number> = { automatic: 1.25, preserve: 1.1, shorter: 0.9, expanded: 2 };
-  const reservedOutputTokens = Math.max(128, Math.ceil(estimateTokens(input.sourceText) * outputMultiplier[guardrails.length]) + 64);
+  const guardrails = normalizeTransformationGuardrails(input.guardrails);
+  const outputMultiplier = guardrails.length.aiChoice ? 2 : guardrails.length.maxPercent / 100;
+  const reservedOutputTokens = Math.max(128, Math.ceil(estimateTokens(input.sourceText) * outputMultiplier) + 64);
   const provisional = buildTransformationRequest({ instruction: input.instruction, sourceText: input.sourceText, maxOutputTokens: reservedOutputTokens, guardrails });
   const inputTokens = estimateTokens(JSON.stringify({
     model: input.model ?? 'selected-model',

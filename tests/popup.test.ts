@@ -152,7 +152,8 @@ describe('reader popup', () => {
       'Epithet eradicator',
       'Wall of text breaker',
       'Tense synchronizer',
-      'Low-stakes pacing balancer'
+      'Low-stakes pacing balancer',
+      'Sensory dilation'
     ]);
     expect(wrapper.findAll('.presets button')).toHaveLength(0);
 
@@ -161,13 +162,29 @@ describe('reader popup', () => {
     expect(instruction).toContain('John');
     expect(instruction).toContain('he/him');
     expect(instruction).not.toContain('{{text}}');
-    expect(wrapper.get<HTMLSelectElement>('[data-testid="length-guardrail"]').element.value).toBe('preserve');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="ai-length-choice"]').element.checked).toBe(false);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]').element.value).toBe('90');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('110');
     expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('preserve-meaning');
 
     await menu.setValue('low-stakes-pacing-balancer');
-    expect(wrapper.get<HTMLSelectElement>('[data-testid="length-guardrail"]').element.value).toBe('shorter');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]').element.value).toBe('60');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('90');
     expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('verbatim');
     expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(true);
+
+    await menu.setValue('sensory-dilation');
+    const minLength = wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]');
+    const maxLength = wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]');
+    expect(minLength.element.value).toBe('150');
+    expect(maxLength.element.value).toBe('200');
+    await minLength.setValue(125);
+    await maxLength.setValue(175);
+    expect(minLength.element.value).toBe('125');
+    expect(maxLength.element.value).toBe('175');
+    await wrapper.get<HTMLInputElement>('[data-testid="ai-length-choice"]').setValue(true);
+    expect(minLength.element.disabled).toBe(true);
+    expect(maxLength.element.disabled).toBe(true);
   });
 
   it('blocks Generate when provider metadata cannot be loaded', async () => {
@@ -195,7 +212,9 @@ describe('reader popup', () => {
       if (message.type === 'get-generation-session') return undefined;
       if (message.type === 'get-instruction-draft') return {
         instruction: 'Add more detail.',
-        guardrails: { length: 'expanded', dialogue: 'allow-rewrite', strict: false }
+        guardrails: {
+          length: { aiChoice: false, minPercent: 100, maxPercent: 200 }, dialogue: 'allow-rewrite', strict: false
+        }
       };
       if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
       return undefined;
@@ -205,7 +224,9 @@ describe('reader popup', () => {
     await flushPromises();
 
     expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Add more detail.');
-    expect(wrapper.get<HTMLSelectElement>('[data-testid="length-guardrail"]').element.value).toBe('expanded');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="ai-length-choice"]').element.checked).toBe(false);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]').element.value).toBe('100');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('200');
     expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('allow-rewrite');
     expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(false);
   });
@@ -264,6 +285,9 @@ describe('reader popup', () => {
 
     const wrapper = mount(App);
     await flushPromises();
+    await wrapper.get<HTMLInputElement>('[data-testid="ai-length-choice"]').setValue(false);
+    await wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]').setValue(80);
+    await wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').setValue(140);
     await wrapper.get<HTMLButtonElement>('.primary').trigger('click');
     await flushPromises();
 
@@ -271,7 +295,9 @@ describe('reader popup', () => {
     expect(wrapper.text()).not.toContain('could not be cloned');
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'transform',
-      guardrails: { length: 'automatic', dialogue: 'preserve-meaning', strict: true }
+      guardrails: {
+        length: { aiChoice: false, minPercent: 80, maxPercent: 140 }, dialogue: 'preserve-meaning', strict: true
+      }
     }));
   });
 

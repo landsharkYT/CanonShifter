@@ -77,10 +77,10 @@ describe('transformation service', () => {
       instruction: 'Polish this chapter',
       sourceText: 'Story.',
       maxOutputTokens: 200,
-      guardrails: { length: 'preserve', dialogue: 'verbatim', strict: false }
+      guardrails: { length: { aiChoice: false, minPercent: 80, maxPercent: 140 }, dialogue: 'verbatim', strict: false }
     });
 
-    expect(request.messages[0].content).toContain('90% and 110%');
+    expect(request.messages[0].content).toContain('80% and 140%');
     expect(request.messages[0].content).toContain('original 1');
     expect(request.messages[0].content).toContain('Keep dialogue verbatim');
     expect(request.messages[0].content).not.toContain('Apply only the requested transformation');
@@ -91,10 +91,19 @@ describe('transformation service', () => {
     const automatic = estimateTransformationBudget(input);
     const expanded = estimateTransformationBudget({
       ...input,
-      guardrails: { length: 'expanded', dialogue: 'preserve-meaning', strict: true }
+      guardrails: { length: { aiChoice: false, minPercent: 100, maxPercent: 200 }, dialogue: 'preserve-meaning', strict: true }
     });
 
-    expect(automatic.reservedOutputTokens).toBe(189);
+    expect(automatic.reservedOutputTokens).toBe(264);
     expect(expanded.reservedOutputTokens).toBe(264);
+  });
+
+  it('gives the model full length choice without adding a word-count contract', () => {
+    const request = buildTransformationRequest({
+      instruction: 'Rewrite freely', sourceText: 'One two three.', maxOutputTokens: 200,
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'allow-rewrite', strict: false }
+    });
+
+    expect(request.messages[0].content).not.toContain('word count');
   });
 });

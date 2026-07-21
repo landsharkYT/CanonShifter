@@ -5,9 +5,11 @@ import type { GenerationSession, PageInfo } from '../../src/messages';
 import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
 import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
+  MAX_LENGTH_PERCENT,
+  MIN_LENGTH_PERCENT,
   estimateTransformationBudget,
+  normalizeTransformationGuardrails,
   type DialogueGuardrail,
-  type LengthGuardrail,
   type TransformationGuardrails
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
@@ -26,12 +28,24 @@ const canReloadAo3 = ref(false);
 const providerSummary = shallowRef<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
 const startingGeneration = ref(false);
-const lengthGuardrail = ref<LengthGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.length);
+const aiChoosesLength = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.aiChoice);
+const minLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent);
+const maxLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
 const dialogueGuardrail = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
 const strictGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
 
 function selectedGuardrails(): TransformationGuardrails {
-  return { length: lengthGuardrail.value, dialogue: dialogueGuardrail.value, strict: strictGuardrail.value };
+  return normalizeTransformationGuardrails({
+    length: { aiChoice: aiChoosesLength.value, minPercent: minLengthPercent.value, maxPercent: maxLengthPercent.value },
+    dialogue: dialogueGuardrail.value,
+    strict: strictGuardrail.value
+  });
+}
+
+function keepLengthRangeOrdered(changed: 'min' | 'max'): void {
+  if (minLengthPercent.value <= maxLengthPercent.value) return;
+  if (changed === 'min') maxLengthPercent.value = minLengthPercent.value;
+  else minLengthPercent.value = maxLengthPercent.value;
 }
 
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
@@ -115,7 +129,7 @@ onUnmounted(() => {
   void persistDraft();
 });
 
-watch([instruction, lengthGuardrail, dialogueGuardrail, strictGuardrail], () => {
+watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail], () => {
   if (!draftReady || !tabId.value || !extracted.value || generating.value) return;
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
@@ -226,8 +240,10 @@ async function initializeEligiblePage(): Promise<void> {
   ]);
   session.value = generation?.session;
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
-  const restoredGuardrails = generation?.session?.guardrails ?? draft?.guardrails ?? DEFAULT_TRANSFORMATION_GUARDRAILS;
-  lengthGuardrail.value = restoredGuardrails.length;
+  const restoredGuardrails = normalizeTransformationGuardrails(generation?.session?.guardrails ?? draft?.guardrails);
+  aiChoosesLength.value = restoredGuardrails.length.aiChoice;
+  maxLengthPercent.value = restoredGuardrails.length.maxPercent;
+  minLengthPercent.value = restoredGuardrails.length.minPercent;
   dialogueGuardrail.value = restoredGuardrails.dialogue;
   strictGuardrail.value = restoredGuardrails.strict;
   draftReady = true;
@@ -297,7 +313,9 @@ function applyPreset(event: Event): void {
   const preset = TRANSFORMATION_PRESETS.find((candidate) => candidate.id === select.value);
   if (preset) {
     instruction.value = preset.instruction;
-    lengthGuardrail.value = preset.guardrails.length;
+    aiChoosesLength.value = preset.guardrails.length.aiChoice;
+    maxLengthPercent.value = preset.guardrails.length.maxPercent;
+    minLengthPercent.value = preset.guardrails.length.minPercent;
     dialogueGuardrail.value = preset.guardrails.dialogue;
     strictGuardrail.value = preset.guardrails.strict;
   }
@@ -357,14 +375,15 @@ function usageText(usage: TokenUsage): string {
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <fieldset class="guardrails" :disabled="controlsLocked">
         <legend>Transformation guardrails</legend>
-        <label>Length
-          <select v-model="lengthGuardrail" data-testid="length-guardrail">
-            <option value="automatic">Automatic</option>
-            <option value="preserve">Preserve (90–110%)</option>
-            <option value="shorter">Shorter (60–90%)</option>
-            <option value="expanded">Expanded (100–200%)</option>
-          </select>
-        </label>
+        <div class="length-heading"><span>Length</span><label><input v-model="aiChoosesLength" data-testid="ai-length-choice" type="checkbox"> AI’s choice</label></div>
+        <div class="length-sliders" :class="{ disabled: aiChoosesLength }">
+          <label>Minimum <output>{{ minLengthPercent }}%</output>
+            <input v-model.number="minLengthPercent" data-testid="min-length-percent" type="range" :min="MIN_LENGTH_PERCENT" :max="MAX_LENGTH_PERCENT" step="5" :disabled="aiChoosesLength" @input="keepLengthRangeOrdered('min')">
+          </label>
+          <label>Maximum <output>{{ maxLengthPercent }}%</output>
+            <input v-model.number="maxLengthPercent" data-testid="max-length-percent" type="range" :min="MIN_LENGTH_PERCENT" :max="MAX_LENGTH_PERCENT" step="5" :disabled="aiChoosesLength" @input="keepLengthRangeOrdered('max')">
+          </label>
+        </div>
         <label>Dialogue
           <select v-model="dialogueGuardrail" data-testid="dialogue-guardrail">
             <option value="preserve-meaning">Preserve meaning</option>
@@ -401,5 +420,5 @@ function usageText(usage: TokenUsage): string {
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails label { display: grid; gap: .25rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails label:last-child { display: flex; align-items: center; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>
