@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { browser } from 'wxt/browser';
 import type { GenerationSession, PageInfo } from '../../src/messages';
 import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
 import { estimateTransformationBudget } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
 
-const page = ref<PageInfo | null>(null);
+const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
 const instruction = ref('');
 const error = ref('');
@@ -16,7 +16,7 @@ const now = ref(Date.now());
 const paused = ref(false);
 const notesHidden = ref(false);
 const canReloadAo3 = ref(false);
-const providerSummary = ref<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
+const providerSummary = shallowRef<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
 const startingGeneration = ref(false);
 

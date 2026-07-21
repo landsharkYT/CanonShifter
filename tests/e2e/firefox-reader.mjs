@@ -100,12 +100,11 @@ try {
   await assertAccessible(driver, 'reader page');
 
   await driver.switchTo().window(optionsHandle);
-  const transformResult = await transformReader(driver, fixtureUrl);
-  assert.equal(transformResult.ok, true, `Transformation failed: ${JSON.stringify(transformResult)}`);
-
   const readerTabId = await tabIdForUrl(driver, fixtureUrl);
   const firstPopup = await openBackgroundPopup(driver, readerTabId);
   await driver.switchTo().window(firstPopup);
+  await driver.wait(until.elementLocated(By.css('#instruction')), 10_000).sendKeys('Rewrite the story.');
+  await driver.findElement(By.xpath("//button[normalize-space()='Generate']")).click();
   await driver.wait(until.elementLocated(By.xpath("//button[contains(normalize-space(), 'Cancel generation')]")), 10_000);
   await assertAccessible(driver, 'active toolbar popup');
   await driver.close();

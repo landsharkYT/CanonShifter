@@ -175,6 +175,37 @@ describe('reader popup', () => {
     expect(wrapper.text()).toContain('The background rejected the request.');
   });
 
+  it('sends a structured-cloneable extraction when Generate is clicked', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      structuredClone(message);
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return { instruction: 'Rewrite it.' };
+      if (message.type === 'refresh-provider-model') return {
+        available: true, pricingKnown: false,
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'fixture-model', contextLimit: 128_000 }
+      };
+      if (message.type === 'transform') return {
+        ok: true,
+        session: {
+          id: 'session-1', tabId: 7, workId: '12345', instruction: 'Rewrite it.', phase: 'sending', status: 'active',
+          startedAt: Date.now(), updatedAt: Date.now(), characterCount: 0
+        }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get<HTMLButtonElement>('.primary').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Cancel generation');
+    expect(wrapper.text()).not.toContain('could not be cloned');
+  });
+
   it('shows a retained usage and calculated-cost receipt when reopened', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue({

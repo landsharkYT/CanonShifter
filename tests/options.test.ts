@@ -45,4 +45,34 @@ describe('settings security controls', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'verify-and-save-provider' }));
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'test-provider' }));
   });
+
+  it('sends structured-cloneable pricing after selecting a catalog model', async () => {
+    browserMock.permissions.request.mockResolvedValue(true);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      structuredClone(message);
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'list-models') return [{
+        id: 'priced-model', name: 'Priced model', contextLimit: 128_000, maxOutputTokens: 16_000,
+        pricing: {
+          currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2,
+          retrievedAt: '2026-07-20T00:00:00.000Z'
+        }
+      }];
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const loadButton = wrapper.findAll('button').find((button) => button.text().includes('Load available models'));
+    await loadButton?.trigger('click');
+    await flushPromises();
+    await wrapper.get('input[list="models"]').setValue('priced-model');
+    await wrapper.get('input[list="models"]').trigger('change');
+    const testButton = wrapper.findAll('button').find((button) => button.text().includes('Test connection'));
+    await testButton?.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Provider verified and saved locally.');
+  });
 });

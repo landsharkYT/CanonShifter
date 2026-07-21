@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
 import { isNanoGptEndpoint, providerOriginPattern, type ProviderModel } from '../../src/provider/client';
 import type { DiagnosticRecord } from '../../src/retention/service';
@@ -9,12 +9,12 @@ const apiKey = ref('');
 const model = ref('');
 const contextLimit = ref(128000);
 const maxOutputTokens = ref<number>();
-const selectedPricing = ref<ProviderModel['pricing']>();
+const selectedPricing = shallowRef<ProviderModel['pricing']>();
 const message = ref('');
 const restoring = ref<HTMLInputElement>();
 const acknowledged = ref(false);
-const models = ref<ProviderModel[]>([]);
-const diagnostics = ref<DiagnosticRecord[]>([]);
+const models = shallowRef<ProviderModel[]>([]);
+const diagnostics = shallowRef<DiagnosticRecord[]>([]);
 
 onMounted(async () => {
   acknowledged.value = (await browser.runtime.sendMessage({ type: 'get-preferences' }) as { onboarded: boolean }).onboarded;
