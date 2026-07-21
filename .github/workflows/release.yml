@@ -21,7 +21,7 @@ jobs:
       - uses: browser-actions/setup-geckodriver@v1
       - run: npm install --global npm@11.16.0
       - run: npm run release:check
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: canonshifter-release-candidate
           path: |
