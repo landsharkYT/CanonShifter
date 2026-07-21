@@ -3,18 +3,20 @@ import { defineBackground } from 'wxt/utils/define-background';
 import type { GenerationSession, RuntimeMessage } from '../src/messages';
 import { createGenerationSessionService, type StoredGeneration } from '../src/generation/service';
 import { createBrowserSessionStore, createBrowserStore } from '../src/platform/browser-store';
-import { OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
+import { isNanoGptEndpoint, OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
 import { createRetentionService } from '../src/retention/service';
-import { buildTransformationRequest, estimateTokens, validateTransformation } from '../src/transformation/service';
+import { buildTransformationRequest, estimateTransformationBudget, validatePartialTransformation, validateTransformation } from '../src/transformation/service';
 
 const retention = createRetentionService(createBrowserStore());
 const generationSessions = createGenerationSessionService(createBrowserSessionStore());
 const HARD_LIMIT_MS = 30 * 60 * 1000;
 const SNAPSHOT_INTERVAL_MS = 250;
+const PAUSE_ABORT_MESSAGE = 'Transformation stopped because CanonShifter was paused.';
 
 let active: { controller: AbortController; generation: StoredGeneration } | undefined;
 let startup: Promise<void> = Promise.resolve();
 const discardedSessions = new Set<string>();
+let selectedModelAvailable = true;
 
 export default defineBackground(() => {
   startup = recoverInterruptedGeneration();
@@ -40,7 +42,12 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       const preferences = await retention.preferences();
       const result = await retention.forSource(message.extraction.workId, message.extraction.fingerprint);
       const generation = tabId ? await generationFor(tabId, message.extraction.workId) : undefined;
-      return { preferences, result, generation };
+      let presentation = tabId ? await generationSessions.presentation(tabId, message.extraction.workId) : undefined;
+      if (result.status === 'stale' && tabId) {
+        presentation = 'Source';
+        await generationSessions.savePresentation(tabId, message.extraction.workId, 'Source');
+      }
+      return { preferences, result, generation, presentation, tabId };
     }
     case 'get-preferences': return retention.preferences();
     case 'get-diagnostics': return retention.diagnostics();
@@ -58,11 +65,31 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         throw new Error('Test the connection first to grant provider access.');
       }
       return new OpenAiCompatibleProvider(message.provider).listModels();
+    case 'refresh-provider-model': return refreshProviderModel();
     case 'set-notes-hidden': await retention.setNotesHidden(message.hidden); return { ok: true };
     case 'delete-transformation':
       await retention.remove(message.workId);
+      await generationSessions.clearPresentationsForWork(message.workId);
       await notifyAo3Tabs({ type: 'forget-saved', workId: message.workId });
       return { ok: true };
+    case 'set-page-presentation': {
+      await generationSessions.savePresentation(message.tabId, message.workId, message.presentation);
+      await browser.tabs.sendMessage(message.tabId, { type: 'page-presentation-changed', workId: message.workId, presentation: message.presentation });
+      return { ok: true };
+    }
+    case 'set-transformation-enabled': {
+      const updated = await retention.setTransformationEnabled(message.workId, message.enabled);
+      if (!updated) throw new Error('No saved transformation exists for this work.');
+      if (!message.enabled) {
+        await generationSessions.clearPresentationsForWork(message.workId);
+        await notifyAo3Tabs({ type: 'transformation-enabled-changed', workId: message.workId, enabled: false, present: false });
+      } else {
+        await generationSessions.savePresentation(message.tabId, message.workId, 'Transformed');
+        await notifyAo3Tabs({ type: 'transformation-enabled-changed', workId: message.workId, enabled: true, present: false });
+        await browser.tabs.sendMessage(message.tabId, { type: 'transformation-enabled-changed', workId: message.workId, enabled: true, present: true });
+      }
+      return { ok: true, record: updated };
+    }
     case 'export-backup': return retention.exportBackup();
     case 'restore-backup': {
       const previous = await retention.provider();
@@ -101,16 +128,26 @@ async function startTransformation(message: Extract<RuntimeMessage, { type: 'tra
   if (active) return { ok: false, error: `A transformation is already active for work ${active.generation.session.workId}.`, active: active.generation.session };
   const providerSettings = await retention.provider();
   if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
+  if (!selectedModelAvailable) return { ok: false, error: 'The selected model is unavailable. Reselect and test a model first.' };
   const origin = providerOriginPattern(providerSettings.baseUrl);
   if (!(await browser.permissions.contains({ origins: [origin] }))) {
     return { ok: false, error: 'Provider permission was revoked. Test the connection again to grant access.' };
   }
 
-  const inputTokens = estimateTokens(message.extraction.modelText) + estimateTokens(message.instruction);
-  const maxOutputTokens = Math.max(128, estimateTokens(message.extraction.modelText));
-  if (inputTokens + maxOutputTokens > providerSettings.contextLimit) {
-    return { ok: false, error: 'This work cannot safely fit in the configured model context limit.' };
+  const budget = estimateTransformationBudget({
+    instruction: message.instruction,
+    sourceText: message.extraction.modelText,
+    model: providerSettings.model,
+    includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
+    contextLimit: providerSettings.contextLimit,
+    maximumOutputTokens: providerSettings.maxOutputTokens
+  });
+  if (!budget.fits) {
+    return { ok: false, error: budget.reason === 'maximum-output'
+      ? 'This work needs more output capacity than the selected model allows.'
+      : 'This work cannot safely fit in the configured model context limit.' };
   }
+  const maxOutputTokens = budget.reservedOutputTokens;
 
   const now = Date.now();
   const session: GenerationSession = {
@@ -158,7 +195,8 @@ async function runTransformation(
   const publishSnapshot = (): void => {
     snapshotTimer = undefined;
     if (active?.generation.session.id !== generation.session.id || !rawOutput) return;
-    const validated = validateTransformation(rawOutput);
+    const imageCount = message.extraction.segments.filter((segment) => segment.kind === 'image').length;
+    const validated = validatePartialTransformation(rawOutput, imageCount);
     if (!validated.ok) return;
     generation.latestHtml = validated.html;
     lastSnapshotAt = Date.now();
@@ -181,12 +219,14 @@ async function runTransformation(
       if (remaining <= 0) publishSnapshot();
       else if (!snapshotTimer) snapshotTimer = setTimeout(publishSnapshot, remaining);
     });
+    await stopIfPausedOrAborted(controller);
     generation.session.characterCount = output.html.length;
     if (snapshotTimer) clearTimeout(snapshotTimer);
     generation.session.phase = 'finalizing';
     generation.session.updatedAt = Date.now();
     await sendGeneration(generation);
-    const validated = validateTransformation(output.html);
+    const imageCount = message.extraction.segments.filter((segment) => segment.kind === 'image').length;
+    const validated = validateTransformation(output.html, imageCount);
     if (!validated.ok) throw new Error(`Provider output rejected: ${validated.reason}`);
     generation.latestHtml = validated.html;
     generation.session.phase = 'saving';
@@ -199,13 +239,45 @@ async function runTransformation(
       instruction: message.instruction,
       provider: providerSettings.providerName ?? 'Custom OpenAI-compatible provider',
       model: providerSettings.model,
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      enabled: true,
+      receipt: createReceipt(output.usage, providerSettings.pricing)
     };
+    const previous = await retention.forSource(message.extraction.workId, message.extraction.fingerprint);
+    const previousPresentation = await generationSessions.presentation(message.tabId, message.extraction.workId);
+    const rollbackPresentation = previousPresentation ?? (message.baselineState === 'Transformed' ? 'Transformed' : 'Source');
+    let saved = false;
     try {
       await retention.save(record);
-      await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: record.transformedHtml, saved: record });
+      saved = true;
     } catch {
-      await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: record.transformedHtml, unsaved: true });
+      saved = false;
+    }
+    try {
+      await stopIfPausedOrAborted(controller);
+      if (saved) {
+        await generationSessions.savePresentation(message.tabId, message.extraction.workId, 'Transformed');
+        await stopIfPausedOrAborted(controller);
+        await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: record.transformedHtml, saved: record });
+      } else {
+        await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: record.transformedHtml, unsaved: true });
+      }
+      await stopIfPausedOrAborted(controller);
+    } catch (error) {
+      if (saved) {
+        if (previous.status === 'none') await retention.remove(message.extraction.workId);
+        else await retention.save(previous.record);
+        await generationSessions.savePresentation(message.tabId, message.extraction.workId, rollbackPresentation);
+        await browser.tabs.sendMessage(message.tabId, {
+          type: 'sync-saved-transformation',
+          workId: message.extraction.workId,
+          saved: previous.status === 'none' ? undefined : previous.record,
+          stale: previous.status === 'stale',
+          presentation: rollbackPresentation
+        }).catch(() => undefined);
+        if (isPauseReason(controller.signal.reason)) await retention.setPaused(true);
+      }
+      throw error;
     }
     generation.session.status = 'completed';
     generation.session.updatedAt = Date.now();
@@ -219,7 +291,7 @@ async function runTransformation(
     const cancelled = controller.signal.aborted;
     generation.session.status = cancelled ? 'cancelled' : 'failed';
     generation.session.error = cancelled
-      ? (controller.signal.reason instanceof Error && controller.signal.reason.name === 'TimeoutError' ? controller.signal.reason.message : 'Transformation cancelled.')
+      ? (isTimeoutReason(controller.signal.reason) ? controller.signal.reason.message : 'Transformation cancelled.')
       : providerError.message;
     generation.session.updatedAt = Date.now();
     generation.latestHtml = undefined;
@@ -237,6 +309,7 @@ async function runTransformation(
         type: 'restore-baseline', state: generation.baselineState, html: generation.baselineHtml
       }).catch(() => undefined);
     }
+    await sendGeneration(generation);
   } finally {
     if (snapshotTimer) clearTimeout(snapshotTimer);
     clearTimeout(hardLimit);
@@ -245,11 +318,28 @@ async function runTransformation(
   }
 }
 
+function isTimeoutReason(reason: unknown): reason is { name: 'TimeoutError'; message: string } {
+  return reason !== null && typeof reason === 'object'
+    && 'name' in reason && reason.name === 'TimeoutError'
+    && 'message' in reason && typeof reason.message === 'string';
+}
+
+async function stopIfPausedOrAborted(controller: AbortController): Promise<void> {
+  if ((await retention.preferences()).paused && !controller.signal.aborted) {
+    controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
+  }
+  if (controller.signal.aborted) throw controller.signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
 async function setPaused(paused: boolean): Promise<{ ok: true }> {
-  if (paused) active?.controller.abort();
+  if (paused) active?.controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
   await retention.setPaused(paused);
-  await notifyAo3Tabs({ type: paused ? 'restore-source' : 'restore-saved' });
+  await notifyAo3Tabs({ type: 'global-pause-changed', paused });
   return { ok: true };
+}
+
+function isPauseReason(reason: unknown): boolean {
+  return reason !== null && typeof reason === 'object' && 'message' in reason && reason.message === PAUSE_ABORT_MESSAGE;
 }
 
 async function generationFor(tabId: number, workId: string): Promise<{
@@ -332,9 +422,61 @@ async function verifyAndSaveProvider(provider: Parameters<typeof retention.saveP
     await new OpenAiCompatibleProvider(provider).testConnection();
     if (previousOrigin && previousOrigin !== candidateOrigin) await browser.permissions.remove({ origins: [previousOrigin] });
     await retention.saveProvider(provider);
+    selectedModelAvailable = true;
     return { ok: true };
   } catch (error) {
     if (candidateOrigin !== previousOrigin) await browser.permissions.remove({ origins: [candidateOrigin] });
     throw error;
   }
+}
+
+async function refreshProviderModel(): Promise<{
+  provider?: Omit<NonNullable<Awaited<ReturnType<typeof retention.provider>>>, 'apiKey'>;
+  available: boolean;
+  pricingKnown: boolean;
+  warning?: string;
+}> {
+  const provider = await retention.provider();
+  if (!provider) return { available: false, pricingKnown: false, warning: 'Configure and test an AI provider first.' };
+  const publicProvider = (): Omit<typeof provider, 'apiKey'> => omitProviderSecrets(provider);
+  if (!isNanoGptEndpoint(provider.baseUrl)) return { provider: publicProvider(), available: true, pricingKnown: Boolean(provider.pricing) };
+  try {
+    const models = await new OpenAiCompatibleProvider(provider).listModels();
+    const selected = models.find((model) => model.id === provider.model);
+    if (!selected) {
+      selectedModelAvailable = false;
+      return { provider: publicProvider(), available: false, pricingKnown: false, warning: 'The selected model is no longer available. Reselect and test a model.' };
+    }
+    const refreshed = {
+      ...provider,
+      contextLimit: selected.contextLimit ?? provider.contextLimit,
+      maxOutputTokens: selected.maxOutputTokens,
+      pricing: selected.pricing
+    };
+    await retention.saveProvider(refreshed);
+    selectedModelAvailable = true;
+    const safe = omitProviderSecrets(refreshed);
+    return { provider: safe, available: true, pricingKnown: Boolean(refreshed.pricing) };
+  } catch {
+    const withoutPricing = { ...provider, pricing: undefined };
+    await retention.saveProvider(withoutPricing);
+    selectedModelAvailable = true;
+    const safe = omitProviderPricing(withoutPricing);
+    return { provider: safe, available: true, pricingKnown: false, warning: 'Model metadata could not be refreshed; cost is unknown.' };
+  }
+}
+
+function omitProviderSecrets(provider: NonNullable<Awaited<ReturnType<typeof retention.provider>>>): Omit<typeof provider, 'apiKey'> {
+  return Object.fromEntries(Object.entries(provider).filter(([key]) => key !== 'apiKey')) as Omit<typeof provider, 'apiKey'>;
+}
+
+function omitProviderPricing(provider: NonNullable<Awaited<ReturnType<typeof retention.provider>>>): Omit<typeof provider, 'apiKey' | 'pricing'> {
+  return Object.fromEntries(Object.entries(provider).filter(([key]) => key !== 'apiKey' && key !== 'pricing')) as Omit<typeof provider, 'apiKey' | 'pricing'>;
+}
+
+function createReceipt(usage: import('../src/retention/service').TokenUsage, pricing?: import('../src/retention/service').PricingSnapshot): import('../src/retention/service').TransformationReceipt {
+  const calculatedTokenCostUsd = pricing && usage.promptTokens !== undefined && usage.completionTokens !== undefined
+    ? (usage.promptTokens * pricing.inputPerMillion + usage.completionTokens * pricing.outputPerMillion) / 1_000_000
+    : undefined;
+  return { usage, pricing, calculatedTokenCostUsd };
 }

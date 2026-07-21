@@ -33,7 +33,8 @@ const savedTransformation = {
   instruction: 'Rewrite the story.',
   provider: 'Test provider',
   model: 'test-model',
-  createdAt: '2026-07-20T00:00:00.000Z'
+  createdAt: '2026-07-20T00:00:00.000Z',
+  enabled: true
 };
 
 describe('reader popup', () => {
@@ -104,10 +105,68 @@ describe('reader popup', () => {
     await toggle.setValue(true);
     await flushPromises();
     expect(toggle.element.checked).toBe(true);
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'set-page-presentation', tabId: 7, workId: '12345', presentation: 'Source'
+    });
 
     await toggle.setValue(false);
     await flushPromises();
     expect(toggle.element.checked).toBe(false);
+  });
+
+  it('changes automatic application separately from page presentation', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue({ ...eligiblePage, state: 'Source', saved: savedTransformation });
+    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get<HTMLInputElement>('[data-testid="transformation-enabled"]').setValue(false);
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'set-transformation-enabled', tabId: 7, workId: '12345', enabled: false
+    });
+  });
+
+  it('blocks Generate when provider metadata cannot be loaded', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'refresh-provider-model') throw new Error('background unavailable');
+      if (message.type === 'get-instruction-draft') return { instruction: 'Rewrite it.' };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Provider metadata could not be loaded');
+    expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
+  });
+
+  it('shows a retained usage and calculated-cost receipt when reopened', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      saved: {
+        ...savedTransformation,
+        receipt: { usage: { promptTokens: 100, completionTokens: 50, totalTokens: 150 }, calculatedTokenCostUsd: 0.0002 }
+      }
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Saved receipt');
+    expect(wrapper.text()).toContain('150 total');
+    expect(wrapper.text()).toContain('Calculated token cost: $0.000200');
   });
 
   it('reconnects to a background-owned generation session with live controls', async () => {

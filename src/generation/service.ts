@@ -11,6 +11,7 @@ export interface StoredGeneration {
 interface SessionState {
   generation?: StoredGeneration;
   drafts: Record<string, string>;
+  presentations: Record<string, 'Source' | 'Transformed'>;
 }
 
 const STATE_KEY = 'canonshifter-generation-session-v1';
@@ -19,7 +20,8 @@ export function createGenerationSessionService(store: KeyValueStore) {
   let mutation: Promise<void> = Promise.resolve();
 
   async function state(): Promise<SessionState> {
-    return (await store.get<SessionState>(STATE_KEY)) ?? { drafts: {} };
+    const stored = await store.get<SessionState>(STATE_KEY);
+    return stored ? { ...stored, drafts: stored.drafts ?? {}, presentations: stored.presentations ?? {} } : { drafts: {}, presentations: {} };
   }
 
   async function update(change: (current: SessionState) => void): Promise<void> {
@@ -66,6 +68,20 @@ export function createGenerationSessionService(store: KeyValueStore) {
       });
     },
 
+    async presentation(tabId: number, workId: string): Promise<'Source' | 'Transformed' | undefined> {
+      return (await state()).presentations[presentationKey(tabId, workId)];
+    },
+
+    async savePresentation(tabId: number, workId: string, presentation: 'Source' | 'Transformed'): Promise<void> {
+      await update((current) => { current.presentations[presentationKey(tabId, workId)] = presentation; });
+    },
+
+    async clearPresentationsForWork(workId: string): Promise<void> {
+      await update((current) => {
+        for (const key of Object.keys(current.presentations)) if (key.endsWith(`:${workId}`)) delete current.presentations[key];
+      });
+    },
+
     async clearDraft(tabId: number, workId: string): Promise<void> {
       await update((current) => { delete current.drafts[draftKey(tabId, workId)]; });
     },
@@ -77,6 +93,9 @@ export function createGenerationSessionService(store: KeyValueStore) {
         for (const key of Object.keys(current.drafts)) {
           if (key.startsWith(`${tabId}:`) && key !== draftKey(tabId, workId)) delete current.drafts[key];
         }
+        for (const key of Object.keys(current.presentations)) {
+          if (key.startsWith(`${tabId}:`) && key !== presentationKey(tabId, workId)) delete current.presentations[key];
+        }
         if (displaced && current.generation?.session.id === displaced.session.id) delete current.generation;
       });
       return displaced;
@@ -87,6 +106,7 @@ export function createGenerationSessionService(store: KeyValueStore) {
       const displaced = generation?.session.tabId === tabId ? generation : undefined;
       await update((current) => {
         for (const key of Object.keys(current.drafts)) if (key.startsWith(`${tabId}:`)) delete current.drafts[key];
+        for (const key of Object.keys(current.presentations)) if (key.startsWith(`${tabId}:`)) delete current.presentations[key];
         if (displaced && current.generation?.session.id === displaced.session.id) delete current.generation;
       });
       return displaced;
@@ -109,5 +129,9 @@ export function createGenerationSessionService(store: KeyValueStore) {
 }
 
 function draftKey(tabId: number, workId: string): string {
+  return `${tabId}:${workId}`;
+}
+
+function presentationKey(tabId: number, workId: string): string {
   return `${tabId}:${workId}`;
 }

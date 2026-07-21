@@ -15,6 +15,10 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - uses: browser-actions/setup-firefox@v1
+        with:
+          firefox-version: 140.0esr
+      - uses: browser-actions/setup-geckodriver@v1
       - run: npm install --global npm@11.16.0
       - run: npm run release:check
       - uses: actions/upload-artifact@v4
@@ -23,4 +27,3 @@ jobs:
           path: |
             .output/*.zip
             .output/security-report.json
-

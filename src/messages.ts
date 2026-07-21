@@ -26,6 +26,11 @@ export type RuntimeMessage =
   | { type: 'restore-baseline'; state: 'Source' | 'Transformed' | 'Unsaved'; html?: string }
   | { type: 'restore-source' }
   | { type: 'restore-saved' }
+  | { type: 'global-pause-changed'; paused: boolean }
+  | { type: 'set-page-presentation'; tabId: number; workId: string; presentation: 'Source' | 'Transformed' }
+  | { type: 'page-presentation-changed'; workId: string; presentation: 'Source' | 'Transformed' }
+  | { type: 'set-transformation-enabled'; tabId: number; workId: string; enabled: boolean }
+  | { type: 'transformation-enabled-changed'; workId: string; enabled: boolean; present: boolean }
   | { type: 'set-notes-hidden'; hidden: boolean }
   | { type: 'get-preferences' }
   | { type: 'get-diagnostics' }
@@ -34,6 +39,7 @@ export type RuntimeMessage =
   | { type: 'verify-and-save-provider'; provider: ProviderSettings }
   | { type: 'clear-provider-credential' }
   | { type: 'list-models'; provider: ProviderSettings }
+  | { type: 'refresh-provider-model' }
   | { type: 'transform'; extraction: Extract<Ao3Extraction, { status: 'eligible' }>; instruction: string; tabId: number; baselineState: 'Source' | 'Transformed' | 'Unsaved'; baselineHtml?: string }
   | { type: 'cancel-transformation'; tabId?: number }
   | { type: 'get-generation-session'; tabId: number; workId: string }
@@ -42,6 +48,7 @@ export type RuntimeMessage =
   | { type: 'focus-generation-tab' }
   | { type: 'delete-transformation'; workId: string }
   | { type: 'forget-saved'; workId: string }
+  | { type: 'sync-saved-transformation'; workId: string; saved?: SavedTransformation; stale: boolean; presentation: 'Source' | 'Transformed' }
   | { type: 'export-backup' }
   | { type: 'restore-backup'; raw: string }
   | { type: 'clear-data' };
@@ -51,4 +58,5 @@ export interface PageInfo {
   state: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved';
   saved?: SavedTransformation;
   displayHtml?: string;
+  presentation?: 'Source' | 'Transformed';
 }

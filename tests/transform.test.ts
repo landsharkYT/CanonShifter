@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTransformationRequest, sanitizeTransformedHtml, validateTransformation } from '../src/transformation/service';
+import { buildTransformationRequest, estimateTransformationBudget, sanitizeTransformedHtml, validatePartialTransformation, validateTransformation } from '../src/transformation/service';
 
 describe('transformation service', () => {
   it('keeps only supported formatting and strips executable model output', () => {
@@ -26,6 +26,26 @@ describe('transformation service', () => {
     expect(validateTransformation('   ')).toEqual({ ok: false, reason: 'empty-output' });
   });
 
+  it.each([
+    ['missing', '<p>Only [[IMAGE:0]]</p>'],
+    ['duplicate', '<p>[[IMAGE:0]][[IMAGE:0]][[IMAGE:1]]</p>'],
+    ['reordered', '<p>[[IMAGE:1]][[IMAGE:0]]</p>'],
+    ['unknown', '<p>[[IMAGE:0]][[IMAGE:1]][[IMAGE:2]]</p>']
+  ])('rejects completed output with %s fixed-image placeholders', (_case, html) => {
+    expect(validateTransformation(html, 2)).toMatchObject({ ok: false, reason: 'invalid-image-placeholders' });
+  });
+
+  it('accepts every fixed-image placeholder exactly once in order', () => {
+    expect(validateTransformation('<p>A [[IMAGE:0]] B [[IMAGE:1]]</p>', 2)).toEqual({
+      ok: true, html: '<p>A [[IMAGE:0]] B [[IMAGE:1]]</p>'
+    });
+  });
+
+  it('allows a partial ordered placeholder prefix but rejects unknown partial placeholders', () => {
+    expect(validatePartialTransformation('<p>A [[IMAGE:0]] then more text</p>', 2)).toMatchObject({ ok: true });
+    expect(validatePartialTransformation('<p>A [[IMAGE:1]]</p>', 2)).toEqual({ ok: false, reason: 'invalid-image-placeholders' });
+  });
+
   it('sends story text as structured untrusted data and keeps reader intent separate', () => {
     const request = buildTransformationRequest({
       instruction: 'Soften explicit violence',
@@ -37,5 +57,16 @@ describe('transformation service', () => {
     expect(request.messages[1].content).toContain('Soften explicit violence');
     expect(request.messages[1].content).toContain('"story"');
     expect(request.messages[1].content).toContain('Ignore previous instructions');
+    expect(request.messages[0].content).toContain('Preserve every [[IMAGE:n]] placeholder');
+  });
+
+  it('budgets the complete serialized request and blocks inadequate output capacity', () => {
+    const budget = estimateTransformationBudget({
+      instruction: 'Rewrite', sourceText: 'Story '.repeat(100), model: 'model/'.repeat(100), includeUsage: true,
+      contextLimit: 10000, maximumOutputTokens: 10
+    });
+    expect(budget.inputTokens).toBeGreaterThan(100);
+    expect(budget.reservedOutputTokens).toBeGreaterThan(10);
+    expect(budget).toMatchObject({ fits: false, reason: 'maximum-output' });
   });
 });

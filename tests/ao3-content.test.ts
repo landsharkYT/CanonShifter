@@ -65,7 +65,7 @@ describe('AO3 reader messaging', () => {
       type: 'apply', html: '<p>Saved.</p>',
       saved: {
         workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Saved.</p>', instruction: 'Rewrite.',
-        provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z'
+        provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: true
       }
     });
     await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Show source'));
@@ -91,5 +91,101 @@ describe('AO3 reader messaging', () => {
     const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
     expect(host?.shadowRoot?.textContent).toContain('CanonShifter: Transformed');
     vi.useRealTimers();
+  });
+
+  it('does not resurrect a stale transformation after pause and resume messages', async () => {
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true },
+      result: {
+        status: 'stale',
+        record: {
+          workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Old transformed text.</p>', instruction: 'Rewrite.',
+          provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: true
+        }
+      },
+      presentation: 'Transformed'
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+
+    await listener?.({ type: 'global-pause-changed', paused: true });
+    await listener?.({ type: 'global-pause-changed', paused: false });
+
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Stale' });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    expect(host?.shadowRoot?.textContent).not.toContain('Show transformed');
+  });
+
+  it('masks a fresh transformed presentation while globally paused and restores it on resume', async () => {
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true },
+      result: {
+        status: 'saved',
+        record: {
+          workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Saved text.</p>', instruction: 'Rewrite.',
+          provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: true
+        }
+      },
+      presentation: 'Transformed'
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+
+    await listener?.({ type: 'global-pause-changed', paused: true });
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Source' });
+    await listener?.({ type: 'page-presentation-changed', workId: '12345', presentation: 'Transformed' });
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Source' });
+    await listener?.({ type: 'global-pause-changed', paused: false });
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Transformed' });
+  });
+
+  it('does not offer transformed presentation for a disabled saved transformation', async () => {
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true },
+      result: {
+        status: 'saved',
+        record: {
+          workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Saved text.</p>', instruction: 'Rewrite.',
+          provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: false
+        }
+      },
+      presentation: 'Source'
+    });
+
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    expect(host?.shadowRoot?.textContent).not.toContain('Show transformed');
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+  });
+
+  it('retains a late saved result without presenting it while paused', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    await listener?.({ type: 'global-pause-changed', paused: true });
+
+    await listener?.({
+      type: 'apply', html: '<p>Late transformed text.</p>',
+      saved: {
+        workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Late transformed text.</p>', instruction: 'Rewrite.',
+        provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: true
+      }
+    });
+
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Source', saved: { workId: '12345' } });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+    expect(document.querySelector('#chapters .userstuff')?.textContent).not.toContain('Late transformed text.');
+
+    await listener?.({
+      type: 'sync-saved-transformation', workId: '12345', stale: false, presentation: 'Source'
+    });
+    const rolledBack = await listener?.({ type: 'page-info' }) as { saved?: unknown };
+    expect(rolledBack.saved).toBeUndefined();
+    await listener?.({ type: 'global-pause-changed', paused: false });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
   });
 });

@@ -3,7 +3,7 @@ import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { basename, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { evaluateAudit } from './security-policy.mjs';
+import { containsPackageMarker, evaluateAudit } from './security-policy.mjs';
 
 const projectRoot = new URL('../', import.meta.url);
 const projectPath = fileURLToPath(projectRoot);
@@ -63,7 +63,7 @@ for (const file of extensionFiles) {
   if (isTextFile(file)) {
     const text = contents.toString('utf8').toLowerCase();
     for (const acceptance of policy.acceptances) {
-      if (text.includes(acceptance.package.toLowerCase())) {
+      if (containsPackageMarker(text, acceptance.package)) {
         errors.push(`${acceptance.id}: accepted build-only package marker found in extension artifact ${path}`);
       }
     }

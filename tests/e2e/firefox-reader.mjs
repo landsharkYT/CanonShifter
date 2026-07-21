@@ -8,14 +8,16 @@ import firefox, { ServiceBuilder } from 'selenium-webdriver/firefox.js';
 const extensionId = 'canonshifter@example.invalid';
 const extensionUuid = '01234567-89ab-cdef-0123-456789abcdef';
 const extensionUrl = `moz-extension://${extensionUuid}/options.html`;
+const popupUrl = `moz-extension://${extensionUuid}/popup.html`;
 const extensionArchive = resolve('.output/canonshifter-0.1.0-firefox.zip');
 const axeSource = await readFile('node_modules/axe-core/axe.min.js', 'utf8');
 
 console.log('Firefox reader E2E: starting local fixture');
 const server = createServer((request, response) => {
-  if (request.url === '/works/12345') {
+  if (request.url?.startsWith('/works/12345')) {
+    const revised = request.url.includes('revision=2');
     response.writeHead(200, { 'content-type': 'text/html' });
-    response.end(`<!doctype html><html lang="en"><head><title>Fixture work</title></head><body><main><h1>Fixture work</h1><div id="workskin"><div id="chapters"><div class="chapter"><div class="preface"><div class="notes">Author note</div></div><div class="userstuff" role="article"><p>Source sentence.</p><img src="/map.png" alt="Map"><p>Source ending.</p></div><div class="notes end">Ending note</div></div></div></div></main></body></html>`);
+    response.end(`<!doctype html><html lang="en"><head><title>Fixture work</title></head><body><main><h1>Fixture work</h1><div id="workskin"><div id="chapters"><div class="chapter"><div class="preface"><div class="notes">Author note</div></div><div class="userstuff" role="article"><p>${revised ? 'Revised source sentence.' : 'Source sentence.'}</p><img src="/map.png" alt="Map"><p>Source ending.</p></div><div class="notes end">Ending note</div></div></div></div></main></body></html>`);
     return;
   }
   if (request.url === '/api/v1/chat/completions' && request.method === 'POST') {
@@ -23,16 +25,28 @@ const server = createServer((request, response) => {
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       const parsed = JSON.parse(body);
+      if (JSON.stringify(parsed.messages).includes('REFUSE_TEST')) {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: 'Provider refused the request.' } }));
+        return;
+      }
+      if (JSON.stringify(parsed.messages).includes('AUTH_TEST') || JSON.stringify(parsed.messages).includes('RATE_TEST')) {
+        const status = JSON.stringify(parsed.messages).includes('AUTH_TEST') ? 401 : 429;
+        response.writeHead(status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: status === 401 ? 'Authentication failed.' : 'Rate limited.' } }));
+        return;
+      }
       const content = parsed.max_tokens === 1
         ? 'OK'
         : '<p onclick="steal()">Transformed sentence.</p><script>steal()</script><svg><script>steal()</script></svg>[[IMAGE:0]]<p>Transformed ending.</p>';
       if (parsed.stream) {
+        const replacement = JSON.stringify(parsed.messages).includes('Replacement that will be cancelled.');
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<p onclick="steal()">Transformed sentence.</p>' } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: replacement ? '<p>Replacement partial.</p>' : '<p onclick="steal()">Transformed sentence.</p>' } }] })}\n\n`);
         setTimeout(() => {
           response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<script>steal()</script><svg><script>steal()</script></svg>[[IMAGE:0]]<p>Transformed ending.</p>' } }] })}\n\n`);
           response.end('data: [DONE]\n\n');
-        }, 1_500);
+        }, 8_000);
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -45,6 +59,7 @@ const server = createServer((request, response) => {
 
 const port = await listen(server);
 const fixtureUrl = `http://127.0.0.1:${port}/works/12345`;
+const revisedFixtureUrl = `${fixtureUrl}?revision=2`;
 const providerUrl = `http://127.0.0.1:${port}/api/v1`;
 const options = new firefox.Options()
   .addArguments('-headless')
@@ -62,6 +77,9 @@ try {
   await driver.manage().setTimeouts({ implicit: 2_000, pageLoad: 10_000, script: 10_000 });
   const browserVersion = (await driver.getCapabilities()).getBrowserVersion();
   assert.ok(Number.parseInt(browserVersion, 10) >= 140, `Firefox 140+ is required; got ${browserVersion}.`);
+  if (process.env.CANONSHIFTER_REQUIRE_FIREFOX_140_ESR === '1') {
+    assert.equal(Number.parseInt(browserVersion, 10), 140, `The release gate requires Firefox 140 ESR; got ${browserVersion}.`);
+  }
   console.log(`Firefox reader E2E: browser started (${browserVersion})`);
   await withTimeout(driver.get('about:blank'), 5_000, 'open a control page');
   await withTimeout(driver.get(extensionUrl), 5_000, 'open extension options');
@@ -85,27 +103,119 @@ try {
   const transformResult = await transformReader(driver, fixtureUrl);
   assert.equal(transformResult.ok, true, `Transformation failed: ${JSON.stringify(transformResult)}`);
 
+  const readerTabId = await tabIdForUrl(driver, fixtureUrl);
+  const firstPopup = await openBackgroundPopup(driver, readerTabId);
+  await driver.switchTo().window(firstPopup);
+  await driver.wait(until.elementLocated(By.xpath("//button[contains(normalize-space(), 'Cancel generation')]")), 10_000);
+  await assertAccessible(driver, 'active toolbar popup');
+  await driver.close();
+  await driver.switchTo().window(optionsHandle);
+  const reopenedPopup = await openBackgroundPopup(driver, readerTabId);
+  await driver.switchTo().window(reopenedPopup);
+  await driver.wait(until.elementLocated(By.xpath("//button[contains(normalize-space(), 'Cancel generation')]")), 10_000);
+  await driver.close();
+
   await driver.switchTo().window(readerHandle);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
   assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('Transformed ending.'), false, 'Expected to observe partial streamed text before completion.');
+  await assertAccessible(driver, 'active streaming reader');
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.css('#canonshifter-indicator')), 10_000);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed ending.'), 10_000);
   assert.equal(await driver.findElement(By.css('#chapters .userstuff img')).getAttribute('alt'), 'Map');
   assert.equal((await driver.findElements(By.css('#chapters .userstuff script, #chapters .userstuff svg, #chapters .userstuff [onclick]'))).length, 0);
   assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('steal()'), false);
+  await assertAccessible(driver, 'completed transformed reader');
 
   await driver.navigate().refresh();
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
   await driver.switchTo().window(optionsHandle);
-  await sendToReader(driver, fixtureUrl, { type: 'restore-source' });
+  const replacement = await transformReader(driver, fixtureUrl, 'Replacement that will be cancelled.');
+  assert.equal(replacement.ok, true, `Replacement failed to start: ${JSON.stringify(replacement)}`);
+  await driver.sleep(100);
+  const cancellationTabId = await tabIdForUrl(driver, fixtureUrl);
+  await extensionMessage(driver, { type: 'cancel-transformation', tabId: cancellationTabId });
+  await waitForGenerationStatus(driver, cancellationTabId, '12345', 'cancelled');
+  await driver.switchTo().window(readerHandle);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed ending.'), 10_000);
+  assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('Replacement partial.'), false);
+
+  await driver.switchTo().window(optionsHandle);
+  const refused = await transformReader(driver, fixtureUrl, 'REFUSE_TEST');
+  assert.equal(refused.ok, true, `Refusal fixture failed to start: ${JSON.stringify(refused)}`);
+  await waitForGenerationStatus(driver, await tabIdForUrl(driver, fixtureUrl), '12345', 'failed');
+  await driver.switchTo().window(readerHandle);
+  await driver.wait(async () => (await indicatorText(driver)).includes('Provider refused the request.'), 10_000);
+  await assertAccessible(driver, 'reader provider error');
+
+  await driver.switchTo().window(optionsHandle);
+  for (const [instruction, expected] of [['AUTH_TEST', 'Authentication failed.'], ['RATE_TEST', 'Rate limited.']]) {
+    const failed = await transformReader(driver, fixtureUrl, instruction);
+    assert.equal(failed.ok, true, `${instruction} fixture failed to start: ${JSON.stringify(failed)}`);
+    await waitForGenerationStatus(driver, await tabIdForUrl(driver, fixtureUrl), '12345', 'failed');
+    await driver.switchTo().window(readerHandle);
+    await driver.wait(async () => (await indicatorText(driver)).includes(expected), 10_000);
+    await driver.switchTo().window(optionsHandle);
+  }
+
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, { type: 'set-transformation-enabled', tabId: await tabIdForUrl(driver, fixtureUrl), workId: '12345', enabled: false });
+  await driver.switchTo().window(readerHandle);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Source sentence.'), 10_000);
+
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, { type: 'set-transformation-enabled', tabId: await tabIdForUrl(driver, fixtureUrl), workId: '12345', enabled: true });
+  await driver.switchTo().window(readerHandle);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
+
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, {
+    type: 'set-page-presentation',
+    tabId: await tabIdForUrl(driver, fixtureUrl),
+    workId: '12345',
+    presentation: 'Source'
+  });
   await driver.switchTo().window(readerHandle);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Source sentence.'), 10_000);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Source sentence.'), 10_000);
+
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, {
+    type: 'set-page-presentation',
+    tabId: await tabIdForUrl(driver, fixtureUrl),
+    workId: '12345',
+    presentation: 'Transformed'
+  });
+  await driver.switchTo().window(readerHandle);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
   await driver.switchTo().window(optionsHandle);
   await extensionMessage(driver, { type: 'set-paused', paused: true });
   await driver.switchTo().window(readerHandle);
   await driver.navigate().refresh();
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Source sentence.'), 10_000);
+
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, { type: 'set-paused', paused: false });
+  await driver.switchTo().window(readerHandle);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
+
+  await driver.get(revisedFixtureUrl);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Revised source sentence.'), 10_000);
+  await driver.wait(async () => (await indicatorText(driver)).includes('Stale'), 10_000);
+  await assertAccessible(driver, 'stale reader');
+
+  await driver.switchTo().window(optionsHandle);
+  const deniedInput = await transformationInput(driver, revisedFixtureUrl, 'Permission denial test.');
+  await driver.executeAsyncScript((done) => browser.permissions.remove({ origins: ['http://127.0.0.1/*'] }).then(done).catch((error) => done({ error: error.message })));
+  const denied = await extensionMessage(driver, deniedInput);
+  assert.equal(denied.ok, false);
+  assert.match(denied.error, /permission was revoked/u);
   console.log('Firefox reader E2E: passed');
 } catch (error) {
   console.error('Firefox reader E2E: failed', error);
@@ -135,24 +245,51 @@ async function extensionMessage(driver, message) {
   }, message);
 }
 
-async function sendToReader(driver, fixtureUrl, message) {
-  return driver.executeAsyncScript((url, runtimeMessage, done) => {
-    browser.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === url))
-      .then((tab) => browser.tabs.sendMessage(tab.id, runtimeMessage)).then(done).catch((error) => done({ error: error.message }));
-  }, fixtureUrl, message);
+async function tabIdForUrl(driver, fixtureUrl) {
+  return driver.executeAsyncScript((url, done) => {
+    browser.tabs.query({}).then((tabs) => done(tabs.find((tab) => tab.url?.startsWith(url.split('?')[0]))?.id)).catch((error) => done({ error: error.message }));
+  }, fixtureUrl);
 }
 
-async function transformReader(driver, fixtureUrl) {
-  return driver.executeAsyncScript((url, done) => {
-    browser.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === url)).then((tab) => browser.tabs.sendMessage(tab.id, { type: 'page-info' })
-      .then((page) => browser.runtime.sendMessage({
-        type: 'transform', tabId: tab.id, extraction: page.extraction, instruction: 'Rewrite the story.',
+async function openBackgroundPopup(driver, readerTabId) {
+  const existing = new Set(await driver.getAllWindowHandles());
+  await driver.executeAsyncScript((tabId, url, done) => {
+    browser.tabs.update(tabId, { active: true })
+      .then(() => browser.tabs.create({ url, active: false }))
+      .then(() => done(true))
+      .catch((error) => done({ error: error.message }));
+  }, readerTabId, popupUrl);
+  await driver.wait(async () => (await driver.getAllWindowHandles()).some((handle) => !existing.has(handle)), 10_000);
+  const created = (await driver.getAllWindowHandles()).find((handle) => !existing.has(handle));
+  if (!created) throw new Error('Popup tab did not open');
+  return created;
+}
+
+async function transformReader(driver, fixtureUrl, instruction = 'Rewrite the story.') {
+  const input = await transformationInput(driver, fixtureUrl, instruction);
+  return extensionMessage(driver, input);
+}
+
+async function transformationInput(driver, fixtureUrl, instruction) {
+  return driver.executeAsyncScript((url, readerInstruction, done) => {
+    browser.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url?.startsWith(url.split('?')[0]))).then((tab) => browser.tabs.sendMessage(tab.id, { type: 'page-info' })
+      .then((page) => done({
+        type: 'transform', tabId: tab.id, extraction: page.extraction, instruction: readerInstruction,
         baselineState: page.state === 'Transformed' || page.state === 'Unsaved' ? page.state : 'Source',
         baselineHtml: page.displayHtml
       })))
-      .then(done)
       .catch((error) => done({ error: error.message }));
-  }, fixtureUrl);
+  }, fixtureUrl, instruction);
+}
+
+async function waitForGenerationStatus(driver, tabId, workId, status) {
+  await driver.wait(async () => driver.executeAsyncScript((id, work, done) => {
+    browser.runtime.sendMessage({ type: 'get-generation-session', tabId: id, workId: work }).then((result) => done(result?.session?.status)).catch(() => done(undefined));
+  }, tabId, workId).then((current) => current === status), 10_000);
+}
+
+async function indicatorText(driver) {
+  return driver.executeScript(() => document.querySelector('#canonshifter-indicator')?.shadowRoot?.textContent ?? '');
 }
 
 async function assertAccessible(driver, name) {

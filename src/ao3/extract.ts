@@ -37,23 +37,16 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
   if (!story) return { status: 'ineligible', reason: 'missing-story-body' };
 
   const segments = sourceSegments(story);
-  const sourceText = normalizeSource(
-    segments
-      .filter((segment): segment is Extract<StorySegment, { kind: 'html' }> => segment.kind === 'html')
-      .map((segment) => htmlToText(segment.html))
-  );
+  const sourceText = storyText(story, false);
   if (!sourceText) return { status: 'ineligible', reason: 'missing-story-body' };
-  let imageIndex = 0;
-  const modelText = segments.map((segment) => segment.kind === 'image'
-    ? `[[IMAGE:${imageIndex++}]]`
-    : htmlToText(segment.html)).join('\n');
+  const modelText = storyText(story, true);
 
   return {
     status: 'eligible',
     workId,
     sourceText,
     modelText,
-    fingerprint: await fingerprintSource([sourceText]),
+    fingerprint: await fingerprintSource([modelText]),
     notes: [...document.querySelectorAll<HTMLElement>('#chapters .notes')]
       .map((note) => normalizeSource([note.textContent ?? '']))
       .filter(Boolean),
@@ -61,19 +54,43 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
   };
 }
 
-function sourceSegments(story: HTMLElement): StorySegment[] {
-  return [...story.children].flatMap((element): StorySegment[] => {
-    if (element.matches('script, style, .notes')) return [];
-    if (element instanceof HTMLImageElement) {
-      return [{ kind: 'image', src: element.src, alt: element.alt }];
-    }
-    const clone = element.cloneNode(true) as HTMLElement;
-    clone.querySelectorAll('script, style, .notes').forEach((node) => node.remove());
-    return clone.textContent?.trim() ? [{ kind: 'html', html: clone.outerHTML }] : [];
+function storyText(story: HTMLElement, imagePlaceholders: boolean): string {
+  const clone = story.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll('script, style, .notes').forEach((node) => node.remove());
+  [...clone.querySelectorAll('img')].forEach((image, index) => {
+    image.replaceWith(clone.ownerDocument.createTextNode(imagePlaceholders ? `[[IMAGE:${index}]]` : ''));
   });
+  return normalizeSource([...clone.childNodes].map((child) => child.textContent ?? ''));
 }
 
-function htmlToText(html: string): string {
-  const document = new DOMParser().parseFromString(html, 'text/html');
-  return document.body.textContent ?? '';
+function sourceSegments(story: HTMLElement): StorySegment[] {
+  const segments: StorySegment[] = [];
+  for (const child of [...story.childNodes]) appendSegment(child, segments);
+  return segments;
+}
+
+function appendSegment(node: Node, segments: StorySegment[]): void {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = node.textContent ?? '';
+    if (text.trim()) segments.push({ kind: 'html', html: escapeHtml(text) });
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return;
+  const element = node as HTMLElement;
+  if (element.matches('script, style, .notes')) return;
+  if (element instanceof HTMLImageElement) {
+    segments.push({ kind: 'image', src: element.src, alt: element.alt });
+    return;
+  }
+  if (!element.querySelector('img')) {
+    const clone = element.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('script, style, .notes').forEach((nested) => nested.remove());
+    if (clone.textContent?.trim()) segments.push({ kind: 'html', html: clone.outerHTML });
+    return;
+  }
+  for (const child of [...element.childNodes]) appendSegment(child, segments);
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>]/gu, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[character] ?? character);
 }

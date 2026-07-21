@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Ao3Renderer } from '../src/ao3/render';
 
 describe('AO3 renderer', () => {
@@ -24,5 +24,20 @@ describe('AO3 renderer', () => {
 
     expect(story.querySelectorAll('img')).toHaveLength(2);
     expect(renderer.currentHtml()).toBe('<p>Before [[IMAGE:0]] between [[IMAGE:1]] after.</p>');
+  });
+
+  it('shows an accessible provider failure in the in-page control', async () => {
+    document.body.innerHTML = '<div id="workskin"><div id="story"><p>Source.</p></div></div>';
+    const story = document.querySelector<HTMLElement>('#story');
+    if (!story) throw new Error('Missing story fixture');
+    const renderer = new Ao3Renderer(story, document);
+    renderer.setProgress({
+      id: 'failed', tabId: 1, workId: '1', instruction: 'Rewrite', phase: 'waiting', status: 'failed',
+      startedAt: 1, updatedAt: 2, characterCount: 0, error: 'Provider refused the request.'
+    });
+
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Provider refused the request.'));
+    expect(host?.shadowRoot?.querySelector('[role="status"]')).not.toBeNull();
   });
 });

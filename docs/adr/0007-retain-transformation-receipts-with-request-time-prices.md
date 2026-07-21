@@ -1,0 +1,3 @@
+# Retain transformation receipts with request-time prices
+
+CanonShifter will retain provider-reported token usage and the request-time pricing snapshot with each transformation and include that receipt in backups. Historical calculated token costs must not be recomputed from a provider's current catalog because prices can change; when split usage or prices are missing, CanonShifter reports only the available usage and does not invent an actual charge or broader spending history. NanoGPT streaming requests use its documented usage option and may retain cached and reasoning breakdowns, while an amount is called provider-reported charge only if it comes from a documented numeric billing field.

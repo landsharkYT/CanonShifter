@@ -14,6 +14,7 @@ export interface VulnerabilityAcceptance {
 }
 
 export function advisoryId(advisory: AuditFinding): string | null;
+export function containsPackageMarker(text: string, packageName: string): boolean;
 export function evaluateAudit(
   audit: { vulnerabilities?: Record<string, { via?: Array<AuditFinding | string> }> },
   policy: { acceptances: VulnerabilityAcceptance[] },

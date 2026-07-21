@@ -32,4 +32,16 @@ describe('generation session service', () => {
       session: { status: 'failed' }, latestHtml: undefined, baselineHtml: '<p>Previous.</p>'
     });
   });
+
+  it('retains presentation per tab and work while clearing it on navigation', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    await service.savePresentation(7, '12345', 'Source');
+    await service.savePresentation(8, '12345', 'Transformed');
+
+    await expect(service.presentation(7, '12345')).resolves.toBe('Source');
+    await expect(service.presentation(8, '12345')).resolves.toBe('Transformed');
+    await service.reconcilePage(7, '99999');
+    await expect(service.presentation(7, '12345')).resolves.toBeUndefined();
+    await expect(service.presentation(8, '12345')).resolves.toBe('Transformed');
+  });
 });

@@ -82,6 +82,8 @@ export class Ao3Renderer {
         const completedDuration = session ? Math.max(0, Math.floor((session.updatedAt - session.startedAt) / 1000)) : 0;
         const phase = session?.status === 'completed'
           ? `Completed · ${session.characterCount.toLocaleString()} characters · ${formatElapsed(completedDuration)}`
+          : session?.status === 'failed' || session?.status === 'cancelled'
+            ? (session.error ?? 'Transformation stopped.')
           : session?.status === 'active'
             ? `${phaseLabel(session.phase, elapsed)} · ${session.characterCount.toLocaleString()} characters · ${formatElapsed(elapsed)}`
             : `CanonShifter: ${this.indicatorState.value}`;

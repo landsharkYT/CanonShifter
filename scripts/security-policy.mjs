@@ -40,6 +40,11 @@ export function evaluateAudit(audit, policy, now = new Date(), runtimePackages =
   return { findings, errors, warnings };
 }
 
+export function containsPackageMarker(text, packageName) {
+  const escaped = packageName.toLowerCase().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  return new RegExp(`(^|[^a-z0-9_-])${escaped}($|[^a-z0-9_-])`, 'u').test(text.toLowerCase());
+}
+
 function uniqueAdvisories(audit) {
   const unique = new Map();
   for (const vulnerability of Object.values(audit.vulnerabilities ?? {})) {

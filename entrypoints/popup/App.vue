@@ -2,6 +2,9 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { browser } from 'wxt/browser';
 import type { GenerationSession, PageInfo } from '../../src/messages';
+import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
+import { estimateTransformationBudget } from '../../src/transformation/service';
+import { isNanoGptEndpoint } from '../../src/provider/client';
 
 const page = ref<PageInfo | null>(null);
 const tabId = ref<number>();
@@ -13,10 +16,32 @@ const now = ref(Date.now());
 const paused = ref(false);
 const notesHidden = ref(false);
 const canReloadAo3 = ref(false);
+const providerSummary = ref<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
+const providerReady = ref(false);
 
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
 const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
-const estimate = computed(() => extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0);
+const budget = computed(() => extracted.value && providerSummary.value?.provider
+  ? estimateTransformationBudget({
+      instruction: instruction.value,
+      sourceText: extracted.value.modelText,
+      model: providerSummary.value.provider.model,
+      includeUsage: isNanoGptEndpoint(providerSummary.value.provider.baseUrl),
+      contextLimit: providerSummary.value.provider.contextLimit,
+      maximumOutputTokens: providerSummary.value.provider.maxOutputTokens
+    })
+  : undefined);
+const estimate = computed(() => budget.value?.inputTokens ?? (extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0));
+const maximumCost = computed(() => {
+  const pricing = providerSummary.value?.pricingKnown ? providerSummary.value.provider?.pricing : undefined;
+  if (!pricing || !budget.value) return undefined;
+  return (budget.value.inputTokens * pricing.inputPerMillion + budget.value.reservedOutputTokens * pricing.outputPerMillion) / 1_000_000;
+});
+const providerOrigin = computed(() => {
+  const baseUrl = providerSummary.value?.provider?.baseUrl;
+  if (!baseUrl) return 'Provider not configured';
+  try { return new globalThis.URL(baseUrl).origin; } catch { return 'Invalid provider'; }
+});
 const sourceVisible = computed(() => page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
 const generating = computed(() => session.value?.status === 'active');
 const controlsLocked = computed(() => generating.value);
@@ -38,7 +63,7 @@ let draftTimer: ReturnType<typeof setTimeout> | undefined;
 let draftReady = false;
 
 onMounted(async () => {
-  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  const tab = await activeReaderTab();
   if (!tab?.id) return;
   tabId.value = tab.id;
   try {
@@ -47,6 +72,7 @@ onMounted(async () => {
     paused.value = preferences.paused;
     notesHidden.value = preferences.notesHidden;
     await initializeEligiblePage();
+    await refreshProviderSummary();
   } catch {
     canReloadAo3.value = Boolean(tab.url?.startsWith('https://archiveofourown.org/works/'));
     error.value = canReloadAo3.value
@@ -54,6 +80,16 @@ onMounted(async () => {
       : 'Open a publicly accessible, single-chapter AO3 work to use CanonShifter.';
   }
 });
+
+async function activeReaderTab() {
+  const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
+  const popupDocument = activeTab?.url?.startsWith('moz-extension://') && activeTab.url.endsWith('/popup.html');
+  if (!popupDocument) return activeTab;
+  const tabs = await browser.tabs.query({ currentWindow: true });
+  return tabs
+    .filter((tab) => tab.url?.startsWith('https://archiveofourown.org/works/') || tab.url?.startsWith('http://127.0.0.1'))
+    .sort((left, right) => (right.lastAccessed ?? 0) - (left.lastAccessed ?? 0))[0];
+}
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer);
@@ -99,6 +135,7 @@ async function reloadAo3Page(): Promise<void> {
     paused.value = preferences.paused;
     notesHidden.value = preferences.notesHidden;
     await initializeEligiblePage();
+    await refreshProviderSummary();
     error.value = '';
   } catch {
     canReloadAo3.value = true;
@@ -180,16 +217,35 @@ async function toggleNotes(): Promise<void> {
 }
 
 async function showSource(): Promise<void> {
-  if (tabId.value) {
-    await browser.tabs.sendMessage(tabId.value, { type: 'restore-source' });
+  if (tabId.value && extracted.value) {
+    await browser.runtime.sendMessage({ type: 'set-page-presentation', tabId: tabId.value, workId: extracted.value.workId, presentation: 'Source' });
     await refreshPage();
   }
 }
 
 async function showTransformed(): Promise<void> {
-  if (tabId.value) {
-    await browser.tabs.sendMessage(tabId.value, { type: 'restore-saved' });
+  if (tabId.value && extracted.value) {
+    await browser.runtime.sendMessage({ type: 'set-page-presentation', tabId: tabId.value, workId: extracted.value.workId, presentation: 'Transformed' });
     await refreshPage();
+  }
+}
+
+async function toggleEnabled(event: Event): Promise<void> {
+  if (!tabId.value || !page.value?.saved) return;
+  const enabled = (event.target as HTMLInputElement).checked;
+  await browser.runtime.sendMessage({ type: 'set-transformation-enabled', tabId: tabId.value, workId: page.value.saved.workId, enabled });
+  await refreshPage();
+}
+
+async function refreshProviderSummary(): Promise<void> {
+  providerReady.value = false;
+  try {
+    const response = await browser.runtime.sendMessage({ type: 'refresh-provider-model' }) as typeof providerSummary.value;
+    if (response?.provider || response?.warning) providerSummary.value = response;
+  } catch {
+    providerSummary.value = { available: false, pricingKnown: false, warning: 'Provider metadata could not be loaded. Reopen CanonShifter or check settings.' };
+  } finally {
+    providerReady.value = true;
   }
 }
 
@@ -211,6 +267,20 @@ function formatElapsed(seconds: number): string {
   const remainder = seconds % 60;
   return minutes ? `${minutes}m ${remainder}s` : `${remainder}s`;
 }
+
+function formatUsd(value: number): string {
+  return value < 0.01 ? `$${value.toFixed(6)}` : `$${value.toFixed(2)}`;
+}
+
+function usageText(usage: TokenUsage): string {
+  return [
+    usage.promptTokens !== undefined ? `${usage.promptTokens.toLocaleString()} prompt` : '',
+    usage.completionTokens !== undefined ? `${usage.completionTokens.toLocaleString()} completion` : '',
+    usage.totalTokens !== undefined ? `${usage.totalTokens.toLocaleString()} total` : '',
+    usage.cachedTokens !== undefined ? `${usage.cachedTokens.toLocaleString()} cached` : '',
+    usage.reasoningTokens !== undefined ? `${usage.reasoningTokens.toLocaleString()} reasoning` : ''
+  ].filter(Boolean).join(' · ');
+}
 </script>
 
 <template>
@@ -224,7 +294,8 @@ function formatElapsed(seconds: number): string {
     <template v-else-if="eligible">
       <p class="status">{{ page?.state }}</p>
       <p v-if="session" class="progress" role="status" aria-live="polite"><span v-if="generating" class="spinner" aria-hidden="true"></span>{{ progressText }}</p>
-      <label><input data-testid="show-source" type="checkbox" :checked="sourceVisible" :disabled="controlsLocked || (sourceVisible && !page?.saved)" @change="toggleSource"> Show source</label>
+      <label><input data-testid="show-source" type="checkbox" :checked="sourceVisible" :disabled="controlsLocked || paused || !page?.saved || !page.saved.enabled || page.state === 'Stale'" @change="toggleSource"> Show source</label>
+      <label v-if="page?.saved"><input data-testid="transformation-enabled" type="checkbox" :checked="page.saved.enabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
       <button v-if="page?.saved" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
       <div class="presets">
@@ -233,9 +304,20 @@ function formatElapsed(seconds: number): string {
       </div>
       <label for="instruction">Transformation instruction</label>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
-      <p class="estimate">Estimated input: {{ estimate }} tokens. Cost unknown—check your provider.</p>
+      <div v-if="page?.saved?.receipt && !instruction.trim()" class="estimate receipt" aria-label="Saved transformation receipt">
+        <p>Saved receipt · {{ page.saved.provider }} · {{ page.saved.model }}</p>
+        <p>{{ usageText(page.saved.receipt.usage) || 'Token usage unavailable' }}</p>
+        <p v-if="page.saved.receipt.calculatedTokenCostUsd !== undefined">Calculated token cost: {{ formatUsd(page.saved.receipt.calculatedTokenCostUsd) }}</p>
+        <p v-else>Charge unavailable.</p>
+      </div>
+      <div v-else class="estimate" aria-label="Generation estimate">
+        <p>{{ providerOrigin }} · {{ providerSummary?.provider?.model || 'No model' }}</p>
+        <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p>
+        <p v-if="maximumCost !== undefined">Maximum estimated charge: {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown—check your provider.</p>
+        <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
+      </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || !instruction.trim()" @click="generate">Generate</button>
+      <button v-else class="primary" :disabled="paused || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
@@ -247,5 +329,5 @@ function formatElapsed(seconds: number): string {
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-h1 { font-size: 1.05rem; margin: 0; } button, textarea { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets { display: grid; gap: .4rem; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets { display: grid; gap: .4rem; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>

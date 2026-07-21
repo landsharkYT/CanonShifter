@@ -8,6 +8,31 @@ export interface SavedTransformation {
   provider: string;
   model: string;
   createdAt: string;
+  enabled: boolean;
+  receipt?: TransformationReceipt;
+}
+
+export interface TokenUsage {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  cachedTokens?: number;
+  reasoningTokens?: number;
+}
+
+export interface PricingSnapshot {
+  currency: 'USD';
+  unit: 'per_million_tokens';
+  inputPerMillion: number;
+  outputPerMillion: number;
+  retrievedAt: string;
+}
+
+export interface TransformationReceipt {
+  usage: TokenUsage;
+  pricing?: PricingSnapshot;
+  calculatedTokenCostUsd?: number;
+  providerReportedChargeUsd?: number;
 }
 
 export interface ProviderSettings {
@@ -16,6 +41,8 @@ export interface ProviderSettings {
   model: string;
   contextLimit: number;
   providerName?: string;
+  maxOutputTokens?: number;
+  pricing?: PricingSnapshot;
 }
 
 export interface DiagnosticRecord {
@@ -34,13 +61,18 @@ interface PersistedState {
   diagnostics: DiagnosticRecord[];
 }
 
-interface BackupPayload {
-  version: 1;
+interface BackupPayloadV2 {
+  version: 2;
   transformations: SavedTransformation[];
   provider?: Omit<ProviderSettings, 'apiKey'>;
   paused: boolean;
   notesHidden: boolean;
   onboarded: boolean;
+}
+
+interface BackupPayloadV1 extends Omit<BackupPayloadV2, 'version' | 'transformations'> {
+  version: 1;
+  transformations: Array<Omit<SavedTransformation, 'enabled' | 'receipt'>>;
 }
 
 export interface KeyValueStore {
@@ -64,7 +96,9 @@ export function createMemoryStore(): KeyValueStore {
 
 export function createRetentionService(store: KeyValueStore) {
   async function state(): Promise<PersistedState> {
-    return (await store.get<PersistedState>(STATE_KEY)) ?? {
+    const stored = await store.get<PersistedState>(STATE_KEY);
+    if (stored) return migratePersistedState(stored);
+    return {
       transformations: {},
       paused: false,
       notesHidden: false,
@@ -96,6 +130,15 @@ export function createRetentionService(store: KeyValueStore) {
       const transformations = { ...current.transformations };
       delete transformations[workId];
       await persist({ ...current, transformations });
+    },
+
+    async setTransformationEnabled(workId: string, enabled: boolean): Promise<SavedTransformation | undefined> {
+      const current = await state();
+      const record = current.transformations[workId];
+      if (!record) return undefined;
+      const updated = { ...record, enabled };
+      await persist({ ...current, transformations: { ...current.transformations, [workId]: updated } });
+      return updated;
     },
 
     async saveProvider(provider: ProviderSettings): Promise<void> {
@@ -146,11 +189,13 @@ export function createRetentionService(store: KeyValueStore) {
             baseUrl: current.provider.baseUrl,
             model: current.provider.model,
             contextLimit: current.provider.contextLimit,
-            providerName: current.provider.providerName
+            providerName: current.provider.providerName,
+            maxOutputTokens: current.provider.maxOutputTokens,
+            pricing: current.provider.pricing
           }
         : undefined;
-      const backup: BackupPayload = {
-        version: 1,
+      const backup: BackupPayloadV2 = {
+        version: 2,
         transformations: Object.values(current.transformations),
         provider,
         paused: current.paused,
@@ -164,9 +209,12 @@ export function createRetentionService(store: KeyValueStore) {
       if (new TextEncoder().encode(raw).byteLength > MAX_BACKUP_BYTES) throw new Error('Backup exceeds 10 MiB limit');
       let parsed: unknown;
       try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid backup JSON'); }
-      if (!isBackup(parsed)) throw new Error('Unsupported backup');
+      if (!isBackupV1(parsed) && !isBackupV2(parsed)) throw new Error('Unsupported backup');
       const current = await state();
-      const transformations = Object.fromEntries(parsed.transformations.map((record) => [record.workId, record]));
+      const migrated = parsed.version === 1
+        ? parsed.transformations.map((record) => ({ ...record, enabled: true, receipt: undefined }))
+        : parsed.transformations;
+      const transformations = Object.fromEntries(migrated.map((record) => [record.workId, record]));
       const provider = parsed.provider
         ? {
             ...parsed.provider,
@@ -193,10 +241,10 @@ export function createRetentionService(store: KeyValueStore) {
   };
 }
 
-function isBackup(value: unknown): value is BackupPayload {
+function isBackupV2(value: unknown): value is BackupPayloadV2 {
   if (!isRecord(value) || !hasOnlyKeys(value, ['version', 'transformations', 'provider', 'paused', 'notesHidden', 'onboarded'])) return false;
-  const backup = value as Partial<BackupPayload>;
-  return backup.version === 1
+  const backup = value as Partial<BackupPayloadV2>;
+  return backup.version === 2
     && Array.isArray(backup.transformations)
     && backup.transformations.length <= 1000
     && new Set(backup.transformations.map((record) => isRecord(record) ? record.workId : undefined)).size === backup.transformations.length
@@ -207,8 +255,34 @@ function isBackup(value: unknown): value is BackupPayload {
     && typeof backup.onboarded === 'boolean';
 }
 
+function isBackupV1(value: unknown): value is BackupPayloadV1 {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['version', 'transformations', 'provider', 'paused', 'notesHidden', 'onboarded'])) return false;
+  const backup = value as Partial<BackupPayloadV1>;
+  return backup.version === 1
+    && Array.isArray(backup.transformations)
+    && backup.transformations.length <= 1000
+    && new Set(backup.transformations.map((record) => isRecord(record) ? record.workId : undefined)).size === backup.transformations.length
+    && backup.transformations.every(isV1SavedTransformation)
+    && (backup.provider === undefined || isBackupProviderV1(backup.provider))
+    && typeof backup.paused === 'boolean'
+    && typeof backup.notesHidden === 'boolean'
+    && typeof backup.onboarded === 'boolean';
+}
+
 function isSavedTransformation(value: unknown): value is SavedTransformation {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt', 'enabled', 'receipt'])) return false;
+  return isSavedTransformationBase(value)
+    && typeof value.enabled === 'boolean'
+    && (value.receipt === undefined || isReceipt(value.receipt));
+}
+
+function isV1SavedTransformation(value: unknown): value is Omit<SavedTransformation, 'enabled' | 'receipt'> {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt'])
+    && isSavedTransformationBase(value);
+}
+
+function isSavedTransformationBase(value: Record<string, unknown>): boolean {
   return typeof value.workId === 'string'
     && /^\d{1,32}$/u.test(value.workId)
     && typeof value.sourceFingerprint === 'string'
@@ -227,7 +301,7 @@ function isSavedTransformation(value: unknown): value is SavedTransformation {
 }
 
 function isBackupProvider(value: unknown): value is Omit<ProviderSettings, 'apiKey'> {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'model', 'contextLimit', 'providerName'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'model', 'contextLimit', 'providerName', 'maxOutputTokens', 'pricing'])) return false;
   return typeof value.baseUrl === 'string'
     && value.baseUrl.length <= 2048
     && isSecureProviderUrl(value.baseUrl)
@@ -238,7 +312,63 @@ function isBackupProvider(value: unknown): value is Omit<ProviderSettings, 'apiK
     && Number.isInteger(value.contextLimit)
     && value.contextLimit >= 256
     && value.contextLimit <= 10_000_000
-    && (value.providerName === undefined || (typeof value.providerName === 'string' && value.providerName.length <= 1000));
+    && (value.providerName === undefined || (typeof value.providerName === 'string' && value.providerName.length <= 1000))
+    && (value.maxOutputTokens === undefined || isPositiveInteger(value.maxOutputTokens))
+    && (value.pricing === undefined || isPricing(value.pricing));
+}
+
+function isBackupProviderV1(value: unknown): value is Omit<ProviderSettings, 'apiKey' | 'maxOutputTokens' | 'pricing'> {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'model', 'contextLimit', 'providerName'])) return false;
+  return isBackupProvider(value);
+}
+
+function isReceipt(value: unknown): value is TransformationReceipt {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['usage', 'pricing', 'calculatedTokenCostUsd', 'providerReportedChargeUsd'])
+    && isUsage(value.usage)
+    && (value.pricing === undefined || isPricing(value.pricing))
+    && (value.calculatedTokenCostUsd === undefined || isNonNegativeFinite(value.calculatedTokenCostUsd))
+    && (value.providerReportedChargeUsd === undefined || isNonNegativeFinite(value.providerReportedChargeUsd));
+}
+
+function isUsage(value: unknown): value is TokenUsage {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['promptTokens', 'completionTokens', 'totalTokens', 'cachedTokens', 'reasoningTokens'])
+    && Object.values(value).every((token) => token === undefined || isNonNegativeInteger(token));
+}
+
+function isPricing(value: unknown): value is PricingSnapshot {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['currency', 'unit', 'inputPerMillion', 'outputPerMillion', 'retrievedAt'])
+    && value.currency === 'USD'
+    && value.unit === 'per_million_tokens'
+    && isNonNegativeFinite(value.inputPerMillion)
+    && isNonNegativeFinite(value.outputPerMillion)
+    && typeof value.retrievedAt === 'string'
+    && isIsoTimestamp(value.retrievedAt);
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return isNonNegativeFinite(value) && Number.isInteger(value);
+}
+
+function isPositiveInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 10_000_000;
+}
+
+function migratePersistedState(stored: PersistedState): PersistedState {
+  return {
+    ...stored,
+    transformations: Object.fromEntries(Object.entries(stored.transformations ?? {}).map(([workId, record]) => [
+      workId,
+      { ...record, enabled: typeof record.enabled === 'boolean' ? record.enabled : true }
+    ])),
+    diagnostics: stored.diagnostics ?? []
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

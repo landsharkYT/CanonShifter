@@ -21,7 +21,7 @@
     "lint:extension": "web-ext lint --source-dir .output/firefox-mv3",
     "verify": "npm run lint && npm test && npm run typecheck && npm run build && npm run lint:extension",
     "security:check": "npm run verify && npm run zip && node scripts/security-check.mjs",
-    "release:check": "npm ci && npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"
+    "release:check": "npm ci && CANONSHIFTER_REQUIRE_FIREFOX_140_ESR=1 npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"
   },
   "dependencies": {
     "vue": "^3.5.0"

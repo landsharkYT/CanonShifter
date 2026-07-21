@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { browser } from 'wxt/browser';
-import { providerOriginPattern, type ProviderModel } from '../../src/provider/client';
+import { isNanoGptEndpoint, providerOriginPattern, type ProviderModel } from '../../src/provider/client';
 import type { DiagnosticRecord } from '../../src/retention/service';
 
 const baseUrl = ref('https://nano-gpt.com/api/v1');
 const apiKey = ref('');
 const model = ref('');
 const contextLimit = ref(128000);
+const maxOutputTokens = ref<number>();
+const selectedPricing = ref<ProviderModel['pricing']>();
 const message = ref('');
 const restoring = ref<HTMLInputElement>();
 const acknowledged = ref(false);
@@ -20,7 +22,12 @@ onMounted(async () => {
 });
 
 function provider() {
-  return { baseUrl: baseUrl.value.trim(), apiKey: apiKey.value, model: model.value.trim(), contextLimit: Number(contextLimit.value), providerName: baseUrl.value.includes('nano-gpt.com') ? 'NanoGPT' : 'Custom OpenAI-compatible provider' };
+  return {
+    baseUrl: baseUrl.value.trim(), apiKey: apiKey.value, model: model.value.trim(), contextLimit: Number(contextLimit.value),
+    providerName: isNanoGptEndpoint(baseUrl.value.trim()) ? 'NanoGPT' : 'Custom OpenAI-compatible provider',
+    maxOutputTokens: maxOutputTokens.value,
+    pricing: selectedPricing.value
+  };
 }
 
 async function testAndSave(): Promise<void> {
@@ -51,6 +58,8 @@ async function loadModels(): Promise<void> {
 function selectModel(): void {
   const selected = models.value.find((candidate) => candidate.id === model.value);
   if (selected?.contextLimit) contextLimit.value = selected.contextLimit;
+  maxOutputTokens.value = selected?.maxOutputTokens;
+  selectedPricing.value = selected?.pricing;
 }
 
 async function acknowledge(): Promise<void> {

@@ -32,6 +32,9 @@ The first release should prove one proposition: a reader can transform one publi
   - see progress and failure states;
   - restore the original page text;
   - enable or disable an existing transformation for that page.
+- Source/transformed page presentation is scoped to one browser tab and survives reloads of the same work during that browser session without changing another tab.
+- Transformation enablement is retained per AO3 work. A disabled transformation remains saved but new visits default to source text until it is re-enabled.
+- Disabling a transformation immediately restores Source in every open tab for that work. Re-enabling switches the initiating tab to Transformed and makes future visits default to Transformed, while other already-open tabs retain their Source presentation until toggled or reloaded.
 - A global Pause CanonShifter control restores source text on every open page and suppresses automatic reapplication until resumed.
 - Pausing globally or showing source text on one page retains all saved transformations.
 - Deleting a saved transformation is a separate, explicit action.
@@ -89,20 +92,22 @@ Deferred items require fresh evidence and requirements before implementation.
 ### First-run onboarding
 
 - First installation opens a concise onboarding/options page.
-- Onboarding explains that CanonShifter reads only supported AO3 work pages and sends nothing merely because the reader visits AO3 or opens the toolbar popup.
+- Onboarding explains that CanonShifter reads only supported AO3 work pages and sends no story content or generation request merely because the reader visits AO3 or opens the toolbar popup. Opening the popup may refresh the selected NanoGPT model's catalog metadata.
 - Onboarding identifies the data sent on Generate: eligible story segments, the transformation instruction, and essential request metadata.
 - Onboarding states that the configured provider receives content directly, charges the reader, and applies its own retention and content policies.
 - Onboarding explains that credentials and transformations are stored locally, extension storage is not a dedicated secrets vault, backups exclude credentials, and CanonShifter sends no telemetry.
 - Onboarding states that AI transformation and content softening are best-effort and may omit, invent, or preserve unwanted material.
 - The reader must explicitly acknowledge the disclosure before first provider setup.
 - Provider-origin permission is requested only from the reader-initiated Test connection action.
-- Before every Generate action, the UI identifies the destination origin, model, token estimate, and available cost estimate.
+- Before every Generate action, the UI identifies the destination origin, model, estimated input tokens, reserved output tokens, and maximum estimated charge when both request-time input and output prices are known; otherwise it explicitly states that cost is unknown.
 - The disclosure remains accessible from the options page.
 
 ### Provider setup
 
 - CanonShifter retains exactly one active provider configuration.
 - NanoGPT setup loads its available model catalog and displays the model name, context limit, and pricing metadata when supplied.
+- When a NanoGPT catalog refresh succeeds, generation uses the selected model's latest context limit and accepted pricing. If the selected model is absent, Generate is blocked until the reader reselects and retests a model.
+- A failed catalog refresh does not invalidate an already verified model or stored context limit; Generate remains available with cost marked unknown. CanonShifter never silently substitutes another model.
 - Custom provider setup requires a base URL, API key, model identifier, and model context limit.
 - Test connection warns that it sends a minimal completion request that may incur a nominal provider charge.
 - A provider configuration is not usable for transformation until Test connection verifies endpoint access, authentication, model access, and the expected OpenAI-compatible response shape.
@@ -115,7 +120,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - On unsupported pages, transformation controls are unavailable and the extension explains why.
 - The extension extracts the story body using a site-specific adapter.
 - Beginning and ending author notes are extracted as separate display elements, not as part of the story body.
-- Original images are represented as fixed, non-transformed segments and their binary data is not sent to the AI provider.
+- Every image at any depth inside the story body is represented as a fixed, non-transformed segment in DOM order, and its binary data is not sent to the AI provider.
 - The numeric AO3 work ID is the page identity; query parameters and alternate URL forms do not create different identities for the same work.
 - The extension fingerprints the normalized source segments eligible for transformation.
 - The source text remains recoverable for the lifetime of the page without requiring a network reload.
@@ -128,7 +133,8 @@ Deferred items require fresh evidence and requirements before implementation.
 - When the provider supplies pricing metadata, CanonShifter displays an estimated maximum charge; otherwise it states that cost is unknown and should be checked with the provider.
 - Token and cost estimates are labeled as estimates rather than guarantees.
 - Activating Generate confirms the displayed estimate without an additional confirmation dialog.
-- After completion, CanonShifter displays actual token usage when the provider returns it.
+- After completion, CanonShifter displays provider-reported prompt, completion, total, cached, and reasoning token usage when available. When split usage and request-time input/output prices are available, it labels the derived amount as calculated token cost rather than actual charge.
+- An amount is labeled provider-reported charge only when it comes from a documented numeric billing field; V1 does not infer one from undocumented response content.
 - The first release does not track budgets, spending history, or cost alerts.
 - Every transformation uses the current source story body as input, never previously transformed text.
 - The reader supplies the credential for the AI provider and pays that provider directly.
@@ -136,6 +142,9 @@ Deferred items require fresh evidence and requirements before implementation.
 - The first release supports the OpenAI-compatible text-generation protocol only.
 - NanoGPT is available as a preconfigured provider.
 - The reader can configure a custom OpenAI-compatible provider using a base URL, API key, and model identifier.
+- NanoGPT is the first-class V1 provider path: its documented model catalog, pricing units, streaming shape, and usage metadata receive representative fixtures and release smoke coverage.
+- NanoGPT streaming requests ask for final usage metadata with its documented `stream_options.include_usage` option. Custom providers do not receive NanoGPT-specific options, but their standard usage fields are accepted when supplied.
+- Custom OpenAI-compatible providers are a best-effort escape hatch. CanonShifter uses only the narrow shared contract and does not add provider-specific compatibility branches for them in V1.
 - Provider-specific integrations that require a different request or authentication protocol are not supported in the first release.
 - Before the first request to a configured AI service, the extension discloses what page content will leave the browser.
 - The extension sends only the content needed for the transformation, plus the instruction and essential request metadata.
@@ -156,9 +165,9 @@ Deferred items require fresh evidence and requirements before implementation.
 - Starting from another eligible page is blocked with the identity of the active work and controls to wait or cancel; requests are not automatically queued.
 - Closing the toolbar popup does not cancel the active request. Closing its originating tab or navigating that tab to another work cancels it; reloading the same work reconnects and reapplies the latest safe partial snapshot.
 - Globally pausing CanonShifter cancels the active request and restores source views.
-- Before sending, CanonShifter estimates the tokens required for the instruction, source, and an output approximately as long as the source.
-- CanonShifter uses a provider-reported model context limit when available; a custom provider configuration must supply the limit when it cannot be discovered.
-- A request that cannot safely fit within the configured context limit is blocked with an explanation.
+- Before sending, CanonShifter conservatively estimates the complete serialized request, including transformation contract, instruction, structured story payload, and fixed-image placeholders, plus an output reserve for a full HTML rewrite with markup overhead and a tokenizer safety margin.
+- CanonShifter uses the refreshed NanoGPT model context and maximum-output limits when available; a custom provider configuration must supply the context limit when it cannot be discovered.
+- A request is blocked before provider charging when its estimated complete input, full-rewrite output reserve, and safety margin exceed the context limit, or when the reserve exceeds a known model maximum-output limit.
 - The first release never silently truncates or automatically chunks a story body.
 
 ### In-page reading
@@ -166,36 +175,47 @@ Deferred items require fresh evidence and requirements before implementation.
 - A successful, validated result atomically replaces the displayed story body without navigating away.
 - The transformed view supports only paragraphs, explicit line breaks, headings, emphasis, strong emphasis, blockquotes, scene breaks, and fixed original images.
 - Original images retain their relative positions among transformed text segments.
+- A completed transformation is valid only when it contains every fixed-image placeholder exactly once and in original order. Missing, duplicate, reordered, or unknown placeholders reject the result and restore the generation baseline.
+- A partial streamed snapshot may omit fixed images whose placeholders have not yet arrived, but may not render an unknown or duplicate placeholder as story text.
 - Hyperlinks and unsupported embedded elements are omitted from the transformed view.
 - All model-produced attributes, styles, scripts, event handlers, and unsupported markup are removed before insertion.
 - CanonShifter does not promise pixel-perfect reproduction of arbitrary source formatting.
 - The extension does not intentionally alter navigation, links, comments, ratings, or author identity.
 - The page shows a persistent but unobtrusive transformed-state indicator.
 - The reader can switch between source and transformed text without another AI request.
-- The current page's source/transformed toggle affects only that page.
+- The current page's source/transformed toggle affects only that tab's page presentation and does not change transformation enablement.
 - When CanonShifter is globally paused, source text is shown and saved transformations are not automatically reapplied.
+- Paused, disabled, and stale states take precedence over page presentation and force Source. Resume restores each tab's pre-Pause presentation only when its transformation remains enabled and fresh.
+- Disabling a transformation or detecting staleness clears Transformed presentation for that work; it is not resurrected by a later Resume.
+- Browser restart clears tab-scoped page presentation, after which fresh work enablement determines the next visit's default.
 
 ### User interface surfaces
 
 - The toolbar popup contains page eligibility, global pause/resume, the current page's source/transformed toggle, Hide author notes, preset/custom transformation input, generate/cancel, progress, stale-result actions, and actionable errors.
-- A compact persistent control near the AO3 work heading indicates Source, Generating, Transformed, or Stale and provides the source/transformed toggle.
+- When a saved transformation exists, the popup separately shows a tab-scoped **Show source** checkbox, a persistent **Apply automatically on future visits** checkbox, and a confirmed **Delete saved transformation** action.
+- Before generation, the provider origin, model, token reservation, and available cost estimate remain visibly adjacent to Generate without another disclosure click. After completion, that area shows the saved transformation receipt and restores it whenever the popup is reopened for the work.
+- A compact persistent control near the AO3 work heading indicates Source, Generating, Transformed, or Stale and provides only the source/transformed presentation toggle; it does not change transformation enablement.
 - The options page contains provider setup and testing, privacy disclosure, backup and restore, credential clearing, deletion of all data, and infrequent preferences.
 - An active transformation request continues if the toolbar popup closes, and reopening the popup restores its current progress and controls.
 - Transformation instructions are retained temporarily per tab and page identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups.
+- Page presentation is temporary browser-session state excluded from backups; transformation enablement is retained local data included in backups.
 - Progress uses honest phases and elapsed time rather than a fabricated percentage. A compact in-page control shows phase, received characters, elapsed time, and Cancel while generation is active.
 - Cancellation and stream failure discard partial output, restore the pre-generation presentation, retain the instruction for manual retry, and never retry automatically.
 - Quiet providers show “Still waiting” after 15 seconds; an active request has a 30-minute hard safety limit.
 - After success, completion duration and character count remain visible for 10 seconds before the normal Transformed state returns.
 - The first release has no draggable panel, browser context menu, sidebar, or full-page transformation editor.
+- The compact in-page control and options page do not show cost details; V1 has no spending dashboard or cross-transformation cost history.
 
 ### Local retention
 
 - Source story text is not persisted; CanonShifter retains only its source fingerprint and reads the current source from AO3 on each visit.
 - At most one transformation is saved for each AO3 work.
 - A successful new transformation replaces that work's previous saved transformation.
+- A successful explicit Generate saves the replacement as enabled and presents it in the initiating tab, regardless of whether the previous transformation was disabled or stale. Other open tabs retain their current presentation; future visits use the new enabled transformation.
 - The previous saved transformation remains intact while a replacement is pending and whenever the replacement fails or is cancelled.
+- Replacement failure or cancellation also preserves the previous transformation's enablement and receipt unchanged.
 - The first release has no transformation history, branching, or chaining.
-- A saved transformation contains the transformed text, transformation instruction or preset parameters, AO3 work ID, source fingerprint, provider/model identifier, and creation time.
+- A saved transformation contains the transformed text, transformation instruction or preset parameters, AO3 work ID, source fingerprint, provider/model identifier, creation time, whether it is enabled, and an optional transformation receipt.
 - Saved transformations do not expire automatically in the first release.
 - Reloading or revisiting the same page reapplies the saved transformation while that transformation is enabled.
 - The reader can disable a saved transformation without deleting it.
@@ -216,9 +236,13 @@ Deferred items require fresh evidence and requirements before implementation.
 
 ### Data portability
 
-- The first release provides a manual export of one versioned JSON backup containing transformations, instructions and preset parameters, non-secret provider configuration, and extension preferences.
+- The first release provides a manual export of one versioned JSON backup containing transformations, their enablement and transformation receipts, instructions and preset parameters, non-secret provider configuration, and extension preferences.
 - API keys and other credentials are never included in a backup.
 - Restore validates the entire file and supported schema version before changing local data.
+- New backups use schema V2, including transformation enablement and optional receipts. V1 backups remain importable by defaulting each transformation to enabled with no receipt; unknown versions and malformed data are rejected without partial import.
+- Existing local V1 state is migrated with the same defaults before use, without deleting transformations or credentials.
+- Pricing is accepted only when model metadata explicitly declares USD per million tokens and supplies finite non-negative prompt and completion prices. The selected model metadata is refreshed when the popup opens; refresh failure makes cost unknown without blocking generation.
+- Accepted pricing snapshots record their retrieval time. V1 has no manual price entry and no provider-specific pricing interpretation outside NanoGPT's documented contract.
 - A valid restore replaces all existing non-credential CanonShifter data only after explicit reader confirmation; the first release does not merge or partially import backups.
 - A failed validation changes nothing.
 - Restored transformations undergo normal work-ID and source-fingerprint checks when their AO3 pages are visited.
@@ -253,11 +277,11 @@ Deferred items require fresh evidence and requirements before implementation.
 ### Verification
 
 - Type checking, linting, and unit tests pass before release.
-- Synthetic AO3 fixture tests cover an eligible work, author notes, supported formatting, images, a revised source, warning and ineligible pages, a multi-chapter work, and malformed page structure.
-- Provider integration tests use a local fake OpenAI-compatible server and cover success, cancellation, timeout, refusal, malformed output, authentication failure, and rate limiting.
-- Storage tests cover replacement, deletion, quota failure, backup round-trip, invalid-backup rejection, and supported schema migration.
-- Automated Firefox 140 ESR tests cover initial transformation, atomic application, reload restoration, pause, source/transformed toggle, stale detection, provider permission denial, and malicious-output sanitization.
-- Automated accessibility checks cover the toolbar popup, options page, and in-page control.
+- Synthetic AO3 fixture tests cover an eligible work, author notes, supported formatting, fixed images nested at multiple depths, multiple image placeholders in one text node, missing/duplicate/reordered/unknown placeholders, a revised source, warning and ineligible pages, a multi-chapter work, and malformed page structure.
+- Provider integration tests use a local fake OpenAI-compatible server and cover fragmented SSE success, final-only JSON fallback, cancellation, timeout, refusal, malformed or interrupted output, authentication failure, and rate limiting.
+- Storage tests cover replacement, deletion, quota failure, per-work enablement, per-tab presentation, transformation receipts, backup round-trip, invalid-backup rejection, and every supported schema migration.
+- Automated Firefox 140 ESR tests cover initial streaming transformation, popup close/reopen, same-work reload during streaming, cancellation baseline restoration, reload restoration, pause, source/transformed presentation, transformation enablement, stale detection, provider permission denial, and malicious-output sanitization.
+- Automated accessibility checks cover the toolbar popup, options page, and every state of the in-page control, including active progress and errors.
 - Production artifacts pass Mozilla `web-ext lint` against the declared minimum Firefox version.
 - Automated tests call neither live AO3 nor a paid AI provider.
 - A live NanoGPT smoke test is manual and opt-in before release.
@@ -294,10 +318,12 @@ Given a supported story page with no saved transformation, when the reader opens
 ## First-release success gate
 
 - Every automated verification requirement passes.
-- Manual testing covers at least five representative eligible AO3 works across short, medium, and near-limit lengths.
+- A manual, opt-in NanoGPT release smoke test covers at least five representative eligible AO3 works across short, medium, and near-limit lengths using a reader-entered credential.
 - Both AI presets produce usable results on at least four of the five manual test works.
 - Manual checks verify reload restoration, source/transformed toggle, global pause, cancellation, stale detection, backup/restore, and deletion.
-- Network inspection verifies that no story content leaves Firefox before Generate and that only the configured provider receives it.
+- The smoke record identifies the release version and date, Firefox version, selected model, work IDs or other non-sensitive identifiers, preset outcomes, and whether usage and receipt data appeared. It contains no provider credential or story excerpt.
+- Network inspection verifies that no story content leaves Firefox before Generate and that only the configured NanoGPT origin receives it.
+- If NanoGPT is unavailable, the V1 release waits; the primary-provider smoke test is not waived or replaced by a custom endpoint.
 - No known critical or high-severity security, privacy, or data-loss defect remains.
 - The packaged extension installs and completes the primary acceptance scenario on Firefox 140 ESR.
 

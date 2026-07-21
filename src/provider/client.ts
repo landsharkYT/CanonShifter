@@ -1,11 +1,17 @@
-import type { ProviderSettings } from '../retention/service';
+import type { PricingSnapshot, ProviderSettings, TokenUsage } from '../retention/service';
 import type { ChatMessage } from '../transformation/service';
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 interface ChatResponse {
   choices?: Array<{ message?: { content?: string }; delta?: { content?: string } }>;
-  usage?: { total_tokens?: number };
+  usage?: {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    prompt_tokens_details?: { cached_tokens?: number };
+    completion_tokens_details?: { reasoning_tokens?: number };
+  };
   error?: { message?: string };
 }
 
@@ -15,6 +21,8 @@ export interface ProviderModel {
   contextLimit?: number;
   inputPricePerMillion?: number;
   outputPricePerMillion?: number;
+  maxOutputTokens?: number;
+  pricing?: PricingSnapshot;
 }
 
 export class OpenAiCompatibleProvider {
@@ -36,7 +44,7 @@ export class OpenAiCompatibleProvider {
 
   async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void): Promise<{
     html: string;
-    usage: { totalTokens?: number };
+    usage: TokenUsage;
   }> {
     const response = await this.fetcher(this.endpoint, this.requestInit(messages, maxOutputTokens, signal, true));
     if (!response.ok) throw await responseError(response);
@@ -46,7 +54,7 @@ export class OpenAiCompatibleProvider {
     const payload = await response.json() as ChatResponse;
     const html = payload.choices?.[0]?.message?.content;
     if (!html || typeof html !== 'string') throw new Error('Provider returned no text output');
-    return { html, usage: { totalTokens: payload.usage?.total_tokens } };
+    return { html, usage: normalizeUsage(payload.usage) };
   }
 
   async listModels(): Promise<ProviderModel[]> {
@@ -54,17 +62,28 @@ export class OpenAiCompatibleProvider {
       redirect: 'error',
       headers: { authorization: `Bearer ${this.config.apiKey}` }
     });
-    const payload = await response.json() as { data?: Array<{ id?: string; name?: string; context_length?: number; pricing?: { prompt?: number; completion?: number } }> };
+    const payload = await response.json() as { data?: Array<{
+      id?: string;
+      name?: string;
+      context_length?: number;
+      max_output_tokens?: number;
+      pricing?: { prompt?: number; completion?: number; currency?: string; unit?: string };
+    }> };
     if (!response.ok) throw new Error('Unable to load provider models.');
     return (payload.data ?? [])
-      .filter((model): model is Required<Pick<ProviderModel, 'id'>> & { name?: string; context_length?: number; pricing?: { prompt?: number; completion?: number } } => Boolean(model.id))
-      .map((model) => ({
-        id: model.id,
-        name: model.name ?? model.id,
-        contextLimit: model.context_length,
-        inputPricePerMillion: model.pricing?.prompt,
-        outputPricePerMillion: model.pricing?.completion
-      }));
+      .filter((model): model is typeof model & { id: string } => Boolean(model.id))
+      .map((model) => {
+        const pricing = normalizePricing(model.pricing);
+        return {
+          id: model.id,
+          name: model.name ?? model.id,
+          contextLimit: model.context_length,
+          maxOutputTokens: model.max_output_tokens,
+          inputPricePerMillion: pricing?.inputPerMillion,
+          outputPricePerMillion: pricing?.outputPerMillion,
+          pricing
+        };
+      });
   }
 
   private async request(messages: ChatMessage[], maxTokens: number, signal?: AbortSignal): Promise<ChatResponse> {
@@ -88,22 +107,35 @@ export class OpenAiCompatibleProvider {
         messages,
         max_tokens: maxTokens,
         stream,
-        tools: []
+        tools: [],
+        ...(isNanoGptEndpoint(this.config.baseUrl) && stream ? { stream_options: { include_usage: true } } : {})
       })
     };
   }
 }
 
+function normalizePricing(value: { prompt?: number; completion?: number; currency?: string; unit?: string } | undefined): PricingSnapshot | undefined {
+  if (value?.currency !== 'USD' || value.unit !== 'per_million_tokens') return undefined;
+  if (!Number.isFinite(value.prompt) || !Number.isFinite(value.completion) || (value.prompt ?? -1) < 0 || (value.completion ?? -1) < 0) return undefined;
+  return {
+    currency: 'USD',
+    unit: 'per_million_tokens',
+    inputPerMillion: value.prompt!,
+    outputPerMillion: value.completion!,
+    retrievedAt: new Date().toISOString()
+  };
+}
+
 async function readEventStream(response: Response, onText?: (text: string) => void): Promise<{
   html: string;
-  usage: { totalTokens?: number };
+  usage: TokenUsage;
 }> {
   if (!response.body) throw new Error('Provider returned an empty stream');
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
   let html = '';
-  let totalTokens: number | undefined;
+  let usage: TokenUsage = {};
   let completed = false;
 
   const consume = (event: string): void => {
@@ -121,7 +153,7 @@ async function readEventStream(response: Response, onText?: (text: string) => vo
       html += delta;
       onText?.(html);
     }
-    if (typeof payload.usage?.total_tokens === 'number') totalTokens = payload.usage.total_tokens;
+    if (payload.usage) usage = normalizeUsage(payload.usage);
   };
 
   while (true) {
@@ -135,7 +167,17 @@ async function readEventStream(response: Response, onText?: (text: string) => vo
   if (buffer.trim()) consume(buffer);
   if (!completed) throw new Error('Provider stream ended before completion');
   if (!html) throw new Error('Provider returned no text output');
-  return { html, usage: { totalTokens } };
+  return { html, usage };
+}
+
+function normalizeUsage(usage: ChatResponse['usage']): TokenUsage {
+  return {
+    promptTokens: usage?.prompt_tokens,
+    completionTokens: usage?.completion_tokens,
+    totalTokens: usage?.total_tokens,
+    cachedTokens: usage?.prompt_tokens_details?.cached_tokens,
+    reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens
+  };
 }
 
 async function responseError(response: Response): Promise<Error> {
@@ -155,6 +197,10 @@ export function isLoopbackEndpoint(baseUrl: string): boolean {
 export function isSecureProviderEndpoint(baseUrl: string): boolean {
   const url = new URL(baseUrl);
   return url.protocol === 'https:' || isLoopbackEndpoint(baseUrl);
+}
+
+export function isNanoGptEndpoint(baseUrl: string): boolean {
+  try { return new URL(baseUrl).hostname.toLowerCase() === 'nano-gpt.com'; } catch { return false; }
 }
 
 export function providerOriginPattern(baseUrl: string): string {

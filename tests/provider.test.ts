@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
+import { isNanoGptEndpoint, OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
 
 describe('OpenAI-compatible provider', () => {
   it('streams fragmented SSE text in order and requests streaming output', async () => {
@@ -22,6 +22,20 @@ describe('OpenAI-compatible provider', () => {
     });
     expect(updates).toEqual(['<p>Cha', '<p>Changed.</p>']);
     expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).stream).toBe(true);
+  });
+
+  it('requests and retains detailed usage for NanoGPT streaming only', async () => {
+    const response = 'data: {"choices":[{"delta":{"content":"<p>Done.</p>"}}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20,"prompt_tokens_details":{"cached_tokens":3},"completion_tokens_details":{"reasoning_tokens":2}}}\n\ndata: [DONE]\n\n';
+    const fetcher = vi.fn().mockResolvedValue(new Response(response, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000, providerName: 'NanoGPT'
+    }, fetcher);
+
+    await expect(provider.transform([{ role: 'user', content: 'rewrite' }], 100)).resolves.toEqual({
+      html: '<p>Done.</p>',
+      usage: { promptTokens: 12, completionTokens: 8, totalTokens: 20, cachedTokens: 3, reasoningTokens: 2 }
+    });
+    expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).stream_options).toEqual({ include_usage: true });
   });
 
   it('accepts a normal JSON completion when a provider ignores streaming', async () => {
@@ -49,6 +63,31 @@ describe('OpenAI-compatible provider', () => {
     }, fetcher);
 
     await expect(provider.transform([{ role: 'user', content: 'rewrite' }], 100)).rejects.toThrow('ended before completion');
+  });
+
+  it.each([
+    [400, 'Provider refused the request'],
+    [401, 'Authentication failed'],
+    [429, 'Rate limited']
+  ])('surfaces provider failure status %i', async (status, message) => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: { message } }), { status }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    }, fetcher);
+    await expect(provider.transform([{ role: 'user', content: 'rewrite' }], 100)).rejects.toThrow(message);
+  });
+
+  it('cancels a provider request through its abort signal', async () => {
+    const fetcher = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+    }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    }, fetcher);
+    const controller = new AbortController();
+    const request = provider.transform([{ role: 'user', content: 'rewrite' }], 100, controller.signal);
+    controller.abort();
+    await expect(request).rejects.toMatchObject({ name: 'AbortError' });
   });
 
   it('tests a configured model with a minimal completion and normalizes transformed output', async () => {
@@ -82,6 +121,20 @@ describe('OpenAI-compatible provider', () => {
     expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
   });
 
+  it('accepts only explicit USD per-million model pricing', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({ data: [
+      { id: 'priced', context_length: 1000, max_output_tokens: 200, pricing: { prompt: 1, completion: 2, currency: 'USD', unit: 'per_million_tokens' } },
+      { id: 'ambiguous', pricing: { prompt: 3, completion: 4 } }
+    ] }), { status: 200 }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: 'secret', model: 'priced', contextLimit: 8000, providerName: 'NanoGPT'
+    }, fetcher);
+
+    const models = await provider.listModels();
+    expect(models[0]).toMatchObject({ id: 'priced', contextLimit: 1000, maxOutputTokens: 200, pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2 } });
+    expect(models[1]?.pricing).toBeUndefined();
+  });
+
   it('allows a keyless loopback provider but rejects a credential on HTTP loopback', () => {
     expect(() => new OpenAiCompatibleProvider({
       baseUrl: 'http://localhost:11434/v1', apiKey: '', model: 'local-model', contextLimit: 8000
@@ -109,5 +162,10 @@ describe('OpenAI-compatible provider', () => {
   it('uses Firefox-compatible host permission patterns for providers with ports', () => {
     expect(providerOriginPattern('http://127.0.0.1:11434/v1')).toBe('http://127.0.0.1/*');
     expect(providerOriginPattern('https://provider.example:8443/v1')).toBe('https://provider.example/*');
+  });
+
+  it('recognizes NanoGPT only by its exact hostname', () => {
+    expect(isNanoGptEndpoint('https://nano-gpt.com/api/v1')).toBe(true);
+    expect(isNanoGptEndpoint('https://evilnano-gpt.com/api/v1')).toBe(false);
   });
 });

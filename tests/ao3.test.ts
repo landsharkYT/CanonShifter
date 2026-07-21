@@ -51,6 +51,22 @@ describe('AO3 adapter', () => {
     expect(result).toEqual({ status: 'ineligible', reason: 'multi-chapter' });
   });
 
+  it('indexes images at every nesting depth in DOM order', async () => {
+    const result = await extractAo3Work(
+      page('<div id="chapters"><div class="chapter"><div class="userstuff" role="article"><p>Before <span><img src="/one.png" alt="one"> middle <em><img src="/two.png" alt="two"></em> after.</span></p></div></div></div>'),
+      'https://archiveofourown.org/works/12345'
+    );
+
+    expect(result.status).toBe('eligible');
+    if (result.status !== 'eligible') return;
+    expect(result.modelText).toContain('Before [[IMAGE:0]] middle [[IMAGE:1]] after.');
+    expect(result.segments.filter((segment) => segment.kind === 'image')).toEqual([
+      { kind: 'image', src: 'https://archiveofourown.org/one.png', alt: 'one' },
+      { kind: 'image', src: 'https://archiveofourown.org/two.png', alt: 'two' }
+    ]);
+    expect(result.segments.map((segment) => segment.kind)).toEqual(['html', 'image', 'html', 'image', 'html']);
+  });
+
   it('keeps one status indicator when a development reload starts a replacement reader', () => {
     const document = page('<div id="chapters"><div class="userstuff" role="article"><p>Story.</p></div></div>');
     const story = document.querySelector<HTMLElement>('#chapters .userstuff');

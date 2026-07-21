@@ -16,6 +16,18 @@ _Avoid_: Command, query
 A locally retained relationship between source text, a transformation instruction, and the resulting transformed text.
 _Avoid_: Edit, revision
 
+**Page presentation**:
+The reader-visible choice between source text and transformed text for one supported page in one browser tab.
+_Avoid_: Transformation enabled, saved view, Show source setting
+
+**Transformation enabled**:
+The retained per-work choice that determines whether a saved transformation is automatically presented on visits while keeping the transformation available for later use.
+_Avoid_: Page presentation, Paused, deleted
+
+**Transformation receipt**:
+The retained provider-reported token usage and request-time pricing snapshot associated with a completed transformation, used to show a calculated token cost or an explicitly provider-reported charge without maintaining spending history.
+_Avoid_: Invoice, budget, current price estimate
+
 **Generation session**:
 The active attempt to produce one transformation for a supported page, bound to its page identity and initiating browser tab and including its instruction, progress, and partial transformed text until it completes, fails, or is cancelled.
 _Avoid_: Request, popup state
@@ -37,7 +49,7 @@ The exact reader-visible presentation that existed when a generation session beg
 _Avoid_: Source text, partial output, fallback text
 
 **Paused**:
-The global state in which CanonShifter shows source text and suppresses automatic transformation reapplication while retaining saved transformations.
+The global state that temporarily masks page presentation with source text and suppresses automatic transformation reapplication while retaining saved transformations and eligible pre-Pause presentation choices.
 _Avoid_: Disabled, deleted, turned off
 
 **Transformed text**:
@@ -56,6 +68,10 @@ _Avoid_: Any webpage, compatible website
 The narrative text eligible for transformation, excluding author notes, site navigation, comments, ratings, and other surrounding page content.
 _Avoid_: Page content, document
 
+**Fixed story image**:
+An image already present inside a story body that remains unchanged and ordered among transformed text without sending its binary data to the AI provider.
+_Avoid_: Generated image, attachment, transformed content
+
 **Author notes**:
 Site-structured notes attached to a work but outside its story body. In the first release, these are AO3's beginning and ending note sections.
 _Avoid_: Story text, content warning
@@ -73,7 +89,7 @@ A stable digest of the normalized source segments eligible for a transformation,
 _Avoid_: Page version, work ID
 
 **Stale transformation**:
-A saved transformation whose source fingerprint no longer matches the current source text and therefore cannot be automatically reapplied.
+A saved transformation whose source fingerprint no longer matches the current source text and therefore cannot be presented until replaced or deleted.
 _Avoid_: Broken transformation, old version
 
 **AI provider**:
@@ -93,7 +109,7 @@ The single Firefox permission scope for the configured provider's scheme and hos
 _Avoid_: Allowed websites, provider allowlist
 
 **Backup**:
-A bounded, strictly validated, credential-free snapshot of CanonShifter's retained transformations, non-secret configuration, and preferences that can replace local extension data during restore. Imported backups are untrusted and must already conform to the safe transformed-markup grammar.
+A bounded, versioned, strictly validated, credential-free snapshot of CanonShifter's retained transformations, non-secret configuration, and preferences that can replace local extension data during restore. Imported backups are untrusted; supported older schemas receive documented defaults, while unknown versions and unsafe transformed markup are rejected.
 _Avoid_: Story export, synchronization
 
 **Release-security baseline**:
@@ -107,6 +123,10 @@ _Avoid_: Ignored vulnerability, harmless advisory
 **Release-security gate**:
 The automated and manual checks that demonstrate a build meets the release-security baseline, rejecting unknown high- or critical-severity advisories and expired vulnerability acceptances before publication.
 _Avoid_: Audit script, security checklist
+
+**V1 verification gate**:
+The deterministic automated and explicit manual evidence required to show CanonShifter's first-release reader workflow, failure recovery, storage compatibility, accessibility, and NanoGPT-first provider boundary behave as accepted. Publication requires a live NanoGPT smoke test; provider unavailability delays the release rather than waiving its primary provider path.
+_Avoid_: Release-security gate, unit tests, smoke test
 
 **Release build**:
 A clean, reproducible build from one identified commit and pinned Node, npm, and lockfile inputs, producing extension and source archives accompanied by artifact hashes, verification results, and vulnerability-acceptance evidence.

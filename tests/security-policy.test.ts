@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateAudit } from '../scripts/security-policy.mjs';
+import { containsPackageMarker, evaluateAudit } from '../scripts/security-policy.mjs';
 
 const audit = (severity: string, id: string) => ({
   vulnerabilities: { dependency: { via: [{ name: 'dependency', severity, url: `https://github.com/advisories/${id}`, source: 1 }] } }
@@ -57,5 +57,11 @@ describe('release security policy', () => {
       new Date('2026-07-20')
     );
     expect(result.errors).toContain('GHSA-aaaa-bbbb-cccc acceptance expired on 2026-07-19');
+  });
+
+  it('does not mistake platform randomUUID usage for the uuid package', () => {
+    expect(containsPackageMarker('globalThis.crypto.randomUUID()', 'uuid')).toBe(false);
+    expect(containsPackageMarker('require("uuid")', 'uuid')).toBe(true);
+    expect(containsPackageMarker('/node_modules/adm-zip/index.js', 'adm-zip')).toBe(true);
   });
 });
