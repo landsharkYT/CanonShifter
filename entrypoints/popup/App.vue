@@ -18,6 +18,7 @@ const notesHidden = ref(false);
 const canReloadAo3 = ref(false);
 const providerSummary = ref<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
+const startingGeneration = ref(false);
 
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
 const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
@@ -44,7 +45,7 @@ const providerOrigin = computed(() => {
 });
 const sourceVisible = computed(() => page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
 const generating = computed(() => session.value?.status === 'active');
-const controlsLocked = computed(() => generating.value);
+const controlsLocked = computed(() => generating.value || startingGeneration.value);
 const elapsed = computed(() => session.value ? Math.max(0, Math.floor((now.value - session.value.startedAt) / 1000)) : 0);
 const progressText = computed(() => {
   if (!session.value) return '';
@@ -144,22 +145,32 @@ async function reloadAo3Page(): Promise<void> {
 }
 
 async function generate(): Promise<void> {
-  if (!tabId.value || !page.value || page.value.extraction.status !== 'eligible' || !instruction.value.trim()) return;
+  if (startingGeneration.value || !tabId.value || !page.value || page.value.extraction.status !== 'eligible' || !instruction.value.trim()) return;
   error.value = '';
   otherActive.value = undefined;
-  const result = await browser.runtime.sendMessage({
-    type: 'transform',
-    tabId: tabId.value,
-    extraction: page.value.extraction,
-    instruction: instruction.value.trim(),
-    baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
-    baselineHtml: page.value.displayHtml
-  }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession };
-  if (!result.ok) {
-    error.value = result.error ?? 'Transformation failed.';
-    otherActive.value = result.active;
-  } else {
-    session.value = result.session;
+  startingGeneration.value = true;
+  try {
+    const result = await browser.runtime.sendMessage({
+      type: 'transform',
+      tabId: tabId.value,
+      extraction: page.value.extraction,
+      instruction: instruction.value.trim(),
+      baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
+      baselineHtml: page.value.displayHtml
+    }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession } | undefined;
+    if (!result) throw new Error('CanonShifter received no response from the background process. Reopen the popup and try again.');
+    if (!result.ok) {
+      error.value = result.error ?? 'Transformation failed.';
+      otherActive.value = result.active;
+    } else if (!result.session) {
+      error.value = 'CanonShifter could not start a generation session. Reopen the popup and try again.';
+    } else {
+      session.value = result.session;
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
+  } finally {
+    startingGeneration.value = false;
   }
 }
 
@@ -317,7 +328,7 @@ function usageText(usage: TokenUsage): string {
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      <button v-else class="primary" :disabled="paused || startingGeneration || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>

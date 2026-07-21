@@ -145,6 +145,36 @@ describe('reader popup', () => {
     expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
   });
 
+  it('shows a useful error when the background rejects Generate', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    let rejectTransform: ((error: Error) => void) | undefined;
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return { instruction: 'Soften selected content.' };
+      if (message.type === 'refresh-provider-model') return {
+        available: true,
+        pricingKnown: false,
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'fixture-model', contextLimit: 128_000 }
+      };
+      if (message.type === 'transform') return new Promise((_resolve, reject) => { rejectTransform = reject; });
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(false);
+
+    await wrapper.get<HTMLButtonElement>('.primary').trigger('click');
+    expect(wrapper.get<HTMLButtonElement>('.primary').text()).toBe('Starting…');
+    expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
+    rejectTransform?.(new Error('The background rejected the request.'));
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('The background rejected the request.');
+  });
+
   it('shows a retained usage and calculated-cost receipt when reopened', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue({
