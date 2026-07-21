@@ -128,6 +128,41 @@ describe('reader popup', () => {
     });
   });
 
+  it('offers transformation presets from a separate menu and applies them as editable instructions', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const menu = wrapper.get<HTMLSelectElement>('[data-testid="transformation-preset"]');
+    const labels = menu.findAll('option').map((option) => option.text());
+    expect(labels).toEqual([
+      'Choose a preset…',
+      'Remove author intrusions',
+      'Soften selected content',
+      'Character × Reader adapter',
+      'Epithet eradicator',
+      'Wall of text breaker',
+      'Tense synchronizer',
+      'Low-stakes pacing balancer'
+    ]);
+    expect(wrapper.findAll('.presets button')).toHaveLength(0);
+
+    await menu.setValue('character-reader');
+    const instruction = wrapper.get<HTMLTextAreaElement>('#instruction').element.value;
+    expect(instruction).toContain('John');
+    expect(instruction).toContain('he/him');
+    expect(instruction).not.toContain('{{text}}');
+  });
+
   it('blocks Generate when provider metadata cannot be loaded', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);

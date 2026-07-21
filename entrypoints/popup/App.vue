@@ -5,6 +5,7 @@ import type { GenerationSession, PageInfo } from '../../src/messages';
 import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
 import { estimateTransformationBudget } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
+import { TRANSFORMATION_PRESETS } from '../../src/presets';
 
 const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
@@ -266,6 +267,13 @@ async function toggleSource(event: Event): Promise<void> {
   else await showTransformed();
 }
 
+function applyPreset(event: Event): void {
+  const select = event.target as HTMLSelectElement;
+  const preset = TRANSFORMATION_PRESETS.find((candidate) => candidate.id === select.value);
+  if (preset) instruction.value = preset.instruction;
+  select.value = '';
+}
+
 async function deleteTransformation(): Promise<void> {
   if (!page.value?.saved || !confirm('Delete the saved transformation for this work?')) return;
   await browser.runtime.sendMessage({ type: 'delete-transformation', workId: page.value.saved.workId });
@@ -309,10 +317,12 @@ function usageText(usage: TokenUsage): string {
       <label v-if="page?.saved"><input data-testid="transformation-enabled" type="checkbox" :checked="page.saved.enabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
       <button v-if="page?.saved" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
-      <div class="presets">
-        <button :disabled="controlsLocked" @click="instruction = 'Remove clear author intrusions, including update messages, apologies, review requests, and author-to-reader asides. Preserve intentional narrator and character fourth-wall breaks.'">Remove author intrusions</button>
-        <button :disabled="controlsLocked" @click="instruction = 'Soften the reader-selected content below with non-explicit summary or fade-to-black treatment while preserving plot consequences. Content to avoid: '">Soften selected content</button>
-      </div>
+      <label class="presets" for="transformation-preset">Preset
+        <select id="transformation-preset" data-testid="transformation-preset" :disabled="controlsLocked" @change="applyPreset">
+          <option value="">Choose a preset…</option>
+          <option v-for="preset in TRANSFORMATION_PRESETS" :key="preset.id" :value="preset.id">{{ preset.label }}</option>
+        </select>
+      </label>
       <label for="instruction">Transformation instruction</label>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <div v-if="page?.saved?.receipt && !instruction.trim()" class="estimate receipt" aria-label="Saved transformation receipt">
@@ -340,5 +350,5 @@ function usageText(usage: TokenUsage): string {
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-h1 { font-size: 1.05rem; margin: 0; } button, textarea { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets { display: grid; gap: .4rem; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets { display: grid; gap: .25rem; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>
