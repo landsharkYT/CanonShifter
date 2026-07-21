@@ -146,15 +146,15 @@ Deferred items require fresh evidence and requirements before implementation.
 - CanonShifter does not enable model tools, URL fetching, web search, or external actions.
 - Prompt-injection resistance is treated as defense in depth rather than a guarantee or replacement for output sanitization.
 - The reader can cancel an in-progress transformation.
-- A failed or cancelled request leaves the original story readable.
-- The first release waits for a complete provider response rather than streaming partial transformed text into the story body.
-- The source remains visible while generation is in progress.
+- A failed or cancelled request restores the exact presentation visible when generation began: source or the previous completed transformation.
+- OpenAI-compatible streaming responses update the story body with throttled safe-markup snapshots while generation is in progress; raw provider chunks never enter the page DOM and partial output is never retained as a completed transformation.
+- If a provider ignores streaming and returns a normal JSON completion, CanonShifter accepts it as a final-only fallback and displays an indeterminate waiting phase.
 - Before application, the result must be complete, non-empty, and structurally usable as story text.
 - A cancelled, timed-out, refused, malformed, or otherwise invalid result is not applied.
 - At most one transformation request can be active across CanonShifter.
 - Other tabs remain readable and can toggle existing saved transformations while a request is active.
 - Starting from another eligible page is blocked with the identity of the active work and controls to wait or cancel; requests are not automatically queued.
-- Closing the toolbar popup or originating tab does not cancel the active request.
+- Closing the toolbar popup does not cancel the active request. Closing its originating tab or navigating that tab to another work cancels it; reloading the same work reconnects and reapplies the latest safe partial snapshot.
 - Globally pausing CanonShifter cancels the active request and restores source views.
 - Before sending, CanonShifter estimates the tokens required for the instruction, source, and an output approximately as long as the source.
 - CanonShifter uses a provider-reported model context limit when available; a custom provider configuration must supply the limit when it cannot be discovered.
@@ -181,6 +181,11 @@ Deferred items require fresh evidence and requirements before implementation.
 - A compact persistent control near the AO3 work heading indicates Source, Generating, Transformed, or Stale and provides the source/transformed toggle.
 - The options page contains provider setup and testing, privacy disclosure, backup and restore, credential clearing, deletion of all data, and infrequent preferences.
 - An active transformation request continues if the toolbar popup closes, and reopening the popup restores its current progress and controls.
+- Transformation instructions are retained temporarily per tab and page identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups.
+- Progress uses honest phases and elapsed time rather than a fabricated percentage. A compact in-page control shows phase, received characters, elapsed time, and Cancel while generation is active.
+- Cancellation and stream failure discard partial output, restore the pre-generation presentation, retain the instruction for manual retry, and never retry automatically.
+- Quiet providers show “Still waiting” after 15 seconds; an active request has a 30-minute hard safety limit.
+- After success, completion duration and character count remain visible for 10 seconds before the normal Transformed state returns.
 - The first release has no draggable panel, browser context menu, sidebar, or full-page transformation editor.
 
 ### Local retention
@@ -309,7 +314,7 @@ Given a supported story page with no saved transformation, when the reader opens
 - Soften selected content is a best-effort AI preset driven by reader-entered categories; it does not infer instructions from AO3 tags or claim guaranteed censorship.
 - Remove author intrusions combines deterministic hiding of structured AO3 notes with best-effort removal of clear inline author commentary, while preserving intentional narrative fourth-wall breaks by default.
 - Content boundaries are defined separately for each supported site; AO3-specific structure is not assumed to apply to future sites.
-- Transformed text is applied atomically only after a complete response passes basic structural validation; source text remains visible for partial or failed requests.
+- Safe transformed snapshots are streamed into the story body, while only a complete validated response is saved; failed or cancelled requests restore the exact pre-generation presentation.
 - Source text is not persisted. Transformations and reproducibility metadata remain in local-only extension storage until explicit deletion; credentials are stored and cleared separately and never synchronized.
 - Oversized transformations are blocked before sending based on an estimated full rewrite and the model's context limit; automatic truncation and chunking are outside the first release.
 - Each work has at most one saved transformation, always derived from current source. Only a successful replacement displaces the previous result; history and chaining are outside the first release.
@@ -318,7 +323,7 @@ Given a supported story page with no saved transformation, when the reader opens
 - CanonShifter retains one active provider configuration and requires a minimal completion-based connection test before use; provider profiles, automatic selection, and failover are outside the first release.
 - Active controls live in the toolbar popup, transformed state remains visible and toggleable through a compact in-page control, and infrequent administration lives on the options page.
 - Generation shows token and available cost estimates before the explicit Generate action and returned actual usage afterward; budgeting and spending history are outside the first release.
-- CanonShifter runs at most one transformation request globally, with no queue; global Pause cancels it, while closing UI or the originating tab does not.
+- CanonShifter runs at most one transformation request globally, with no queue; global Pause, closing the originating tab, or navigating it away cancels the request, while closing the popup does not.
 - Story content is isolated as untrusted data, tools and browsing are disabled, and prompt-injection resistance supplements rather than replaces strict output sanitization.
 - CanonShifter sends no telemetry or remote diagnostics; its small local diagnostic trail excludes reader content and secrets and is shared only by explicit reader action.
 - The first release uses Firefox Manifest V3 on Firefox 140 ESR or newer, with Vue 3 and TypeScript through WXT; non-UI product logic remains framework-neutral.

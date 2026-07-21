@@ -16,6 +16,26 @@ _Avoid_: Command, query
 A locally retained relationship between source text, a transformation instruction, and the resulting transformed text.
 _Avoid_: Edit, revision
 
+**Generation session**:
+The active attempt to produce one transformation for a supported page, bound to its page identity and initiating browser tab and including its instruction, progress, and partial transformed text until it completes, fails, or is cancelled.
+_Avoid_: Request, popup state
+
+**Partial transformed text**:
+Incomplete AI-produced text shown live in the story body during a generation session. It is temporary and never a saved transformation.
+_Avoid_: Draft transformation, saved text, final output
+
+**Generation phase**:
+The reader-visible stage of a generation session: sending, waiting for first text, writing, finalizing, or saving.
+_Avoid_: Busy, percentage complete, loading
+
+**Instruction draft**:
+The transformation instruction temporarily retained for one tab and page identity while the reader edits it or a generation session is active. It may survive popup closure and an extension background restart within the current browser session, but is not a saved preference or backup datum.
+_Avoid_: Saved prompt, preset, generation request
+
+**Generation baseline**:
+The exact reader-visible presentation that existed when a generation session began: either source text or the last completed transformation. Cancellation or failure restores this presentation and discards partial transformed text.
+_Avoid_: Source text, partial output, fallback text
+
 **Paused**:
 The global state in which CanonShifter shows source text and suppresses automatic transformation reapplication while retaining saved transformations.
 _Avoid_: Disabled, deleted, turned off

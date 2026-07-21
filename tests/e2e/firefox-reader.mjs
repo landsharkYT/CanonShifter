@@ -26,6 +26,15 @@ const server = createServer((request, response) => {
       const content = parsed.max_tokens === 1
         ? 'OK'
         : '<p onclick="steal()">Transformed sentence.</p><script>steal()</script><svg><script>steal()</script></svg>[[IMAGE:0]]<p>Transformed ending.</p>';
+      if (parsed.stream) {
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<p onclick="steal()">Transformed sentence.</p>' } }] })}\n\n`);
+        setTimeout(() => {
+          response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<script>steal()</script><svg><script>steal()</script></svg>[[IMAGE:0]]<p>Transformed ending.</p>' } }] })}\n\n`);
+          response.end('data: [DONE]\n\n');
+        }, 1_500);
+        return;
+      }
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ choices: [{ message: { content } }], usage: { total_tokens: 12 } }));
     });
@@ -74,10 +83,12 @@ try {
 
   await driver.switchTo().window(optionsHandle);
   const transformResult = await transformReader(driver, fixtureUrl);
-  assert.deepEqual(transformResult, { ok: true }, `Transformation failed: ${JSON.stringify(transformResult)}`);
+  assert.equal(transformResult.ok, true, `Transformation failed: ${JSON.stringify(transformResult)}`);
 
   await driver.switchTo().window(readerHandle);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
+  assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('Transformed ending.'), false, 'Expected to observe partial streamed text before completion.');
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed ending.'), 10_000);
   assert.equal(await driver.findElement(By.css('#chapters .userstuff img')).getAttribute('alt'), 'Map');
   assert.equal((await driver.findElements(By.css('#chapters .userstuff script, #chapters .userstuff svg, #chapters .userstuff [onclick]'))).length, 0);
   assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('steal()'), false);
@@ -134,7 +145,11 @@ async function sendToReader(driver, fixtureUrl, message) {
 async function transformReader(driver, fixtureUrl) {
   return driver.executeAsyncScript((url, done) => {
     browser.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === url)).then((tab) => browser.tabs.sendMessage(tab.id, { type: 'page-info' })
-      .then((page) => browser.runtime.sendMessage({ type: 'transform', tabId: tab.id, extraction: page.extraction, instruction: 'Rewrite the story.' })))
+      .then((page) => browser.runtime.sendMessage({
+        type: 'transform', tabId: tab.id, extraction: page.extraction, instruction: 'Rewrite the story.',
+        baselineState: page.state === 'Transformed' || page.state === 'Unsaved' ? page.state : 'Source',
+        baselineHtml: page.displayHtml
+      })))
       .then(done)
       .catch((error) => done({ error: error.message }));
   }, fixtureUrl);

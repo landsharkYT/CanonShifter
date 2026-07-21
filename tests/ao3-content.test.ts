@@ -45,4 +45,51 @@ describe('AO3 reader messaging', () => {
       state: 'Source'
     });
   });
+
+  it('clears progress on source restoration and keeps in-page toggle state synchronized', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const activeSession = {
+      id: 'session-1', tabId: 7, workId: '12345', instruction: 'Rewrite.', phase: 'writing' as const,
+      status: 'active' as const, startedAt: Date.now(), updatedAt: Date.now(), characterCount: 20
+    };
+
+    await listener?.({ type: 'apply-generation', session: activeSession, html: '<p>Partial.</p>' });
+    await listener?.({ type: 'restore-source' });
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Source' });
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    expect(host?.shadowRoot?.textContent).not.toContain('Writing');
+
+    await listener?.({
+      type: 'apply', html: '<p>Saved.</p>',
+      saved: {
+        workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Saved.</p>', instruction: 'Rewrite.',
+        provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z'
+      }
+    });
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Show source'));
+    host?.shadowRoot?.querySelector<HTMLButtonElement>('button')?.click();
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Source' });
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Show transformed'));
+  });
+
+  it('returns to the transformed indicator after completed progress expires', async () => {
+    vi.useFakeTimers();
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const completed = {
+      id: 'session-1', tabId: 7, workId: '12345', instruction: 'Rewrite.', phase: 'saving' as const,
+      status: 'completed' as const, startedAt: 1, updatedAt: 2, characterCount: 20
+    };
+
+    await listener?.({ type: 'apply', html: '<p>Saved.</p>' });
+    await listener?.({ type: 'apply-generation', session: completed, html: '<p>Saved.</p>' });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    expect(host?.shadowRoot?.textContent).toContain('CanonShifter: Transformed');
+    vi.useRealTimers();
+  });
 });

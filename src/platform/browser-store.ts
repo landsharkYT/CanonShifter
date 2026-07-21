@@ -14,3 +14,17 @@ export function createBrowserStore(): KeyValueStore {
     }
   };
 }
+
+export function createBrowserSessionStore(): KeyValueStore {
+  return {
+    async get<T>(key: string): Promise<T | undefined> {
+      return (await browser.storage.session.get(key))[key] as T | undefined;
+    },
+    async set<T>(key: string, value: T): Promise<void> {
+      await browser.storage.session.set({ [key]: value });
+    },
+    async remove(key: string): Promise<void> {
+      await browser.storage.session.remove(key);
+    }
+  };
+}

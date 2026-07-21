@@ -51,7 +51,7 @@ describe('reader popup', () => {
     browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
 
     const wrapper = mount(App);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(1_000);
     await flushPromises();
 
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledTimes(2);
@@ -72,12 +72,12 @@ describe('reader popup', () => {
     browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
 
     const wrapper = mount(App);
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(1_000);
     await flushPromises();
 
     const reload = wrapper.get('[data-testid="reload-ao3"]');
     await reload.trigger('click');
-    await vi.runAllTimersAsync();
+    await vi.advanceTimersByTimeAsync(1_000);
     await flushPromises();
 
     expect(browserMock.tabs.reload).toHaveBeenCalledWith(7);
@@ -108,5 +108,29 @@ describe('reader popup', () => {
     await toggle.setValue(false);
     await flushPromises();
     expect(toggle.element.checked).toBe(false);
+  });
+
+  it('reconnects to a background-owned generation session with live controls', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    const active = {
+      id: 'session-1', tabId: 7, workId: '12345', instruction: 'Rewrite this.',
+      phase: 'writing', status: 'active', startedAt: Date.now() - 5_000,
+      updatedAt: Date.now(), characterCount: 2341
+    };
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return { session: active };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      return { ok: true };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Writing · 2,341 characters');
+    expect(wrapper.text()).toContain('Cancel generation');
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Rewrite this.');
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.disabled).toBe(true);
   });
 });

@@ -2,6 +2,55 @@ import { describe, expect, it, vi } from 'vitest';
 import { OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
 
 describe('OpenAI-compatible provider', () => {
+  it('streams fragmented SSE text in order and requests streaming output', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"<p>Cha"}}]}\n'));
+        controller.enqueue(encoder.encode('\ndata: {"choices":[{"delta":{"content":"nged.</p>"}}]}\n\ndata: [DONE]\n\n'));
+        controller.close();
+      }
+    });
+    const fetcher = vi.fn().mockResolvedValue(new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    }, fetcher);
+    const updates: string[] = [];
+
+    await expect(provider.transform([{ role: 'user', content: 'rewrite' }], 100, undefined, (text) => updates.push(text))).resolves.toEqual({
+      html: '<p>Changed.</p>', usage: { totalTokens: undefined }
+    });
+    expect(updates).toEqual(['<p>Cha', '<p>Changed.</p>']);
+    expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).stream).toBe(true);
+  });
+
+  it('accepts a normal JSON completion when a provider ignores streaming', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '<p>Fallback.</p>' } }], usage: { total_tokens: 9 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    }, fetcher);
+
+    const onText = vi.fn();
+    await expect(provider.transform([{ role: 'user', content: 'rewrite' }], 100, undefined, onText)).resolves.toEqual({
+      html: '<p>Fallback.</p>', usage: { totalTokens: 9 }
+    });
+    expect(onText).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when an event stream ends without its completion marker', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response('data: {"choices":[{"delta":{"content":"<p>Partial"}}]}\n\n', {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' }
+    }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000
+    }, fetcher);
+
+    await expect(provider.transform([{ role: 'user', content: 'rewrite' }], 100)).rejects.toThrow('ended before completion');
+  });
+
   it('tests a configured model with a minimal completion and normalizes transformed output', async () => {
     const fetcher = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }], usage: { total_tokens: 2 } }), { status: 200 }))

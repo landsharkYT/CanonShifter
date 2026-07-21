@@ -1,0 +1,35 @@
+import { describe, expect, it } from 'vitest';
+import { createGenerationSessionService, type StoredGeneration } from '../src/generation/service';
+import { createMemoryStore } from '../src/retention/service';
+
+const generation: StoredGeneration = {
+  session: {
+    id: 'session-1', tabId: 7, workId: '12345', instruction: 'Rewrite.', phase: 'writing', status: 'active',
+    startedAt: 1, updatedAt: 2, characterCount: 20
+  },
+  baselineState: 'Transformed',
+  baselineHtml: '<p>Previous.</p>',
+  latestHtml: '<p>Partial.</p>'
+};
+
+describe('generation session service', () => {
+  it('retains a draft with its session and clears both when its tab closes', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    await service.saveGeneration(generation, true);
+
+    await expect(service.draft(7, '12345')).resolves.toBe('Rewrite.');
+    await expect(service.clearTab(7)).resolves.toMatchObject({ session: { id: 'session-1' } });
+    await expect(service.generation()).resolves.toBeUndefined();
+    await expect(service.draft(7, '12345')).resolves.toBe('');
+  });
+
+  it('marks an interrupted session failed without retaining its partial snapshot', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    await service.saveGeneration(structuredClone(generation), true);
+
+    await expect(service.recoverInterrupted()).resolves.toMatchObject({ latestHtml: '<p>Partial.</p>' });
+    await expect(service.generation()).resolves.toMatchObject({
+      session: { status: 'failed' }, latestHtml: undefined, baselineHtml: '<p>Previous.</p>'
+    });
+  });
+});

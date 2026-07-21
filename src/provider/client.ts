@@ -4,7 +4,7 @@ import type { ChatMessage } from '../transformation/service';
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 interface ChatResponse {
-  choices?: Array<{ message?: { content?: string } }>;
+  choices?: Array<{ message?: { content?: string }; delta?: { content?: string } }>;
   usage?: { total_tokens?: number };
   error?: { message?: string };
 }
@@ -34,14 +34,19 @@ export class OpenAiCompatibleProvider {
     if (typeof response.choices?.[0]?.message?.content !== 'string') throw new Error('Provider returned an incompatible completion response.');
   }
 
-  async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal): Promise<{
+  async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void): Promise<{
     html: string;
     usage: { totalTokens?: number };
   }> {
-    const response = await this.request(messages, maxOutputTokens, signal);
-    const html = response.choices?.[0]?.message?.content;
+    const response = await this.fetcher(this.endpoint, this.requestInit(messages, maxOutputTokens, signal, true));
+    if (!response.ok) throw await responseError(response);
+    if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+      return readEventStream(response, onText);
+    }
+    const payload = await response.json() as ChatResponse;
+    const html = payload.choices?.[0]?.message?.content;
     if (!html || typeof html !== 'string') throw new Error('Provider returned no text output');
-    return { html, usage: { totalTokens: response.usage?.total_tokens } };
+    return { html, usage: { totalTokens: payload.usage?.total_tokens } };
   }
 
   async listModels(): Promise<ProviderModel[]> {
@@ -63,7 +68,14 @@ export class OpenAiCompatibleProvider {
   }
 
   private async request(messages: ChatMessage[], maxTokens: number, signal?: AbortSignal): Promise<ChatResponse> {
-    const response = await this.fetcher(this.endpoint, {
+    const response = await this.fetcher(this.endpoint, this.requestInit(messages, maxTokens, signal, false));
+    const payload = await response.json() as ChatResponse;
+    if (!response.ok) throw new Error(payload.error?.message ?? `Provider request failed (${response.status})`);
+    return payload;
+  }
+
+  private requestInit(messages: ChatMessage[], maxTokens: number, signal: AbortSignal | undefined, stream: boolean): RequestInit {
+    return {
       method: 'POST',
       redirect: 'error',
       signal,
@@ -75,13 +87,63 @@ export class OpenAiCompatibleProvider {
         model: this.config.model,
         messages,
         max_tokens: maxTokens,
-        stream: false,
+        stream,
         tools: []
       })
-    });
+    };
+  }
+}
+
+async function readEventStream(response: Response, onText?: (text: string) => void): Promise<{
+  html: string;
+  usage: { totalTokens?: number };
+}> {
+  if (!response.body) throw new Error('Provider returned an empty stream');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let html = '';
+  let totalTokens: number | undefined;
+  let completed = false;
+
+  const consume = (event: string): void => {
+    const data = event.split(/\r?\n/u)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n');
+    if (!data) return;
+    if (data.trim() === '[DONE]') { completed = true; return; }
+    let payload: ChatResponse;
+    try { payload = JSON.parse(data) as ChatResponse; } catch { throw new Error('Provider returned a malformed event stream'); }
+    if (payload.error?.message) throw new Error(payload.error.message);
+    const delta = payload.choices?.[0]?.delta?.content ?? payload.choices?.[0]?.message?.content;
+    if (typeof delta === 'string' && delta) {
+      html += delta;
+      onText?.(html);
+    }
+    if (typeof payload.usage?.total_tokens === 'number') totalTokens = payload.usage.total_tokens;
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const events = buffer.split(/\r?\n\r?\n/u);
+    buffer = events.pop() ?? '';
+    for (const event of events) consume(event);
+    if (done) break;
+  }
+  if (buffer.trim()) consume(buffer);
+  if (!completed) throw new Error('Provider stream ended before completion');
+  if (!html) throw new Error('Provider returned no text output');
+  return { html, usage: { totalTokens } };
+}
+
+async function responseError(response: Response): Promise<Error> {
+  try {
     const payload = await response.json() as ChatResponse;
-    if (!response.ok) throw new Error(payload.error?.message ?? `Provider request failed (${response.status})`);
-    return payload;
+    return new Error(payload.error?.message ?? `Provider request failed (${response.status})`);
+  } catch {
+    return new Error(`Provider request failed (${response.status})`);
   }
 }
 

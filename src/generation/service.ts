@@ -1,0 +1,113 @@
+import type { GenerationSession } from '../messages';
+import type { KeyValueStore } from '../retention/service';
+
+export interface StoredGeneration {
+  session: GenerationSession;
+  baselineState: 'Source' | 'Transformed' | 'Unsaved';
+  baselineHtml?: string;
+  latestHtml?: string;
+}
+
+interface SessionState {
+  generation?: StoredGeneration;
+  drafts: Record<string, string>;
+}
+
+const STATE_KEY = 'canonshifter-generation-session-v1';
+
+export function createGenerationSessionService(store: KeyValueStore) {
+  let mutation: Promise<void> = Promise.resolve();
+
+  async function state(): Promise<SessionState> {
+    return (await store.get<SessionState>(STATE_KEY)) ?? { drafts: {} };
+  }
+
+  async function update(change: (current: SessionState) => void): Promise<void> {
+    mutation = mutation.catch(() => undefined).then(async () => {
+      const current = await state();
+      change(current);
+      await store.set(STATE_KEY, current);
+    });
+    return mutation;
+  }
+
+  return {
+    async generation(): Promise<StoredGeneration | undefined> {
+      return (await state()).generation;
+    },
+
+    async forPage(tabId: number, workId: string): Promise<StoredGeneration | undefined> {
+      const generation = (await state()).generation;
+      return generation?.session.tabId === tabId && generation.session.workId === workId ? generation : undefined;
+    },
+
+    async saveGeneration(generation: StoredGeneration, retainInstruction = false): Promise<void> {
+      await update((current) => {
+        current.generation = generation;
+        if (retainInstruction) current.drafts[draftKey(generation.session.tabId, generation.session.workId)] = generation.session.instruction;
+      });
+    },
+
+    async clearCompleted(id: string): Promise<void> {
+      await update((current) => {
+        if (current.generation?.session.id === id && current.generation.session.status === 'completed') delete current.generation;
+      });
+    },
+
+    async draft(tabId: number, workId: string): Promise<string> {
+      return (await state()).drafts[draftKey(tabId, workId)] ?? '';
+    },
+
+    async saveDraft(tabId: number, workId: string, instruction: string): Promise<void> {
+      await update((current) => {
+        const key = draftKey(tabId, workId);
+        if (instruction) current.drafts[key] = instruction;
+        else delete current.drafts[key];
+      });
+    },
+
+    async clearDraft(tabId: number, workId: string): Promise<void> {
+      await update((current) => { delete current.drafts[draftKey(tabId, workId)]; });
+    },
+
+    async reconcilePage(tabId: number, workId: string): Promise<StoredGeneration | undefined> {
+      const generation = (await state()).generation;
+      const displaced = generation?.session.tabId === tabId && generation.session.workId !== workId ? generation : undefined;
+      await update((current) => {
+        for (const key of Object.keys(current.drafts)) {
+          if (key.startsWith(`${tabId}:`) && key !== draftKey(tabId, workId)) delete current.drafts[key];
+        }
+        if (displaced && current.generation?.session.id === displaced.session.id) delete current.generation;
+      });
+      return displaced;
+    },
+
+    async clearTab(tabId: number): Promise<StoredGeneration | undefined> {
+      const generation = (await state()).generation;
+      const displaced = generation?.session.tabId === tabId ? generation : undefined;
+      await update((current) => {
+        for (const key of Object.keys(current.drafts)) if (key.startsWith(`${tabId}:`)) delete current.drafts[key];
+        if (displaced && current.generation?.session.id === displaced.session.id) delete current.generation;
+      });
+      return displaced;
+    },
+
+    async recoverInterrupted(): Promise<StoredGeneration | undefined> {
+      const generation = (await state()).generation;
+      if (generation?.session.status !== 'active') return undefined;
+      const interrupted: StoredGeneration = { ...generation, session: { ...generation.session } };
+      await update((current) => {
+        if (current.generation?.session.id !== interrupted.session.id) return;
+        current.generation.session.status = 'failed';
+        current.generation.session.error = 'Generation was interrupted when the extension background restarted. Retry to start a new request.';
+        current.generation.session.updatedAt = Date.now();
+        current.generation.latestHtml = undefined;
+      });
+      return interrupted;
+    }
+  };
+}
+
+function draftKey(tabId: number, workId: string): string {
+  return `${tabId}:${workId}`;
+}
