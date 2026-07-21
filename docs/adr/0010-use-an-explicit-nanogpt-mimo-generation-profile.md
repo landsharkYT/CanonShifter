@@ -1,0 +1,5 @@
+# Use an explicit NanoGPT MiMo generation profile
+
+CanonShifter sends Xiaomi's published MiMo V2.5 sampling baseline (`temperature: 1`, `top_p: 0.95`) when an exact NanoGPT catalog model identifies itself as MiMo V2.5. Standard MiMo routes additionally receive `reasoning_effort: "none"`, because routine full-text transformations benefit more from complete, timely output than hidden reasoning. A model ID containing `:thinking` is treated as an explicit reader choice and is not overridden. Other OpenAI-compatible providers retain their own defaults rather than receiving unverified MiMo-specific parameters.
+
+NanoGPT context and maximum-output limits come from the detailed model catalog and become read-only after catalog selection. Context capacity is a ceiling, not a target: CanonShifter continues to budget a complete rewrite, warns when an explicitly selected thinking route may add latency, and warns at large input sizes that provider-specific long-context pricing may apply. Tiered prices are not calculated until the provider exposes a machine-readable tier contract.

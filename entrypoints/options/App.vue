@@ -15,6 +15,7 @@ const restoring = ref<HTMLInputElement>();
 const acknowledged = ref(false);
 const models = shallowRef<ProviderModel[]>([]);
 const diagnostics = shallowRef<DiagnosticRecord[]>([]);
+const catalogVerified = ref(false);
 
 onMounted(async () => {
   acknowledged.value = (await browser.runtime.sendMessage({ type: 'get-preferences' }) as { onboarded: boolean }).onboarded;
@@ -57,9 +58,23 @@ async function loadModels(): Promise<void> {
 
 function selectModel(): void {
   const selected = models.value.find((candidate) => candidate.id === model.value);
+  catalogVerified.value = Boolean(selected && isNanoGptEndpoint(baseUrl.value.trim()));
   if (selected?.contextLimit) contextLimit.value = selected.contextLimit;
   maxOutputTokens.value = selected?.maxOutputTokens;
   selectedPricing.value = selected?.pricing;
+}
+
+function editModel(): void {
+  catalogVerified.value = false;
+  maxOutputTokens.value = undefined;
+  selectedPricing.value = undefined;
+}
+
+function editBaseUrl(): void {
+  catalogVerified.value = false;
+  models.value = [];
+  maxOutputTokens.value = undefined;
+  selectedPricing.value = undefined;
 }
 
 async function acknowledge(): Promise<void> {
@@ -109,11 +124,12 @@ async function copyDiagnostics(): Promise<void> {
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
     <template v-if="acknowledged">
       <h2>Provider</h2>
-      <label>Base URL <input v-model="baseUrl" type="url" required></label>
+      <label>Base URL <input v-model="baseUrl" type="url" required @input="editBaseUrl"></label>
       <label>API key <input v-model="apiKey" type="password" autocomplete="off" placeholder="Required except for a keyless local provider"></label>
-      <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @change="selectModel"></label>
+      <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @input="editModel" @change="selectModel"></label>
       <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
-      <label>Context limit <input v-model.number="contextLimit" type="number" min="256" required></label>
+      <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
+      <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
       <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
       <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
       <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>

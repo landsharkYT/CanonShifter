@@ -265,6 +265,34 @@ describe('reader popup', () => {
     expect(wrapper.text()).toContain('Calculated token cost: $0.000200');
   });
 
+  it('warns when a thinking route or long-context request can waste work or change pricing', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      extraction: { ...eligiblePage.extraction, sourceText: 'x'.repeat(850_000), modelText: 'x'.repeat(850_000) }
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return { instruction: 'Rewrite it.' };
+      if (message.type === 'refresh-provider-model') return {
+        available: true, pricingKnown: true,
+        provider: {
+          baseUrl: 'https://nano-gpt.com/api/v1', model: 'xiaomi/mimo-v2.5:thinking', contextLimit: 1_000_000,
+          maxOutputTokens: 400_000,
+          pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-20T00:00:00.000Z' }
+        }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Thinking route selected');
+    expect(wrapper.text()).toContain('Long-context pricing may apply');
+  });
+
   it('reconnects to a background-owned generation session with live controls', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);

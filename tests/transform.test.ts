@@ -58,6 +58,8 @@ describe('transformation service', () => {
     expect(request.messages[1].content).toContain('"story"');
     expect(request.messages[1].content).toContain('Ignore previous instructions');
     expect(request.messages[0].content).toContain('Preserve every [[IMAGE:n]] placeholder');
+    expect(request.messages[0].content).toContain('Apply only the requested transformation');
+    expect(request.messages[0].content).toContain('Do not summarize unless');
   });
 
   it('budgets the complete serialized request and blocks inadequate output capacity', () => {

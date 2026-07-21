@@ -38,6 +38,38 @@ describe('OpenAI-compatible provider', () => {
     expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).stream_options).toEqual({ include_usage: true });
   });
 
+  it('uses the published MiMo sampling profile and disables reasoning on a standard NanoGPT route', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '<p>Done.</p>' } }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: 'secret', model: 'xiaomi/mimo-v2.5', contextLimit: 1_000_000
+    }, fetcher);
+
+    await provider.transform([{ role: 'user', content: 'rewrite' }], 100);
+
+    expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string)).toMatchObject({
+      temperature: 1,
+      top_p: 0.95,
+      reasoning_effort: 'none'
+    });
+  });
+
+  it('honors an explicitly selected NanoGPT thinking route', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '<p>Done.</p>' } }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: 'secret', model: 'xiaomi/mimo-v2.5:thinking', contextLimit: 1_000_000
+    }, fetcher);
+
+    await provider.transform([{ role: 'user', content: 'rewrite' }], 100);
+
+    const request = JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string);
+    expect(request).toMatchObject({ temperature: 1, top_p: 0.95 });
+    expect(request).not.toHaveProperty('reasoning_effort');
+  });
+
   it('accepts a normal JSON completion when a provider ignores streaming', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       choices: [{ message: { content: '<p>Fallback.</p>' } }], usage: { total_tokens: 9 }

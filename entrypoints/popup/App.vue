@@ -39,6 +39,8 @@ const maximumCost = computed(() => {
   if (!pricing || !budget.value) return undefined;
   return (budget.value.inputTokens * pricing.inputPerMillion + budget.value.reservedOutputTokens * pricing.outputPerMillion) / 1_000_000;
 });
+const thinkingRouteSelected = computed(() => /:thinking(?:$|[-:])/iu.test(providerSummary.value?.provider?.model ?? ''));
+const longContextPricingRisk = computed(() => isNanoGptEndpoint(providerSummary.value?.provider?.baseUrl ?? '') && (budget.value?.inputTokens ?? 0) >= 200_000);
 const providerOrigin = computed(() => {
   const baseUrl = providerSummary.value?.provider?.baseUrl;
   if (!baseUrl) return 'Provider not configured';
@@ -335,6 +337,8 @@ function usageText(usage: TokenUsage): string {
         <p>{{ providerOrigin }} · {{ providerSummary?.provider?.model || 'No model' }}</p>
         <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p>
         <p v-if="maximumCost !== undefined">Maximum estimated charge: {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown—check your provider.</p>
+        <p v-if="thinkingRouteSelected">Thinking route selected. It may take longer than the standard MiMo route for routine transformations.</p>
+        <p v-if="longContextPricingRisk">Long-context pricing may apply above the provider’s model-specific threshold; verify the current NanoGPT rate before generating.</p>
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>

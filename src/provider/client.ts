@@ -108,10 +108,20 @@ export class OpenAiCompatibleProvider {
         max_tokens: maxTokens,
         stream,
         tools: [],
+        ...generationParameters(this.config),
         ...(isNanoGptEndpoint(this.config.baseUrl) && stream ? { stream_options: { include_usage: true } } : {})
       })
     };
   }
+}
+
+function generationParameters(config: ProviderSettings): Record<string, number | string> {
+  if (!isNanoGptEndpoint(config.baseUrl) || !/mimo-v2\.5/iu.test(config.model)) return {};
+  return {
+    temperature: 1,
+    top_p: 0.95,
+    ...(!/:thinking(?:$|[-:])/iu.test(config.model) ? { reasoning_effort: 'none' } : {})
+  };
 }
 
 function normalizePricing(value: { prompt?: number; completion?: number; currency?: string; unit?: string } | undefined): PricingSnapshot | undefined {

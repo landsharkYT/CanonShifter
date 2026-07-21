@@ -69,6 +69,8 @@ describe('settings security controls', () => {
     await flushPromises();
     await wrapper.get('input[list="models"]').setValue('priced-model');
     await wrapper.get('input[list="models"]').trigger('change');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="context-limit"]').element.readOnly).toBe(true);
+    expect(wrapper.text()).toContain('catalog verified');
     const testButton = wrapper.findAll('button').find((button) => button.text().includes('Test connection'));
     await testButton?.trigger('click');
     await flushPromises();
