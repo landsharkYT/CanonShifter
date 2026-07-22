@@ -1,4 +1,5 @@
 import { fingerprintSource, normalizeSource, workIdFromUrl } from '../core/identity';
+import { exportDocumentFromElement, type ExportNode, type ExportSnapshot } from '../export/reading';
 import type { ChapteredWorkSnapshot } from '../range/service';
 
 export type StorySegment =
@@ -19,6 +20,7 @@ export type Ao3Extraction =
       fingerprint: string;
       notes: string[];
       segments: StorySegment[];
+      exportSnapshot?: ExportSnapshot;
     };
 
 export interface Ao3Chapter {
@@ -30,6 +32,9 @@ export interface Ao3Chapter {
   fingerprint: string;
   notes: string[];
   segments: StorySegment[];
+  exportContent?: ExportNode[];
+  beginningNotes?: ExportNode[];
+  endNotes?: ExportNode[];
 }
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -112,6 +117,7 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
     parsedChapters[0] = { ...parsedChapters[0]!, chapterId: urlChapterId };
   }
   const current = parsedChapters.find(({ chapterId }) => chapterId === urlChapterId) ?? parsedChapters[0]!;
+  const exportSnapshot = ao3ExportSnapshot(document, workId, workTitle, parsedChapters, pageUrl);
 
   return {
     status: 'eligible',
@@ -124,7 +130,8 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
     modelText: current.modelText,
     fingerprint: current.fingerprint,
     notes: current.notes,
-    segments: current.segments
+    segments: current.segments,
+    exportSnapshot
   };
 }
 
@@ -161,12 +168,83 @@ async function chapterFromStory(container: ParentNode, story: HTMLElement, chapt
   const imageIdentity = segments
     .filter((segment): segment is Extract<StorySegment, { kind: 'image' }> => segment.kind === 'image')
     .map(({ src, alt }) => `${src}\n${alt}`);
+  const beginningNotes = container instanceof Element
+    ? noteContent(container.querySelector<HTMLElement>('.preface .notes .userstuff') ?? container.querySelector<HTMLElement>('.preface .notes'))
+    : undefined;
+  const endNotes = container instanceof Element
+    ? noteContent(container.querySelector<HTMLElement>('.notes.end .userstuff') ?? container.querySelector<HTMLElement>('.notes.end'))
+    : undefined;
   return {
     chapterId, ordinal, title, sourceText, modelText,
     fingerprint: await fingerprintSource([modelText, ...imageIdentity]),
     notes,
-    segments
+    segments,
+    exportContent: exportDocumentFromElement(story),
+    ...(beginningNotes?.length ? { beginningNotes } : {}),
+    ...(endNotes?.length ? { endNotes } : {})
   };
+}
+
+function ao3ExportSnapshot(document: Document, workId: string, workTitle: string, chapters: Ao3Chapter[], pageUrl: string): ExportSnapshot {
+  const preface = document.querySelector<HTMLElement>('#workskin > .preface.group, #workskin > .preface');
+  const authors = [...(preface?.querySelectorAll<HTMLElement>('.byline a[rel="author"]') ?? [])]
+    .map((author) => normalizeSource([author.textContent ?? '']))
+    .filter(Boolean);
+  if (!authors.length) {
+    const byline = normalizeSource([preface?.querySelector<HTMLElement>('.byline')?.textContent ?? '']).replace(/^by\s+/iu, '');
+    if (byline) authors.push(byline);
+  }
+  const summary = noteContent(preface?.querySelector<HTMLElement>('.summary .userstuff') ?? preface?.querySelector<HTMLElement>('.summary'));
+  const workNotes = noteContent(preface?.querySelector<HTMLElement>(':scope > .notes .userstuff') ?? preface?.querySelector<HTMLElement>(':scope > .notes'));
+  const meta = document.querySelector<HTMLElement>('dl.work.meta');
+  const tagGroups = meta ? [...meta.querySelectorAll<HTMLElement>('dt')].flatMap((term) => {
+    const values = [...(term.nextElementSibling?.querySelectorAll<HTMLElement>('a.tag') ?? [])]
+      .map((tag) => normalizeSource([tag.textContent ?? '']))
+      .filter(Boolean);
+    const label = normalizeSource([term.textContent ?? '']).replace(/:\s*$/u, '');
+    return label && values.length ? [{ label, values }] : [];
+  }) : [];
+  const languageLabel = normalizeSource([meta?.querySelector<HTMLElement>('dd.language')?.textContent ?? '']);
+  const canonical = new URL(`/works/${workId}`, new URL(pageUrl).origin).href;
+  return {
+    workId,
+    metadata: {
+      title: workTitle,
+      authors,
+      canonicalUrl: canonical,
+      language: ao3Language(languageLabel),
+      tagGroups,
+      ...(summary?.length ? { summary } : {}),
+      ...(workNotes?.length ? { workNotes } : {})
+    },
+    chapters: chapters.map((chapter) => ({
+      chapterId: chapter.chapterId,
+      ordinal: chapter.ordinal,
+      title: chapter.title,
+      fingerprint: chapter.fingerprint,
+      source: chapter.exportContent ?? [],
+      ...(chapter.beginningNotes?.length ? { beginningNotes: chapter.beginningNotes } : {}),
+      ...(chapter.endNotes?.length ? { endNotes: chapter.endNotes } : {})
+    }))
+  };
+}
+
+function noteContent(element: Element | null | undefined): ExportNode[] | undefined {
+  if (!element) return undefined;
+  const content = withoutImages(exportDocumentFromElement(element));
+  return content.length ? content : undefined;
+}
+
+function withoutImages(nodes: ExportNode[]): ExportNode[] {
+  return nodes.map((node): ExportNode => {
+    if (node.type === 'image') return { type: 'text', value: node.alt ? `[Image: ${node.alt}]` : '[Image]' };
+    return 'children' in node ? { ...node, children: withoutImages(node.children) } : node;
+  });
+}
+
+function ao3Language(value: string): string {
+  const known: Record<string, string> = { English: 'en', Español: 'es', Français: 'fr', Deutsch: 'de', Italiano: 'it', Português: 'pt', 日本語: 'ja', 中文: 'zh', 한국어: 'ko' };
+  return known[value] ?? 'und';
 }
 
 function chapterIdFromElement(element: HTMLElement): string | undefined {

@@ -17,6 +17,7 @@ const eligiblePage = {
   extraction: {
     status: 'eligible',
     workId: '12345',
+    currentChapterId: 'work-12345',
     sourceText: 'Story text.',
     modelText: 'Story text.',
     fingerprint: 'a'.repeat(64),
@@ -58,6 +59,17 @@ describe('reader popup', () => {
 
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledTimes(2);
     expect(wrapper.text()).toContain('Transformation instruction');
+  });
+
+  it('opens the export workspace for every eligible work', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
+    const wrapper = mount(App); await flushPromises();
+    await wrapper.get('[data-testid="open-export-workspace"]').trigger('click');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'open-export-workspace', workId: '12345', currentChapterId: 'work-12345', sourceTabId: 7
+    });
   });
 
   it('reconnects after reloading an AO3 tab whose content script was disconnected', async () => {

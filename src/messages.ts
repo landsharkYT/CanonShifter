@@ -4,6 +4,7 @@ import type { TransformationGuardrails } from './transformation/service';
 import type { UserPresetInput } from './presets';
 import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from './storage/story-data';
+import type { ExportFormat, ExportScope } from './export/reading';
 
 export interface PresetDraftOrigin {
   kind: 'builtin' | 'user';
@@ -35,7 +36,11 @@ export interface GenerationSession {
 export type RuntimeMessage =
   | { type: 'restore'; extraction: Extract<Ao3Extraction, { status: 'eligible' }> }
   | { type: 'prepare-range-snapshot' }
+  | { type: 'prepare-export-snapshot' }
   | { type: 'open-range-workspace'; snapshot: ChapteredWorkSnapshot; currentChapterId: string; sourceTabId?: number }
+  | { type: 'open-export-workspace'; workId: string; currentChapterId: string; sourceTabId?: number }
+  | { type: 'get-export-workspace-state'; scope: ExportScope; includeNotes: boolean }
+  | { type: 'create-reading-export'; scope: ExportScope; includeNotes: boolean; format: ExportFormat; expectedKey: string }
   | { type: 'open-version-history'; workId: string; workTitle?: string; chapters: Array<{ chapterId: string; ordinal: number; title: string; fingerprint: string }>; currentChapterId: string; sourceTabId?: number }
   | { type: 'get-version-history-state' }
   | { type: 'select-chapter-version'; workId: string; chapterId: string; versionId?: string; sourceTabId?: number }

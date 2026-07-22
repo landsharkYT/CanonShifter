@@ -91,4 +91,12 @@ describe('Range workspace', () => {
     expect(wrapper.find('[data-testid="delete-chapter-1"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="delete-chapter-2"]').exists()).toBe(true);
   });
+
+  it('opens the shared export workspace', async () => {
+    const wrapper = mount(App); await flushPromises();
+    await wrapper.findAll('button').find((button) => button.text() === 'Export…')!.trigger('click');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'open-export-workspace', workId: '12345', currentChapterId: '2', sourceTabId: 7
+    });
+  });
 });

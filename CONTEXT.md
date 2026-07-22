@@ -177,8 +177,88 @@ The causal chapter history formed by each chapter's fresh reading selection, usi
 _Avoid_: Transformed source, alternate canon, work snapshot
 
 **Reading export**:
-A Markdown, PDF, or EPUB rendering of the composed current reading, using each chapter's Source or selected fresh version without embedding version lineage, instructions, receipts, or provider metadata.
+A PDF, EPUB, Markdown, or plain-text rendering of the composed current reading, using each included chapter's Source or selected fresh version without embedding version lineage, instructions, receipts, or provider metadata.
 _Avoid_: Backup, version archive, provider transcript
+
+**Reading export scope**:
+The reader's choice to export either the Current chapter or the Entire work. It is based on stable chapter identity and published work order rather than which chapters happen to be visible in the source page layout.
+_Avoid_: Current page, visible chapters, page export
+
+**Export notes**:
+Author notes optionally retained in their published scope: work-level notes appear in the export preamble, while chapter beginning and end notes remain labeled alongside their chapter. Their default-on export choice is independent of temporary page presentation.
+_Avoid_: Combined notes, flattened notes, story text
+
+**Export snapshot**:
+A fresh live account of a supported work's metadata and active published chapters supplied by its site adapter, reconciled with local reading selections to compose a Reading export. Export is unavailable when this snapshot cannot be acquired; CanonShifter does not retain published Source bodies merely for offline export.
+_Avoid_: Backup snapshot, cached work, offline source archive
+
+**Export source adapter**:
+The source-specific boundary that acquires a supported work and maps its identity, metadata, notes, ordered chapters, safe story structure, and images into an Export snapshot. Export composition and format renderers operate only on that site-neutral snapshot.
+_Avoid_: Generic scraper, format adapter, AO3 exporter
+
+**Export metadata**:
+The required work title and ordered displayed authors plus canonical source URL, grouped source tags, summary, and work-level notes rendered as the Reading export preamble. Missing optional sections are omitted, tag groups retain their source-specific meaning, and formats may additionally encode fields in their native document metadata; export is unavailable when required identity metadata cannot be parsed.
+_Avoid_: Export header, flattened tags, version metadata
+
+**Export tag group**:
+An ordered source-labeled collection of tag values in Export metadata. Preambles preserve group labels and order without hard-coding one site's taxonomy, while native format metadata may additionally represent individual values as subjects.
+_Avoid_: AO3 tag field, flattened tag list, freeform metadata
+
+**Export preamble**:
+The compact, non-decorative front matter rendered from Export metadata before story chapters. EPUB represents it as **About this work**; other formats place it directly before the first chapter without generating a cover image.
+_Avoid_: Cover, title page, version summary
+
+**Export image**:
+A story-body image retained at its original position using the live snapshot's source and alt text. User-initiated export retrieves available image data without credentials, referrer, or broader persistent host access; portable formats embed successful results, while an unavailable image degrades to a labeled alt-text marker without failing the export.
+_Avoid_: Version attachment, decorative page image, required download
+
+**Export workspace**:
+The dedicated extension surface for choosing a Reading export scope and format from any eligible work, independent of whether Version history is available. Quick controls, the Range workspace, and Version history may open the same workspace.
+_Avoid_: Version export, export dialog, backup page
+
+**Export composition**:
+The export-time binding of each included active chapter to fresh Source or its latest selected fresh version, independent of temporary page presentation and work enablement. It contains only accepted selections, is unavailable while that work is actively mutating, and may represent already accepted reading during paused or unresolved work; the workspace identifies each binding as Source or `Vn`, and a source or selection change after review requires a new export action.
+_Avoid_: Workspace snapshot, frozen range base, silent refresh
+
+**Export story formatting**:
+The portable story structure shared by Source and selected-version chapters: paragraphs, line breaks, headings, emphasis, strong text, blockquotes, horizontal rules, and Export images without source-page styling or clickable external links.
+_Avoid_: Source page markup, source CSS, raw transformed HTML
+
+**Export document tree**:
+The site-neutral typed representation of Export story formatting consumed by every format renderer. Export source adapters parse Source into the tree, while selected transformed HTML is sanitized and parsed into the same tree during composition.
+_Avoid_: Raw HTML, Markdown intermediate, browser DOM snapshot
+
+**Export language**:
+The source-declared BCP 47 language associated with an Export artifact, or `und` when the source value cannot be mapped reliably. It controls document metadata only; export never translates, transliterates, or corrects content.
+_Avoid_: Detected language, default English, translation target
+
+**Export chapter boundary**:
+The semantic separation between ordered chapters, rendered as a new page in PDF, a spine document in EPUB, or a prominent heading and separator in Markdown and plain text. A Current chapter export keeps its chapter heading without creating an empty title page.
+_Avoid_: File split, range checkpoint, page boundary
+
+**Export filename**:
+A deterministic filesystem-safe name derived from work title and, for Current chapter scope, chapter ordinal and title, with the supported work identity as fallback. It excludes authors, version numbers, provider details, and timestamps.
+_Avoid_: Backup filename, version label, generated title
+
+**Export artifact**:
+The ephemeral PDF print document, EPUB package, Markdown file, or plain-text file produced for browser handoff. CanonShifter retains no generated artifact, embedded image bytes, or export history in local data or backups.
+_Avoid_: Saved export, backup payload, retained document
+
+**Export preflight**:
+The Export workspace review of parsed preamble metadata, scope, note inclusion, ordered chapters, each Source or `Vn` binding, image counts, and actionable warnings before artifact creation. It is not a format-specific rendered preview.
+_Avoid_: Document preview, version preview, cost estimate
+
+**Export attempt**:
+An atomic rebuild from a fresh Export snapshot and composition that either hands off one complete artifact or produces no download. Unavailable Export images are the sole non-fatal degradation and become labeled markers with an explicit warning.
+_Avoid_: Partial export, cached retry, best-effort document
+
+**Export format contract**:
+The requirement that PDF, EPUB 3, CommonMark-compatible Markdown, and UTF-8 plain text express the same preamble, note choice, chapter order, reading selections, story structure, and image fallbacks using each format's native representation.
+_Avoid_: Format-specific composition, backup serialization, rendered parity
+
+**Export responsibility notice**:
+Non-blocking Export workspace guidance reminding readers to export only content they may use and to respect author rights and the source platform's terms. It is neither a repeated consent gate nor content in an Export artifact.
+_Avoid_: Legal guarantee, export watermark, copyright checkbox
 
 **Context chapter**:
 An unselected chapter preceding a chapter range that is supplied to the AI provider only to improve continuity and adherence. Its text is not rewritten or included in the transformed result; later unselected chapters are not context chapters.

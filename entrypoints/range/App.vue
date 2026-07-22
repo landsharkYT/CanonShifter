@@ -264,6 +264,14 @@ async function openVersionHistory(): Promise<void> {
   });
 }
 
+async function openExportWorkspace(): Promise<void> {
+  if (!workspace.value) return;
+  await browser.runtime.sendMessage({
+    type: 'open-export-workspace', workId: workspace.value.snapshot.workId,
+    currentChapterId: workspace.value.currentChapterId, sourceTabId: workspace.value.sourceTabId
+  });
+}
+
 async function cancel(): Promise<void> {
   if (!workspace.value || !confirm('Cancel remaining chapters? Completed chapter results will be kept.')) return;
   await browser.runtime.sendMessage({ type: 'cancel-range-job', workId: workspace.value.snapshot.workId });
@@ -333,7 +341,7 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
 
 <template>
   <main>
-    <header><div><h1>Transform multiple chapters</h1><p v-if="workspace">{{ workLabel }}</p></div><span><a href="/popup.html">Quick controls</a> <button :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button></span></header>
+    <header><div><h1>Transform multiple chapters</h1><p v-if="workspace">{{ workLabel }}</p></div><span><a href="/popup.html">Quick controls</a> <button v-if="workspace" @click="openExportWorkspace">Export…</button> <button :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button></span></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template v-if="workspace">
       <section aria-labelledby="range-heading">

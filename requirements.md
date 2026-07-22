@@ -120,7 +120,6 @@ Built-in presets use task-appropriate length defaults rather than forcing conten
 - Preset-library search, bulk actions, and multi-selection.
 - Automatic multi-page or whole-work transformation.
 - Cross-chapter coherence or story memory.
-- PDF, Markdown, or EPUB export.
 - Cross-device synchronization.
 - Accounts, collaboration, sharing, publishing, or a public prompt marketplace.
 - A CanonShifter backend, hosted model proxy, subscription, billing system, or bundled AI usage.
@@ -138,7 +137,7 @@ Deferred items require fresh evidence and requirements before implementation.
 
 - Another site requires a named target and representative page structures; CanonShifter does not build a generic multi-site framework in advance.
 - AO3 multi-chapter processing and coherence have been promoted into the next release by the accepted requirements below; other sites still require separate evidence and a site adapter.
-- Publication-oriented export requires demonstrated need to read transformed works outside Firefox; Markdown, PDF, and EPUB are promoted and implemented separately rather than as a bundle.
+- Publication-oriented export has been promoted into the multi-chapter release below. Its site-neutral composition and format renderers remain separate from the AO3 source adapter.
 
 ## AO3 multi-chapter release
 
@@ -265,7 +264,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - New V5 backups use one `.canonshifter` archive with a bounded manifest and separate bounded JSON entries for chapter-version lineages and reading selections.
 - V5 includes immutable version and parent IDs, never-reused chapter-local numbers, source fingerprints, reading selections, work-level enablement, receipts, exact instruction/guardrail snapshots, presets, non-secret provider configuration, and preferences. It excludes credentials, AO3 source bodies, planning artifacts, continuity ledgers, resumable jobs, diagnostics, and temporary candidates.
 - V5 restore validates exact entry paths/schemas, identities and parent graphs, hashes, safe markup, counts, per-entry and total expanded sizes, duplicate entries, and compression ratios before transactional replacement. Traversal, cycles, dangling parents, unknown fields/entries, oversized data, and decompression bombs are rejected without mutation.
-- Failed storage or restore preserves previous accepted data. Backup recovery remains distinct from Markdown/EPUB/PDF current-reading export.
+- Failed storage or restore preserves previous accepted data. Backup recovery remains distinct from PDF/EPUB/Markdown/TXT Reading export.
 
 ### Multi-chapter release verification
 
@@ -301,7 +300,46 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 - Work-level transformation enablement is independent of history and reading selections. Disabling a work shows Source without deleting either; re-enabling restores its retained selections. Selecting a version does not enable the work, while a successful explicit Generate enables and presents the initiating tab.
 - A source fingerprint change preserves the lineage as Stale, falls its reading selection back to Source, and prohibits using stale versions as selections or transformation bases. Preview and deletion remain available; rebasing and merging are excluded.
 - If a chapter disappears from the published work, its lineage moves to **Removed from published work**. It is excluded from presentation, selection, ranges, context, and reading export, but remains previewable, deletable, and backed up. The same chapter identity and fingerprint reconnect it; changed content leaves it stale.
-- Markdown, PDF, and EPUB exports render only the composed current reading—Source or the selected fresh version for each active chapter—and exclude version metadata, prompts, receipts, provider details, and alternate branches.
+- PDF, EPUB, Markdown, and TXT exports render only the composed current reading—Source or the selected fresh version for each included active chapter—and exclude version metadata, prompts, receipts, provider details, and alternate branches.
+
+### Reading export
+
+- A dedicated **Export workspace** is available from Quick controls for every eligible work, including Source-only works and works without Version history. The Range workspace and Version history link to the same surface.
+- The reader chooses **Current chapter** or **Entire work**. Current chapter is the default even when the source site displays multiple chapters on one page; scope follows stable chapter identity and published order rather than visible page layout.
+- Current chapter includes one active chapter. Entire work includes every active published chapter in order. Removed chapters, alternate branches, historical versions, temporary candidates, and unresolved output are excluded.
+- Export composition follows each chapter's retained reading selection independently of temporary Show source presentation and work-level enablement. Source-selected and stale-selected chapters use fresh Source; fresh selected versions use their accepted transformed content.
+- Immediately before artifact creation, CanonShifter acquires a fresh live **Export snapshot** and reloads the latest reading selections. If a fingerprint or selection changed after preflight, the workspace refreshes the composition and requires another explicit export action rather than silently producing a different document.
+- Export requires a complete live snapshot from the supported site's source adapter. If required metadata or any included Source chapter cannot be refreshed, export is blocked; CanonShifter does not retain published Source bodies or metadata merely for offline export.
+- A source-specific **Export source adapter** owns live acquisition and maps source identity, metadata, notes, ordered chapters, safe story structure, and images into one site-neutral model. Format renderers contain no AO3 selectors or AO3-specific vocabulary; AO3 is the only initial adapter and no generic arbitrary-page scraper is introduced.
+- The shared metadata model contains required work title and ordered displayed authors, canonical source URL, optional summary and work-level notes, source-declared language, and ordered labeled tag groups whose labels and values preserve source-specific meaning without hard-coded AO3 fields.
+- Export is blocked when title or displayed author identity cannot be parsed reliably. A displayed `Anonymous` author is preserved as-is. Empty optional tag groups, Summary, and Notes are omitted rather than rendered as blank sections; paragraph breaks are preserved.
+- Every format begins with the same compact preamble: work title, Author or Authors, Source, grouped tags, Summary when present, and work-level Notes when enabled. EPUB represents it as the first spine item named **About this work**; no generated cover image, decorative cover, AI notice, or CanonShifter branding is added.
+- The Export workspace provides an explicit **Include author notes** choice, defaulting on and independent of the page's Hide author notes presentation preference. When enabled, work-level notes appear in the preamble and chapter beginning/end notes remain labeled beside their chapter; when disabled, all author notes are omitted.
+- Source and selected transformed chapters are normalized into one typed **Export document tree** containing only text, paragraphs, line breaks, headings, emphasis, strong text, blockquotes, horizontal rules, and story-body images. Source-page classes, styles, scripts, embeds, and other page markup are discarded; external link text is retained without a clickable link.
+- The source adapter parses Source into the Export document tree. Selected transformed HTML passes the existing sanitization boundary and is parsed into the same tree at export time. PDF, EPUB, Markdown, and TXT renderers consume only this tree and the site-neutral export model.
+- Story-body images retain their original document position and alt text. PDF renders available images in place; EPUB embeds successfully retrieved image bytes; Markdown uses normal image syntax with the canonical source URL; TXT uses `[Image: alt text]`, or `[Image]` when alt text is absent.
+- Image retrieval begins only after an explicit export action, omits credentials and referrer, requests no broad persistent host access, and includes only story-body images—not tracking pixels, decorative site assets, avatars, or work skins. An unavailable image becomes its labeled marker and an explicit warning without failing the document.
+- The Export workspace defaults to Current chapter and shows the parsed preamble, scope, note choice, ordered included chapters, each chapter's Source or `Vn` binding, image counts, and actionable warnings. V1 has no full cross-format rendered preview.
+- Export is blocked while the work is actively generating, reviewing automatically, repairing, or saving. Paused, interrupted, failed, or manual Needs-review jobs may export only already accepted reading selections; temporary candidates never participate.
+- The four independent actions are **Print / Save PDF**, **Download EPUB**, **Download Markdown**, and **Download TXT**. Each action produces one artifact; V1 has no download-all archive and remembers no default format.
+- PDF uses semantic printable HTML and Firefox's native Print / Save PDF workflow, with accessible heading order, image alt text, print margins, and a page break before every chapter in Entire work scope. Current chapter places its heading after the preamble without an empty title page.
+- EPUB is valid EPUB 3 with UTF-8 XHTML, native navigation, one chapter per spine document, embedded title/authors/source/tags/language metadata, and the preamble as **About this work**.
+- Markdown is UTF-8 CommonMark-compatible text without YAML front matter. Chapters use level-two headings and horizontal-rule separators. TXT is UTF-8 plain text with normalized line endings, prominent chapter headings, image markers, and no Markdown syntax.
+- The source adapter supplies a valid BCP 47 work language when available; otherwise format metadata uses `und`. Export never detects language from prose, translates, transliterates, or corrects story text or metadata.
+- Every included chapter keeps a heading. In Entire work PDF each chapter begins on a new page; EPUB uses a new spine document; Markdown and TXT use their native prominent heading and separation. Current chapter adds no empty introductory page.
+- Entire-work filenames are `{work-title}.{ext}`. Current-chapter filenames are `{work-title} - {chapter-number} - {chapter-title}.{ext}`. Names preserve Unicode while replacing unsafe filesystem characters, collapsing whitespace, trimming trailing dots/spaces, and falling back to the supported work identity. They exclude authors, version numbers, provider details, and timestamps.
+- Artifact creation is atomic: missing or changed chapters, invalid required metadata, unsafe content, selection races, or format packaging errors produce no download and an actionable error. Image fallback is the sole non-fatal degradation. Retry always rebuilds from a fresh snapshot.
+- Export artifacts, temporary printable documents, embedded image bytes, object URLs, and export history are ephemeral and excluded from extension storage and backups.
+- The workspace displays a non-blocking responsibility notice asking readers to export only content they may use and to respect author rights and the source platform's terms. It creates no consent gate, legal guarantee, watermark, or artifact content.
+
+#### Reading export acceptance tests
+
+- Unit fixtures prove one Export composition renders equivalent metadata, note choice, chapter order, reading selections, document-tree structure, and image fallbacks in all four formats.
+- Adversarial fixtures cover unsafe source markup, malformed transformed HTML, absent optional metadata, invalid required metadata, stale selections, selection/fingerprint races, failed images, missing alt text, Unicode, multiple authors, grouped tags, and every scope/filename boundary.
+- EPUB packages pass structural tests and `epubcheck`. Printable HTML tests assert semantic headings, alt text, print styles, and chapter page breaks.
+- Component tests cover preamble display, Current chapter default, scope changes, note inclusion, four independent actions, composition refresh requiring a second action, actionable failures, image warnings, and active-mutation locking.
+- Firefox integration tests cover both scopes from Quick controls, links from Range and Version history, Source/`Vn` mixtures, stale fallback, note choices, downloads, transient cleanup, and PDF print-window behavior.
+- Automated tests use deterministic local fixtures and never contact a live source or external image host. Release smoke testing opens EPUB in two independent readers and checks PDF pagination plus Markdown and TXT output.
 
 ### Explicitly outside the multi-chapter release
 
@@ -489,7 +527,7 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 - A valid restore replaces all existing non-credential CanonShifter data only after explicit reader confirmation; the first release does not merge or partially import backups.
 - A failed validation changes nothing.
 - Restored transformations undergo normal work-ID and source-fingerprint checks when their AO3 pages are visited.
-- Backup export is distinct from PDF, Markdown, or EPUB current-reading export.
+- Backup export is distinct from PDF, EPUB, Markdown, or TXT Reading export.
 
 ### Diagnostics
 
@@ -605,6 +643,4 @@ Given a supported story page with no saved transformation, when the reader opens
 - Production V1 is a listed Mozilla Add-ons release; temporary sideloading is development-only, self-hosted updates are excluded, and private-window access is disabled.
 
 ## Later-feature questions, not requirements
-
-- Export may require document metadata, chapter ordering, formatting, image handling, and a copyright-responsibility boundary.
 - Supporting arbitrary websites may require reader-assisted story selection rather than a growing collection of fragile automatic extractors.

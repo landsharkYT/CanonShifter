@@ -44,6 +44,36 @@ describe('AO3 adapter', () => {
     expect(result.fingerprint).toHaveLength(64);
   });
 
+  it('maps AO3 work metadata and scoped notes into a site-neutral export snapshot', async () => {
+    const result = await extractAo3Work(page(`
+      <div id="workskin">
+        <div class="preface group">
+          <h2 class="title heading">Maid to Order</h2>
+          <h3 class="byline heading"><a rel="author">Alice</a><a rel="author">Bob</a></h3>
+          <div class="summary module"><blockquote class="userstuff"><p>A <em>summary</em>.</p></blockquote></div>
+          <div class="notes module"><blockquote class="userstuff"><p>Work note.</p></blockquote></div>
+        </div>
+        <dl class="work meta group">
+          <dt class="rating tags">Rating:</dt><dd class="rating tags"><a class="tag">Teen</a></dd>
+          <dt class="relationship tags">Relationships:</dt><dd class="relationship tags"><a class="tag">Alice/Bob</a></dd>
+          <dt class="language">Language:</dt><dd class="language">English</dd><dt>Chapters:</dt><dd class="chapters">1/1</dd>
+        </dl>
+        <div id="chapters"><div class="chapter"><div class="preface"><div class="notes"><blockquote class="userstuff"><p>Beginning.</p></blockquote></div></div><div class="userstuff" role="article"><p>Story.</p></div><div class="notes end"><blockquote class="userstuff"><p>Ending.</p></blockquote></div></div></div>
+      </div>
+    `), 'https://archiveofourown.org/works/12345?view_full_work=true');
+    expect(result.status).toBe('eligible');
+    if (result.status !== 'eligible') return;
+    expect(result.exportSnapshot!.metadata).toMatchObject({
+      title: 'Maid to Order', authors: ['Alice', 'Bob'], canonicalUrl: 'https://archiveofourown.org/works/12345', language: 'en',
+      tagGroups: [{ label: 'Rating', values: ['Teen'] }, { label: 'Relationships', values: ['Alice/Bob'] }]
+    });
+    expect(result.exportSnapshot!.metadata.summary).toBeDefined();
+    expect(result.exportSnapshot!.metadata.workNotes).toBeDefined();
+    expect(result.exportSnapshot!.chapters[0]).toMatchObject({ chapterId: 'work-12345', ordinal: 1 });
+    expect(result.exportSnapshot!.chapters[0]?.beginningNotes).toBeDefined();
+    expect(result.exportSnapshot!.chapters[0]?.endNotes).toBeDefined();
+  });
+
   it('extracts a chaptered work with stable chapter identities and chapter-local image placeholders', async () => {
     const result = await extractAo3Work(
       page(`<div id="chapters">

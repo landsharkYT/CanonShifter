@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
 import type { ChapterVersion, ReadingSelection } from '../../src/storage/story-data';
-import { currentReadingEpub, currentReadingHtml, currentReadingMarkdown } from '../../src/export/reading';
 
 interface HistoryChapter { chapterId: string; ordinal: number; title: string; fingerprint: string; sourceText?: string; removed?: boolean }
 interface HistoryState {
@@ -72,31 +71,18 @@ async function generateFrom(version: ChapterVersion): Promise<void> {
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Unable to prepare this transformation base.'; }
   finally { busy.value = false; }
 }
-function readingChapters(): Array<{ title: string; html?: string; sourceText?: string }> {
-  return activeChapters.value.map((chapter) => {
-    const selected = selectedId(chapter.chapterId);
-    const version = selected ? state.value?.versions.find((candidate) => candidate.versionId === selected) : undefined;
-    return version && !isStale(version, chapter) ? { title: chapter.title, html: version.transformedHtml } : { title: chapter.title, sourceText: chapter.sourceText };
-  });
-}
-function filename(extension: string): string { return `${(state.value?.workTitle || `ao3-${state.value?.workId || 'work'}`).replace(/[^a-z0-9._-]+/giu, '-').replace(/^-|-$/gu, '') || 'canonshifter'}.${extension}`; }
-function download(data: string | ArrayBuffer, type: string, name: string): void {
-  const url = URL.createObjectURL(new Blob([data], { type })); const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-function exportMarkdown(): void { if (state.value) download(currentReadingMarkdown(state.value.workTitle || `AO3 work ${state.value.workId}`, readingChapters()), 'text/markdown;charset=utf-8', filename('md')); }
-function exportEpub(): void { if (state.value) { const bytes = currentReadingEpub(state.value.workTitle || `AO3 work ${state.value.workId}`, readingChapters()); download(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 'application/epub+zip', filename('epub')); } }
-function exportPdf(): void {
+async function openExportWorkspace(): Promise<void> {
   if (!state.value) return;
-  const url = URL.createObjectURL(new Blob([currentReadingHtml(state.value.workTitle || `AO3 work ${state.value.workId}`, readingChapters())], { type: 'text/html' }));
-  const printWindow = window.open(url, '_blank');
-  if (!printWindow) { URL.revokeObjectURL(url); error.value = 'Allow the print window to export PDF.'; return; }
-  printWindow.addEventListener('load', () => { printWindow.print(); setTimeout(() => URL.revokeObjectURL(url), 1_000); }, { once: true });
+  await browser.runtime.sendMessage({
+    type: 'open-export-workspace', workId: state.value.workId,
+    currentChapterId: state.value.currentChapterId, sourceTabId: state.value.sourceTabId
+  });
 }
 </script>
 
 <template>
   <main>
-    <header><div><h1>Version history</h1><p v-if="state">AO3 work {{ state.workId }}<template v-if="state.workTitle"> * {{ state.workTitle }}</template> * {{ activeChapters.length }} chapter{{ activeChapters.length === 1 ? '' : 's' }}</p></div><div v-if="state" class="actions"><button @click="exportMarkdown">Download Markdown</button><button @click="exportEpub">Download EPUB</button><button @click="exportPdf">Print / Save PDF</button></div></header>
+    <header><div><h1>Version history</h1><p v-if="state">AO3 work {{ state.workId }}<template v-if="state.workTitle"> * {{ state.workTitle }}</template> * {{ activeChapters.length }} chapter{{ activeChapters.length === 1 ? '' : 's' }}</p></div><div v-if="state" class="actions"><button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button></div></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="state?.locked" class="notice">History is read-only while this work has active or resumable generation.</p>
     <section v-if="state" aria-label="Active chapters">

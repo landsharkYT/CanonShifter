@@ -476,4 +476,27 @@ describe('background provider access', () => {
     })).resolves.toEqual({ ok: false, error: 'At least one selected chapter exceeds the configured model capacity.' });
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
+
+  it('opens an export workspace and revalidates the live composition before creating an artifact', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    let title = 'Example Work';
+    browserMock.tabs.sendMessage.mockImplementation(async (_tabId: number, message: RuntimeMessage) => {
+      if (message.type !== 'prepare-export-snapshot') return undefined;
+      return {
+        currentChapterId: '1',
+        snapshot: {
+          workId: 'export-1',
+          metadata: { title, authors: ['Writer'], canonicalUrl: 'https://example.test/works/export-1', language: 'en', tagGroups: [] },
+          chapters: [{ chapterId: '1', ordinal: 1, title: 'One', fingerprint: 'a'.repeat(64), source: [{ type: 'paragraph', children: [{ type: 'text', value: 'Story.' }] }] }]
+        }
+      };
+    });
+    await listener?.({ type: 'open-export-workspace', workId: 'export-1', currentChapterId: '1', sourceTabId: 7 });
+    expect(browserMock.tabs.create).toHaveBeenCalledWith({ url: 'moz-extension://fixture/export.html' });
+    const prepared = await listener?.({ type: 'get-export-workspace-state', scope: 'current-chapter', includeNotes: true }) as { key: string };
+    title = 'Changed Work';
+    await expect(listener?.({ type: 'create-reading-export', scope: 'current-chapter', includeNotes: true, format: 'txt', expectedKey: prepared.key }))
+      .resolves.toMatchObject({ ok: false, changed: true, state: { composition: { metadata: { title: 'Changed Work' } } } });
+  });
 });

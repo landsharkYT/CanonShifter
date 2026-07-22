@@ -44,4 +44,12 @@ describe('Version history', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'generate-from-version', workId: '12345', chapterId: '1', versionId: 'v1', sourceTabId: 7 });
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'transform' }));
   });
+
+  it('opens the shared export workspace', async () => {
+    const wrapper = mount(App); await flushPromises();
+    await wrapper.get('[data-testid="open-export-workspace"]').trigger('click');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'open-export-workspace', workId: '12345', currentChapterId: '1', sourceTabId: 7
+    });
+  });
 });

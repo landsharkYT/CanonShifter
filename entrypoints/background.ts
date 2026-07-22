@@ -12,6 +12,19 @@ import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, en
 import type { SavedChapterResult } from '../src/storage/story-data';
 import { createV5Backup, readV4Backup, readV5Backup } from '../src/backup/archive';
 import { transformationInstructionError } from '../src/presets';
+import {
+  composeReadingExport,
+  exportCompositionKey,
+  exportFilename,
+  hydrateExportImages,
+  readingExportEpub,
+  readingExportHtml,
+  readingExportMarkdown,
+  readingExportText,
+  type ExportComposition,
+  type ExportScope,
+  type ExportSnapshot
+} from '../src/export/reading';
 
 declare const __CANONSHIFTER_E2E__: boolean;
 
@@ -35,6 +48,7 @@ let activeRange: { controller: AbortController; job: RangeJob } | undefined;
 const cancelledRangeJobs = new Set<string>();
 const RANGE_WORKSPACE_KEY = 'canonshifter-range-workspace-v1';
 const VERSION_HISTORY_KEY = 'canonshifter-version-history-v1';
+const EXPORT_WORKSPACE_KEY = 'canonshifter-export-workspace-v1';
 
 export default defineBackground(() => {
   startup = migrateLegacyLocalState().then(async () => {
@@ -86,6 +100,17 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       await browser.tabs.create({ url: (browser.runtime as unknown as { getURL(path: string): string }).getURL('/range.html') });
       return { ok: true };
     }
+    case 'open-export-workspace': {
+      await sessionStore.set(EXPORT_WORKSPACE_KEY, {
+        workId: message.workId,
+        currentChapterId: message.currentChapterId,
+        sourceTabId: message.sourceTabId ?? sender.tab?.id ?? 0
+      });
+      await browser.tabs.create({ url: (browser.runtime as unknown as { getURL(path: string): string }).getURL('/export.html') });
+      return { ok: true };
+    }
+    case 'get-export-workspace-state': return exportWorkspaceState(message.scope, message.includeNotes);
+    case 'create-reading-export': return createReadingExport(message.scope, message.includeNotes, message.format, message.expectedKey);
     case 'open-version-history': {
       await sessionStore.set(VERSION_HISTORY_KEY, {
         workId: message.workId, workTitle: message.workTitle, currentChapterId: message.currentChapterId,
@@ -288,6 +313,83 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'page-info': return { ok: true, tabId: sender.tab?.id };
     default: return undefined;
   }
+}
+
+interface ExportWorkspaceDraft { workId: string; currentChapterId: string; sourceTabId: number }
+
+interface ExportWorkspaceState {
+  snapshot: ExportSnapshot;
+  composition: ExportComposition;
+  key: string;
+  currentChapterId: string;
+  sourceTabId: number;
+  locked: boolean;
+  imageCount: number;
+}
+
+async function exportWorkspaceState(scope: ExportScope, includeNotes: boolean): Promise<ExportWorkspaceState | undefined> {
+  const draft = await sessionStore.get<ExportWorkspaceDraft>(EXPORT_WORKSPACE_KEY);
+  if (!draft?.sourceTabId) return undefined;
+  const prepared = await browser.tabs.sendMessage(draft.sourceTabId, { type: 'prepare-export-snapshot' }).catch(() => undefined) as
+    { snapshot?: ExportSnapshot; currentChapterId?: string } | undefined;
+  const snapshot = prepared?.snapshot;
+  if (!snapshot || snapshot.workId !== draft.workId) throw new Error('The source work is no longer available. Reopen Export from the work page.');
+  if (!snapshot.metadata.title.trim() || !snapshot.metadata.authors.some((author) => author.trim())) {
+    throw new Error('Export requires a work title and at least one author.');
+  }
+  const currentChapterId = prepared?.currentChapterId ?? draft.currentChapterId;
+  const composition = composeReadingExport(
+    snapshot,
+    await storyData.versionsForWork(snapshot.workId),
+    await storyData.readingSelectionsForWork(snapshot.workId),
+    { scope, currentChapterId, includeNotes }
+  );
+  return {
+    snapshot,
+    composition,
+    key: exportCompositionKey(composition),
+    currentChapterId,
+    sourceTabId: draft.sourceTabId,
+    locked: exportMutationLocked(snapshot.workId),
+    imageCount: countCompositionImages(composition)
+  };
+}
+
+async function createReadingExport(
+  scope: ExportScope,
+  includeNotes: boolean,
+  format: import('../src/export/reading').ExportFormat,
+  expectedKey: string
+): Promise<unknown> {
+  const state = await exportWorkspaceState(scope, includeNotes);
+  if (!state) return { ok: false, error: 'No work is prepared for export.' };
+  if (state.locked) return { ok: false, error: 'Export is unavailable while this work is being changed.', state };
+  if (state.key !== expectedKey) return { ok: false, changed: true, error: 'The work or selected chapter versions changed. Review the refreshed export and try again.', state };
+  const hydrated = await hydrateExportImages(state.composition);
+  const verified = await exportWorkspaceState(scope, includeNotes);
+  if (!verified || verified.key !== expectedKey || verified.locked) {
+    return { ok: false, changed: true, error: 'The work or selected chapter versions changed while the export was being prepared. Review the refreshed export and try again.', state: verified };
+  }
+  const filename = exportFilename(state.snapshot, scope, format, state.currentChapterId);
+  switch (format) {
+    case 'pdf': return { ok: true, filename, mimeType: 'text/html;charset=utf-8', data: readingExportHtml(hydrated.composition, filename.replace(/\.pdf$/u, '')), warnings: hydrated.warnings };
+    case 'epub': {
+      const bytes = readingExportEpub(hydrated.composition);
+      return { ok: true, filename, mimeType: 'application/epub+zip', data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), warnings: hydrated.warnings };
+    }
+    case 'md': return { ok: true, filename, mimeType: 'text/markdown;charset=utf-8', data: readingExportMarkdown(hydrated.composition), warnings: hydrated.warnings };
+    case 'txt': return { ok: true, filename, mimeType: 'text/plain;charset=utf-8', data: readingExportText(hydrated.composition), warnings: hydrated.warnings };
+  }
+}
+
+function exportMutationLocked(workId: string): boolean {
+  return Boolean(generationStarting || rangeStarting || active?.generation.session.workId === workId || activeRange?.job.workId === workId);
+}
+
+function countCompositionImages(composition: ExportComposition): number {
+  const count = (nodes: import('../src/export/reading').ExportNode[] = []): number => nodes.reduce((total, node) => total + (node.type === 'image' ? 1 : 'children' in node ? count(node.children) : 0), 0);
+  return count(composition.metadata.summary) + count(composition.metadata.workNotes)
+    + composition.chapters.reduce((total, chapter) => total + count(chapter.beginningNotes) + count(chapter.content) + count(chapter.endNotes), 0);
 }
 
 async function startTransformation(message: Extract<RuntimeMessage, { type: 'transform' }>): Promise<{ ok: true; session: GenerationSession } | { ok: false; error: string; active?: GenerationSession }> {

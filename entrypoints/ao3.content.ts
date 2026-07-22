@@ -74,6 +74,7 @@ export default defineContentScript({
     const listener = (message: RuntimeMessage) => {
       switch (message.type) {
         case 'prepare-range-snapshot': return prepareRangeSnapshot();
+        case 'prepare-export-snapshot': return prepareExportSnapshot();
         case 'page-info': return Promise.resolve({
           extraction,
           state,
@@ -336,6 +337,15 @@ export default defineContentScript({
       );
       if (entire.status !== 'eligible') throw new Error('CanonShifter could not read AO3 Entire Work view.');
       return { snapshot: toChapteredWorkSnapshot(entire), currentChapterId };
+    }
+
+    async function prepareExportSnapshot(): Promise<{ snapshot: import('../src/export/reading').ExportSnapshot; currentChapterId: string }> {
+      const entire = await acquireAo3EntireWork(
+        workId, location.href, globalThis.fetch.bind(globalThis),
+        __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
+      );
+      if (entire.status !== 'eligible' || !entire.exportSnapshot) throw new Error('CanonShifter could not prepare this work for export.');
+      return { snapshot: entire.exportSnapshot, currentChapterId };
     }
 
     async function openRangeWorkspace(): Promise<void> {

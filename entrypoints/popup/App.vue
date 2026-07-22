@@ -444,6 +444,14 @@ async function openVersionHistory(): Promise<void> {
   } catch (cause) { error.value = cause instanceof Error ? cause.message : 'CanonShifter could not prepare version history.'; }
 }
 
+async function openExportWorkspace(): Promise<void> {
+  if (!tabId.value || !extracted.value) return;
+  await browser.runtime.sendMessage({
+    type: 'open-export-workspace', workId: extracted.value.workId,
+    currentChapterId: extracted.value.currentChapterId, sourceTabId: tabId.value
+  });
+}
+
 function formatElapsed(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
@@ -543,6 +551,7 @@ function usageText(usage: TokenUsage): string {
       <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
+      <button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
