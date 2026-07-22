@@ -25,4 +25,16 @@ describe('V5 backup archive', () => {
   it('rejects a dangling parent before export', async () => {
     await expect(createV5Backup(settings, [{ ...second, parentVersionId: 'missing' }], [], { '12345': true })).rejects.toThrow('parent');
   });
+
+  it('rejects hostile metadata, identities, graphs, counters, and selections', async () => {
+    await expect(createV5Backup(JSON.stringify({ version: 3, transformations: [], userPresets: [], padding: 'x'.repeat(2 * 1024 * 1024) }), [], [], {})).rejects.toThrow('metadata');
+    await expect(createV5Backup(settings, [first, { ...second, versionId: first.versionId }], [], { '12345': true })).rejects.toThrow('Duplicate');
+    await expect(createV5Backup(settings, [
+      { ...first, parentVersionId: second.versionId },
+      { ...second, parentVersionId: first.versionId }
+    ], [], { '12345': true })).rejects.toThrow('cycle');
+    await expect(createV5Backup(settings, [first, { ...second, chapterId: '88', parentVersionId: first.versionId }], [], { '12345': true })).rejects.toThrow('different lineage');
+    await expect(createV5Backup(settings, [first], [], { '12345': true }, [{ workId: '12345', chapterId: '77', nextVersionNumber: 1 }])).rejects.toThrow('counter');
+    await expect(createV5Backup(settings, [first], [{ workId: '12345', chapterId: '77', versionId: 'missing' }], { '12345': true })).rejects.toThrow('selection');
+  });
 });

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://canonshifter.invalid/schemas/hardening-report-v1.json",
+  "title": "CanonShifter AO3 hardening report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "status", "testedCommit", "date", "platform", "tools", "artifacts", "automated", "firefox", "extensionLint", "live", "acceptedCosmeticDefects"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "status": { "enum": ["incomplete", "passed"] },
+    "testedCommit": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
+    "date": { "type": "string", "format": "date" },
+    "platform": {
+      "type": "object", "additionalProperties": false, "required": ["os", "arch"],
+      "properties": { "os": { "const": "linux" }, "arch": { "type": "string", "minLength": 1 } }
+    },
+    "tools": {
+      "type": "object", "additionalProperties": false, "required": ["node", "npm", "typescript", "wxt", "webExt"],
+      "properties": {
+        "node": { "type": "string" }, "npm": { "type": "string" }, "typescript": { "type": "string" },
+        "wxt": { "type": "string" }, "webExt": { "type": "string" }
+      }
+    },
+    "artifacts": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["path", "sha256"],
+        "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" } }
+      }
+    },
+    "automated": { "$ref": "#/$defs/checks" },
+    "firefox": {
+      "type": "array", "minItems": 2,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["channel", "version", "status"],
+        "properties": { "channel": { "enum": ["140-esr", "stable"] }, "version": { "type": "string" }, "status": { "enum": ["passed", "failed", "not-run"] } }
+      }
+    },
+    "extensionLint": {
+      "type": "object", "additionalProperties": false, "required": ["errors", "warnings", "allowlist"],
+      "properties": {
+        "errors": { "const": 0 }, "warnings": { "const": 3 },
+        "allowlist": { "const": "docs/verification/extension-lint-allowlist.json" }
+      }
+    },
+    "live": {
+      "type": "object", "additionalProperties": false,
+      "required": ["approvedBudgetUsd", "providerRoute", "model", "aggregateChargeUsd", "works", "presetChecks"],
+      "properties": {
+        "approvedBudgetUsd": { "const": 10 }, "providerRoute": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 },
+        "aggregateChargeUsd": { "type": "number", "minimum": 0, "maximum": 10 },
+        "works": { "type": "array", "minItems": 5, "items": { "$ref": "#/$defs/liveCheck" } },
+        "presetChecks": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/liveCheck" } }
+      }
+    },
+    "acceptedCosmeticDefects": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+  },
+  "$defs": {
+    "checks": {
+      "type": "array", "minItems": 1,
+      "items": { "type": "object", "additionalProperties": false, "required": ["name", "status"], "properties": { "name": { "type": "string" }, "status": { "enum": ["passed", "failed", "not-run"] }, "details": { "type": "string" } } }
+    },
+    "liveCheck": {
+      "type": "object", "additionalProperties": false,
+      "required": ["workId", "preset", "includeTags", "scope", "outcome", "promptTokens", "completionTokens", "chargeUsd"],
+      "properties": {
+        "workId": { "type": "string", "pattern": "^\\d{1,32}$" }, "preset": { "type": "string", "minLength": 1 },
+        "includeTags": { "type": "boolean" }, "scope": { "enum": ["current-chapter", "range", "entire-work"] },
+        "outcome": { "enum": ["passed", "missed-transformation", "continuity-damage", "output-format-violation", "prompt-artifact", "provider-failure"] },
+        "promptTokens": { "type": "integer", "minimum": 0 }, "completionTokens": { "type": "integer", "minimum": 0 }, "chargeUsd": { "type": "number", "minimum": 0 }
+      }
+    }
+  }
+}

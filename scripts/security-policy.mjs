@@ -41,6 +41,9 @@ export function evaluateAudit(audit, policy, now = new Date(), runtimePackages =
 }
 
 export function containsPackageMarker(text, packageName) {
+  if (packageName.toLowerCase() === 'uuid') {
+    return /(?:node_modules\/uuid(?:\/|$)|require\(["']uuid["']\)|from\s+["']uuid["'])/u.test(text.toLowerCase());
+  }
   const escaped = packageName.toLowerCase().replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   return new RegExp(`(^|[^a-z0-9_-])${escaped}($|[^a-z0-9_-])`, 'u').test(text.toLowerCase());
 }

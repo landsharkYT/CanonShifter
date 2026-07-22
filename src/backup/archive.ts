@@ -1,7 +1,7 @@
 import { strFromU8, strToU8, unzipSync } from 'fflate';
 import { isTransformationGuardrails } from '../presets';
 import type { BackupSummary } from '../retention/service';
-import type { ChapterVersion, ReadingSelection, SavedChapterResult, VersionCounter } from '../storage/story-data';
+import type { ChapterDescriptor, ChapterVersion, ReadingSelection, SavedChapterResult, VersionCounter } from '../storage/story-data';
 import { sanitizeTransformedHtml } from '../transformation/service';
 
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -30,6 +30,17 @@ interface V5Manifest {
   entries: ManifestEntry[];
 }
 
+interface V6Manifest {
+  version: 6;
+  createdAt: string;
+  settingsPath: 'settings.json';
+  selectionsPath: 'selections.json';
+  descriptorsPath: 'descriptors.json';
+  workEnablement: Record<string, boolean>;
+  versionCounters: VersionCounter[];
+  entries: ManifestEntry[];
+}
+
 export interface ReadV4Backup {
   summary: BackupSummary;
   settingsJson: string;
@@ -44,6 +55,84 @@ export interface ReadV5Backup {
   selections: ReadingSelection[];
   workEnablement: Record<string, boolean>;
   versionCounters: VersionCounter[];
+}
+
+export interface ReadV6Backup extends ReadV5Backup {
+  descriptors: ChapterDescriptor[];
+}
+
+export async function createV6Backup(
+  settingsJson: string,
+  versions: ChapterVersion[],
+  selections: ReadingSelection[],
+  descriptors: ChapterDescriptor[],
+  workEnablement: Record<string, boolean>,
+  versionCounters: VersionCounter[] = countersFor(versions)
+): Promise<ArrayBuffer> {
+  validateVersionGraph(versions, selections);
+  validateVersionCounters(versionCounters, versions);
+  validateChapterDescriptors(descriptors, versions);
+  const files: Record<string, Uint8Array> = {
+    'settings.json': strToU8(settingsJson),
+    'selections.json': strToU8(JSON.stringify(selections)),
+    'descriptors.json': strToU8(JSON.stringify(descriptors))
+  };
+  if (Object.values(files).some((bytes) => bytes.byteLength > MAX_SETTINGS_BYTES)) throw new Error('V6 backup metadata exceeds its entry limit.');
+  for (const version of versions) {
+    assertChapterVersion(version);
+    const path = versionPath(version);
+    if (files[path]) throw new Error('Duplicate chapter version identity in V6 backup.');
+    const bytes = strToU8(JSON.stringify(version));
+    if (bytes.byteLength > MAX_ENTRY_BYTES) throw new Error('A chapter version exceeds the V6 backup entry limit.');
+    files[path] = bytes;
+  }
+  const entries = await manifestEntries(files);
+  if (Object.keys(files).length + 1 > MAX_ENTRIES) throw new Error('V6 backup contains too many entries.');
+  const manifest: V6Manifest = {
+    version: 6, createdAt: new Date().toISOString(), settingsPath: 'settings.json', selectionsPath: 'selections.json',
+    descriptorsPath: 'descriptors.json', workEnablement, versionCounters, entries
+  };
+  files['manifest.json'] = strToU8(JSON.stringify(manifest));
+  const archive = zipStored(files);
+  if (archive.byteLength > MAX_ARCHIVE_BYTES) throw new Error('V6 backup exceeds the archive size limit.');
+  return archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength) as ArrayBuffer;
+}
+
+export async function readV6Backup(input: ArrayBuffer | Uint8Array): Promise<ReadV6Backup> {
+  const archive = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (archive.byteLength > MAX_ARCHIVE_BYTES) throw new Error('V6 backup exceeds the archive size limit.');
+  const central = inspectCentralDirectory(archive);
+  const files = unzipSync(archive);
+  const manifestBytes = files['manifest.json'];
+  if (!manifestBytes) throw new Error('V6 backup manifest is missing.');
+  const manifest = parseV6Manifest(strFromU8(manifestBytes));
+  const expectedPaths = new Set(['manifest.json', ...manifest.entries.map(({ path }) => path)]);
+  if (Object.keys(files).length !== expectedPaths.size || Object.keys(files).some((path) => !expectedPaths.has(path))) throw new Error('V6 backup contains unknown or duplicate entries.');
+  for (const entry of manifest.entries) {
+    const bytes = files[entry.path];
+    if (!bytes || bytes.byteLength !== entry.bytes || await sha256(bytes) !== entry.sha256) throw new Error(`V6 backup hash or size mismatch for ${entry.path}.`);
+  }
+  if (central.expandedBytes !== Object.values(files).reduce((total, bytes) => total + bytes.byteLength, 0)) throw new Error('V6 backup expanded-size metadata is inconsistent.');
+  const settingsJson = strFromU8(files[manifest.settingsPath]!);
+  const settings = parseSettings(settingsJson);
+  const selections: unknown = JSON.parse(strFromU8(files[manifest.selectionsPath]!));
+  const descriptors: unknown = JSON.parse(strFromU8(files[manifest.descriptorsPath]!));
+  if (!Array.isArray(selections)) throw new Error('Invalid V6 reading selections.');
+  if (!Array.isArray(descriptors)) throw new Error('Invalid V6 chapter descriptors.');
+  const versions = manifest.entries.filter(({ path }) => path.startsWith('version-')).map(({ path }) => {
+    const value: unknown = JSON.parse(strFromU8(files[path]!));
+    assertChapterVersion(value);
+    if (versionPath(value) !== path) throw new Error('V6 version entry identity does not match its path.');
+    return value;
+  }).sort((a, b) => a.chapterId.localeCompare(b.chapterId, undefined, { numeric: true }) || a.versionNumber - b.versionNumber);
+  validateVersionGraph(versions, selections as ReadingSelection[]);
+  validateVersionCounters(manifest.versionCounters, versions);
+  validateChapterDescriptors(descriptors as ChapterDescriptor[], versions);
+  return {
+    summary: { version: 6, transformations: versions.length, userPresets: Array.isArray(settings.userPresets) ? settings.userPresets.length : 0 },
+    settingsJson, versions, selections: selections as ReadingSelection[], descriptors: descriptors as ChapterDescriptor[],
+    workEnablement: manifest.workEnablement, versionCounters: manifest.versionCounters
+  };
 }
 
 export async function createV5Backup(settingsJson: string, versions: ChapterVersion[], selections: ReadingSelection[], workEnablement: Record<string, boolean>, versionCounters: VersionCounter[] = countersFor(versions)): Promise<ArrayBuffer> {
@@ -204,10 +293,28 @@ function inspectCentralDirectory(archive: Uint8Array): { expandedBytes: number }
 }
 
 function assertEntryPath(path: string): void {
-  if (path === 'manifest.json' || path === 'settings.json' || path === 'selections.json'
+  if (path === 'manifest.json' || path === 'settings.json' || path === 'selections.json' || path === 'descriptors.json'
     || /^chapter-\d{1,32}--(?:\d{1,32}|work-\d{1,32})\.json$/u.test(path)
     || /^version-\d{1,32}--(?:\d{1,32}|work-\d{1,32})--[a-zA-Z0-9._-]{1,128}\.json$/u.test(path)) return;
   throw new Error(`V4 backup contains an invalid entry path: ${path || '(empty)'}.`);
+}
+
+function parseV6Manifest(raw: string): V6Manifest {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid V6 backup manifest JSON.'); }
+  if (!isRecord(parsed) || parsed.version !== 6 || parsed.settingsPath !== 'settings.json' || parsed.selectionsPath !== 'selections.json'
+    || parsed.descriptorsPath !== 'descriptors.json' || typeof parsed.createdAt !== 'string' || !Array.isArray(parsed.entries)
+    || !Array.isArray(parsed.versionCounters) || !isRecord(parsed.workEnablement)) throw new Error('Invalid V6 backup manifest schema.');
+  assertExactKeys(parsed, ['version', 'createdAt', 'settingsPath', 'selectionsPath', 'descriptorsPath', 'workEnablement', 'versionCounters', 'entries'], 'manifest');
+  for (const entry of parsed.entries) {
+    if (!isRecord(entry) || typeof entry.path !== 'string' || typeof entry.sha256 !== 'string' || !/^[a-f\d]{64}$/u.test(entry.sha256)
+      || !Number.isInteger(entry.bytes) || (entry.bytes as number) < 0) throw new Error('Invalid V6 backup manifest entries.');
+    assertExactKeys(entry, ['path', 'sha256', 'bytes'], 'manifest entry');
+    assertEntryPath(entry.path);
+  }
+  if (new Set((parsed.entries as ManifestEntry[]).map(({ path }) => path)).size !== parsed.entries.length) throw new Error('V6 backup manifest contains duplicate entries.');
+  if (!Object.entries(parsed.workEnablement).every(([workId, enabled]) => /^\d{1,32}$/u.test(workId) && typeof enabled === 'boolean')) throw new Error('Invalid V6 work enablement.');
+  return parsed as unknown as V6Manifest;
 }
 
 function parseV5Manifest(raw: string): V5Manifest {
@@ -248,6 +355,27 @@ function validateVersionCounters(counters: VersionCounter[], versions: ChapterVe
     if (versions.some((version) => version.workId === counter.workId && version.chapterId === counter.chapterId && version.versionNumber >= counter.nextVersionNumber)) throw new Error('V5 version counter would reuse a version number.');
   }
   if (versions.some((version) => !seen.has(`${version.workId}:${version.chapterId}`))) throw new Error('V5 backup is missing a version counter.');
+}
+
+function validateChapterDescriptors(descriptors: ChapterDescriptor[], versions: ChapterVersion[]): void {
+  const lineageKeys = new Set(versions.map(({ workId, chapterId }) => `${workId}:${chapterId}`));
+  const descriptorKeys = new Set<string>();
+  for (const descriptor of descriptors) {
+    if (!isRecord(descriptor) || !/^\d{1,32}$/u.test(String(descriptor.workId)) || !/^(?:\d{1,32}|work-\d{1,32})$/u.test(String(descriptor.chapterId))
+      || !Number.isSafeInteger(descriptor.ordinal) || descriptor.ordinal < 1 || typeof descriptor.title !== 'string'
+      || !descriptor.title.trim() || descriptor.title.length > 10_000) throw new Error('Invalid V6 chapter descriptor.');
+    assertExactKeys(descriptor as unknown as Record<string, unknown>, ['workId', 'chapterId', 'ordinal', 'title'], 'chapter descriptor');
+    const key = `${descriptor.workId}:${descriptor.chapterId}`;
+    if (descriptorKeys.has(key)) throw new Error('Duplicate V6 chapter descriptor.');
+    descriptorKeys.add(key);
+  }
+  if (descriptorKeys.size !== lineageKeys.size || [...lineageKeys].some((key) => !descriptorKeys.has(key)) || [...descriptorKeys].some((key) => !lineageKeys.has(key))) {
+    throw new Error('V6 chapter descriptors must match retained chapter lineages exactly.');
+  }
+}
+
+async function manifestEntries(files: Record<string, Uint8Array>): Promise<ManifestEntry[]> {
+  return Promise.all(Object.entries(files).map(async ([path, bytes]) => ({ path, sha256: await sha256(bytes), bytes: bytes.byteLength })));
 }
 
 function parseManifest(raw: string): BackupManifest {

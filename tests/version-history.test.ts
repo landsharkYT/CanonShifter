@@ -21,6 +21,7 @@ describe('Version history', () => {
       if (message.type === 'get-version-history-state') return {
         workId: '12345', workTitle: 'Example', currentChapterId: '1', sourceTabId: 7, locked: false,
         chapters: [{ chapterId: '1', ordinal: 1, title: 'One', fingerprint: 'a'.repeat(64) }],
+        descriptors: [{ workId: '12345', chapterId: '1', ordinal: 1, title: 'One' }],
         versions: [first, second], selections: [{ workId: '12345', chapterId: '1', versionId: 'v2' }]
       };
       return { ok: true };
@@ -43,6 +44,34 @@ describe('Version history', () => {
     await flushPromises();
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'generate-from-version', workId: '12345', chapterId: '1', versionId: 'v1', sourceTabId: 7 });
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'transform' }));
+  });
+
+  it('explains how to continue when Firefox cannot open the toolbar popup', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-version-history-state') return {
+        workId: '12345', currentChapterId: '1', sourceTabId: 7, locked: false, selectionLocked: false,
+        chapters: [{ chapterId: '1', ordinal: 1, title: 'One', fingerprint: 'a'.repeat(64) }], descriptors: [],
+        versions: [first], selections: []
+      };
+      if (message.type === 'generate-from-version') return { ok: true, popupOpened: false };
+      return { ok: true };
+    });
+    const wrapper = mount(App); await flushPromises();
+    await wrapper.findAll('button').find((button) => button.text() === 'Generate from version')!.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toContain('Open CanonShifter from the toolbar');
+  });
+
+  it('uses the retained descriptor for a chapter removed from the published work', async () => {
+    browserMock.runtime.sendMessage.mockResolvedValueOnce({
+      workId: '12345', currentChapterId: '1', sourceTabId: 7, locked: false, selectionLocked: false,
+      chapters: [{ chapterId: '1', ordinal: 1, title: 'One', fingerprint: 'a'.repeat(64) }],
+      descriptors: [{ workId: '12345', chapterId: '9', ordinal: 4, title: 'The Lost Room' }],
+      versions: [{ ...first, chapterId: '9' }], selections: []
+    });
+    const wrapper = mount(App); await flushPromises();
+    expect(wrapper.text()).toContain('The Lost Room');
+    expect(wrapper.text()).not.toContain('Chapter 9');
   });
 
   it('opens the shared export workspace', async () => {

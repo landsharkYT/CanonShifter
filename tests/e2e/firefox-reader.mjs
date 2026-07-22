@@ -89,6 +89,7 @@ const options = new firefox.Options()
   .setPreference('xpinstall.signatures.required', false);
 if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
 let driver;
+let stage = 'startup';
 const keepAlive = setInterval(() => undefined, 1_000);
 
 try {
@@ -122,7 +123,7 @@ try {
   assert.equal(createdPreset.name, 'E2E cleanup');
   const backup = await extensionMessage(driver, { type: 'export-backup' });
   assert.ok(backup.__arrayBuffer.length > 0);
-  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 4, transformations: 0, userPresets: 1 });
+  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 6, transformations: 0, userPresets: 1 });
   await extensionMessage(driver, { type: 'delete-user-preset', id: createdPreset.id });
   assert.equal((await extensionMessage(driver, { type: 'list-user-presets' })).length, 0);
   await extensionMessage(driver, { type: 'restore-backup', raw: backup });
@@ -178,9 +179,13 @@ try {
   await driver.switchTo().window(prefillPopup);
   await driver.close();
   await driver.switchTo().window(optionsHandle);
-  // Let the popup's on-unmount draft save settle before simulating a newer
-  // external draft write from the Options/background context.
-  await driver.sleep(250);
+  // Wait for the popup's on-unmount save before simulating a newer external
+  // draft write from the Options/background context.
+  await driver.wait(async () => {
+    const draft = await extensionMessage(driver, { type: 'get-instruction-draft', tabId: readerTabId, workId: '12345' });
+    return draft?.instruction === popupPrefillInstruction;
+  }, 10_000);
+  await driver.sleep(750);
   await extensionMessage(driver, { type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: '' });
 
   await extensionMessage(driver, {
@@ -215,11 +220,13 @@ try {
   await driver.close();
 
   await driver.switchTo().window(readerHandle);
+  stage = 'initial streamed partial';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
   assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('Transformed ending.'), false, 'Expected to observe partial streamed text before completion.');
   await assertAccessible(driver, 'active streaming reader');
   await driver.navigate().refresh();
   await driver.wait(until.elementLocated(By.css('#canonshifter-indicator')), 10_000);
+  stage = 'stream completion after reload';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed ending.'), 10_000);
   await driver.wait(async () => {
     try { return await driver.findElement(By.css('#chapters .userstuff img')).getAttribute('alt') === 'Map'; }
@@ -230,6 +237,7 @@ try {
   await assertAccessible(driver, 'completed transformed reader');
 
   await driver.navigate().refresh();
+  stage = 'retained transformed reload';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
   await driver.switchTo().window(optionsHandle);
@@ -240,6 +248,7 @@ try {
   await extensionMessage(driver, { type: 'cancel-transformation', tabId: cancellationTabId });
   await waitForGenerationStatus(driver, cancellationTabId, '12345', 'cancelled');
   await driver.switchTo().window(readerHandle);
+  stage = 'cancelled replacement baseline';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed ending.'), 10_000);
   assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('Replacement partial.'), false);
 
@@ -271,6 +280,7 @@ try {
   await extensionMessage(driver, { type: 'set-transformation-enabled', tabId: await tabIdForUrl(driver, fixtureUrl), workId: '12345', enabled: true });
   await driver.switchTo().window(readerHandle);
   await driver.navigate().refresh();
+  stage = 'reenabled transformation';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
   await driver.switchTo().window(optionsHandle);
@@ -293,6 +303,7 @@ try {
     presentation: 'Transformed'
   });
   await driver.switchTo().window(readerHandle);
+  stage = 'explicit transformed presentation';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
   await driver.switchTo().window(optionsHandle);
@@ -305,6 +316,7 @@ try {
   await extensionMessage(driver, { type: 'set-paused', paused: false });
   await driver.switchTo().window(readerHandle);
   await driver.navigate().refresh();
+  stage = 'global resume';
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
   await driver.switchTo().newWindow('tab');
@@ -337,6 +349,25 @@ try {
   assert.deepEqual(await Promise.all((await driver.findElements(By.css('.canonshifter-chapter-status'))).map((element) => element.getText())), ['CanonShifter: Transformed', 'CanonShifter: Transformed']);
   await assertAccessible(driver, 'mixed chapter reader');
 
+  await driver.switchTo().window(optionsHandle);
+  const beforeHistory = new Set(await driver.getAllWindowHandles());
+  await extensionMessage(driver, {
+    type: 'open-version-history', workId: prepared.snapshot.workId, workTitle: prepared.snapshot.workTitle,
+    currentChapterId: prepared.snapshot.chapters[0].chapterId, sourceTabId: multiTabId,
+    chapters: prepared.snapshot.chapters.map(({ chapterId, ordinal, title, fingerprint }) => ({ chapterId, ordinal, title, fingerprint }))
+  });
+  await driver.wait(async () => (await driver.getAllWindowHandles()).some((handle) => !beforeHistory.has(handle)), 10_000);
+  const historyHandle = (await driver.getAllWindowHandles()).find((handle) => !beforeHistory.has(handle));
+  assert.ok(historyHandle, 'Version history did not open');
+  await driver.switchTo().window(historyHandle);
+  stage = 'version history descriptors';
+  await driver.wait(until.elementLocated(By.xpath("//h1[normalize-space()='Version history']")), 10_000);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('main')), '2. Two'), 10_000);
+  assert.match(await driver.findElement(By.css('main')).getText(), /1\. One[\s\S]*2\. Two/u);
+  await assertAccessible(driver, 'version history');
+  await driver.close();
+  await driver.switchTo().window(multiReaderHandle);
+
   await driver.get(revisedFixtureUrl);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Revised source sentence.'), 10_000);
   await driver.wait(async () => (await indicatorText(driver)).includes('Stale'), 10_000);
@@ -350,7 +381,7 @@ try {
   assert.match(denied.error, /permission was revoked/u);
   console.log('Firefox reader E2E: passed');
 } catch (error) {
-  console.error('Firefox reader E2E: failed', error);
+  console.error(`Firefox reader E2E: failed during ${stage}`, error);
   if (driver) {
     console.error('Firefox reader E2E: failure URL', await driver.getCurrentUrl().catch(() => 'unavailable'));
     const statuses = await driver.findElements(By.css('[role="status"]')).catch(() => []);

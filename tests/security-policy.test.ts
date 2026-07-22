@@ -61,6 +61,7 @@ describe('release security policy', () => {
 
   it('does not mistake platform randomUUID usage for the uuid package', () => {
     expect(containsPackageMarker('globalThis.crypto.randomUUID()', 'uuid')).toBe(false);
+    expect(containsPackageMarker('<dc:identifier>urn:uuid:generated-value</dc:identifier>', 'uuid')).toBe(false);
     expect(containsPackageMarker('require("uuid")', 'uuid')).toBe(true);
     expect(containsPackageMarker('/node_modules/adm-zip/index.js', 'adm-zip')).toBe(true);
   });

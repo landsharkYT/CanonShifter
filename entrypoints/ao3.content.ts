@@ -236,6 +236,7 @@ export default defineContentScript({
       presentation?: 'Source' | 'Transformed';
       tabId?: number;
       chapterResults?: SavedChapterResult[];
+      staleChapterIds?: string[];
       chapterVersions?: ChapterVersion[];
       readingSelections?: ReadingSelection[];
       chapterResultsEnabled?: boolean;
@@ -276,6 +277,12 @@ export default defineContentScript({
     }
     if (restored.result.status === 'none' && chapterResults.length) {
       renderer.setCanShowTransformed(chapterResultsEnabled && !paused);
+    }
+    for (const chapterId of restored.staleChapterIds ?? []) setChapterStatus(chapterId, 'Stale');
+    if (!paused && restored.staleChapterIds?.includes(currentChapterId)) {
+      renderer.setCanShowTransformed(false);
+      renderer.setState('Stale');
+      state = 'Stale';
     }
     if (restored.rangeJob) {
       for (const [chapterId, chapterState] of Object.entries(restored.rangeJob.chapterStates)) {

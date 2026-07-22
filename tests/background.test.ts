@@ -8,7 +8,7 @@ const browserMock = vi.hoisted(() => {
   return {
     values,
     runtime: { onMessage: { addListener: vi.fn() }, onInstalled: { addListener: vi.fn() }, openOptionsPage: vi.fn(), getURL: vi.fn((path: string) => `moz-extension://fixture${path}`), sendMessage: vi.fn() },
-    action: { setBadgeText: vi.fn().mockResolvedValue(undefined), setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined) },
+    action: { setBadgeText: vi.fn().mockResolvedValue(undefined), setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined), openPopup: vi.fn().mockResolvedValue(undefined) },
     storage: {
       local: {
         get: vi.fn(async (key: string) => ({ [key]: values.get(key) })),
@@ -44,6 +44,7 @@ describe('background provider access', () => {
     browserMock.values.clear();
     browserMock.tabs.query.mockResolvedValue([]);
     browserMock.tabs.sendMessage.mockResolvedValue(undefined);
+    browserMock.action.openPopup.mockResolvedValue(undefined);
     browserMock.permissions.contains.mockResolvedValue(true);
     background.main();
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as ((message: RuntimeMessage) => Promise<unknown>) | undefined;
@@ -239,9 +240,28 @@ describe('background provider access', () => {
     streamController?.close();
     await vi.waitFor(() => expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'apply', html: '<p>Changed.</p>' }));
     await listener?.({ type: 'open-version-history', workId: '12345', chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64) }], currentChapterId: 'work-12345', sourceTabId: 7 });
-    await expect(listener?.({ type: 'get-version-history-state' })).resolves.toMatchObject({
+    const history = await listener?.({ type: 'get-version-history-state' }) as { versions: Array<{ versionId: string }>; descriptors: unknown[] };
+    expect(history).toMatchObject({
+      descriptors: [{ workId: '12345', chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1' }],
       versions: [{ versionNumber: 1, transformedHtml: '<p>Changed.</p>', receipt: { usage: { totalTokens: 20 } } }]
     });
+    browserMock.action.openPopup.mockRejectedValueOnce(new Error('Firefox refused the popup'));
+    await expect(listener?.({
+      type: 'generate-from-version', workId: '12345', chapterId: 'work-12345',
+      versionId: history.versions[0]!.versionId, sourceTabId: 7
+    })).resolves.toEqual({ ok: true, popupOpened: false });
+
+    const extraction = {
+      status: 'eligible' as const, workId: '12345', currentChapterId: 'work-12345', entireWork: false,
+      sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: [],
+      chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64), sourceText: 'Story.', modelText: 'Story.', imageCount: 0, notes: [], segments: [] }]
+    };
+    await listener?.({ type: 'set-transformation-enabled', tabId: 7, workId: '12345', enabled: false });
+    const disabled = await (listener as unknown as (message: RuntimeMessage, sender: { tab: { id: number } }) => Promise<unknown>)({ type: 'restore', extraction }, { tab: { id: 7 } });
+    expect(disabled).toMatchObject({ chapterResultsEnabled: false, chapterResults: [{ transformedHtml: '<p>Changed.</p>' }] });
+    await listener?.({ type: 'set-transformation-enabled', tabId: 7, workId: '12345', enabled: true });
+    const enabled = await (listener as unknown as (message: RuntimeMessage, sender: { tab: { id: number } }) => Promise<unknown>)({ type: 'restore', extraction }, { tab: { id: 7 } });
+    expect(enabled).toMatchObject({ chapterResultsEnabled: true, presentation: 'Transformed', chapterResults: [{ transformedHtml: '<p>Changed.</p>' }] });
   });
 
   it('discards streamed partial text and restores the generation baseline when cancelled', async () => {

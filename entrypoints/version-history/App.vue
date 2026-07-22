@@ -1,22 +1,27 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
-import type { ChapterVersion, ReadingSelection } from '../../src/storage/story-data';
+import type { ChapterDescriptor, ChapterVersion, ReadingSelection } from '../../src/storage/story-data';
 
 interface HistoryChapter { chapterId: string; ordinal: number; title: string; fingerprint: string; sourceText?: string; removed?: boolean }
 interface HistoryState {
   workId: string; workTitle?: string; chapters: HistoryChapter[]; currentChapterId: string; sourceTabId: number;
-  versions: ChapterVersion[]; selections: ReadingSelection[]; locked: boolean; selectionLocked: boolean;
+  versions: ChapterVersion[]; descriptors: ChapterDescriptor[]; selections: ReadingSelection[]; locked: boolean; selectionLocked: boolean;
 }
 
 const state = shallowRef<HistoryState>();
 const error = ref('');
+const status = ref('');
 const busy = ref(false);
 const chapters = computed(() => {
   if (!state.value) return [];
   const active = new Set(state.value.chapters.map(({ chapterId }) => chapterId));
+  const descriptors = new Map(state.value.descriptors.map((descriptor) => [descriptor.chapterId, descriptor]));
   const removed: HistoryChapter[] = [...new Set(state.value.versions.filter(({ chapterId }) => !active.has(chapterId)).map(({ chapterId }) => chapterId))]
-    .map((chapterId, index) => ({ chapterId, ordinal: state.value!.chapters.length + index + 1, title: `Chapter ${chapterId}`, fingerprint: '', removed: true }));
+    .map((chapterId, index) => {
+      const descriptor = descriptors.get(chapterId);
+      return { chapterId, ordinal: descriptor?.ordinal ?? state.value!.chapters.length + index + 1, title: descriptor?.title ?? `Chapter ${chapterId}`, fingerprint: '', removed: true };
+    });
   return [...state.value.chapters, ...removed];
 });
 const removedChapters = computed(() => chapters.value.filter(({ removed }) => removed));
@@ -66,8 +71,11 @@ async function remove(version: ChapterVersion): Promise<void> {
 }
 async function generateFrom(version: ChapterVersion): Promise<void> {
   if (!state.value) return;
-  busy.value = true; error.value = '';
-  try { await browser.runtime.sendMessage({ type: 'generate-from-version', workId: version.workId, chapterId: version.chapterId, versionId: version.versionId, sourceTabId: state.value.sourceTabId }); }
+  busy.value = true; error.value = ''; status.value = '';
+  try {
+    const result = await browser.runtime.sendMessage({ type: 'generate-from-version', workId: version.workId, chapterId: version.chapterId, versionId: version.versionId, sourceTabId: state.value.sourceTabId }) as { popupOpened?: boolean };
+    if (!result.popupOpened) status.value = 'Version selected. Open CanonShifter from the toolbar to continue.';
+  }
   catch (cause) { error.value = cause instanceof Error ? cause.message : 'Unable to prepare this transformation base.'; }
   finally { busy.value = false; }
 }
@@ -84,6 +92,7 @@ async function openExportWorkspace(): Promise<void> {
   <main>
     <header><div><h1>Version history</h1><p v-if="state">AO3 work {{ state.workId }}<template v-if="state.workTitle"> * {{ state.workTitle }}</template> * {{ activeChapters.length }} chapter{{ activeChapters.length === 1 ? '' : 's' }}</p></div><div v-if="state" class="actions"><button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button></div></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="status" class="notice" role="status">{{ status }}</p>
     <p v-if="state?.locked" class="notice">History is read-only while this work has active or resumable generation.</p>
     <section v-if="state" aria-label="Active chapters">
       <details v-for="chapter in activeChapters" :key="chapter.chapterId" :open="chapter.chapterId === state.currentChapterId || versionsFor(chapter.chapterId).length > 1">

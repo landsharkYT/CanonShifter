@@ -9,8 +9,8 @@ import { estimateTransformationBudget, normalizeTransformationGuardrails } from 
 import { chapterPlanningTokens, continuityPlanningInputBudget, createRangeJob, rangeSelection, recordChapterResult, retryChapter, skipChapter, type ChapteredWorkSnapshot, type RangeJob } from '../src/range/service';
 import { runRangeJob } from '../src/range/runner';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
-import type { SavedChapterResult } from '../src/storage/story-data';
-import { createV5Backup, readV4Backup, readV5Backup } from '../src/backup/archive';
+import type { ChapterDescriptor, ChapterVersion, SavedChapterResult } from '../src/storage/story-data';
+import { createV6Backup, readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
 import { transformationInstructionError } from '../src/presets';
 import {
   composeReadingExport,
@@ -69,6 +69,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
   await startup;
   switch (message.type) {
     case 'restore': {
+      await saveSnapshotDescriptors(message.extraction.workId, message.extraction.chapters);
       const tabId = sender.tab?.id;
       if (tabId) {
         const displaced = await generationSessions.reconcilePage(tabId, message.extraction.workId);
@@ -78,6 +79,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       const result = await retention.forSource(message.extraction.workId, message.extraction.fingerprint);
       const retainedChapterResults = await reconcileLegacyChapterResult(message.extraction);
       const fingerprints = new Map(message.extraction.chapters.map(({ chapterId, fingerprint }) => [chapterId, fingerprint]));
+      const staleChapterIds = retainedChapterResults.filter((chapter) => fingerprints.has(chapter.chapterId) && fingerprints.get(chapter.chapterId) !== chapter.sourceFingerprint).map(({ chapterId }) => chapterId);
       for (const chapter of retainedChapterResults) if (fingerprints.has(chapter.chapterId) && fingerprints.get(chapter.chapterId) !== chapter.sourceFingerprint) {
         await storyData.selectChapterVersion(message.extraction.workId, chapter.chapterId, undefined);
       }
@@ -89,9 +91,10 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         presentation = 'Source';
         await generationSessions.savePresentation(tabId, message.extraction.workId, 'Source');
       }
-      return { preferences, result, generation, presentation, tabId, chapterResults, chapterVersions: await storyData.versionsForWork(message.extraction.workId), readingSelections: await storyData.readingSelectionsForWork(message.extraction.workId), chapterResultsEnabled, rangeJob: await rangeJobForWork(message.extraction.workId) };
+      return { preferences, result, generation, presentation, tabId, chapterResults, staleChapterIds, chapterVersions: await storyData.versionsForWork(message.extraction.workId), readingSelections: await storyData.readingSelectionsForWork(message.extraction.workId), chapterResultsEnabled, rangeJob: await rangeJobForWork(message.extraction.workId) };
     }
     case 'open-range-workspace': {
+      await saveSnapshotDescriptors(message.snapshot.workId, message.snapshot.chapters);
       await sessionStore.set(RANGE_WORKSPACE_KEY, {
         snapshot: message.snapshot,
         currentChapterId: message.currentChapterId,
@@ -112,6 +115,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-export-workspace-state': return exportWorkspaceState(message.scope, message.includeNotes);
     case 'create-reading-export': return createReadingExport(message.scope, message.includeNotes, message.format, message.expectedKey);
     case 'open-version-history': {
+      await saveSnapshotDescriptors(message.workId, message.chapters);
       await sessionStore.set(VERSION_HISTORY_KEY, {
         workId: message.workId, workTitle: message.workTitle, currentChapterId: message.currentChapterId,
         chapters: message.chapters.map(({ chapterId, ordinal, title, fingerprint }) => ({ chapterId, ordinal, title, fingerprint })),
@@ -141,7 +145,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         }
       }
       const activeLocked = Boolean(active || generationStarting || rangeStarting || (activeRange && ['preparing', 'planning', 'active'].includes(activeRange.job.status)));
-      return { ...draft, chapters, versions, selections: await storyData.readingSelectionsForWork(draft.workId), selectionLocked: activeLocked, locked: Boolean(activeLocked || job) };
+      return { ...draft, chapters, versions, descriptors: await storyData.chapterDescriptorsForWork(draft.workId), selections: await storyData.readingSelectionsForWork(draft.workId), selectionLocked: activeLocked, locked: Boolean(activeLocked || job) };
     }
     case 'select-chapter-version': {
       if (active || generationStarting || rangeStarting || (activeRange && ['preparing', 'planning', 'active'].includes(activeRange.job.status))) throw new Error('Version selection is read-only while generation is active.');
@@ -170,8 +174,15 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       if (active || activeRange || generationStarting || rangeStarting || await rangeJobForWork(message.workId)) throw new Error('New generation is locked while another job is active or resumable.');
       await handleMessage({ type: 'select-chapter-version', workId: message.workId, chapterId: message.chapterId, versionId: message.versionId, sourceTabId: message.sourceTabId }, sender);
       if (message.sourceTabId) await browser.tabs.update(message.sourceTabId, { active: true });
-      await (browser.action as unknown as { openPopup?: () => Promise<void> }).openPopup?.().catch(() => undefined);
-      return { ok: true };
+      let popupOpened = false;
+      try {
+        const openPopup = (browser.action as unknown as { openPopup?: () => Promise<void> }).openPopup;
+        if (openPopup) {
+          await openPopup();
+          popupOpened = true;
+        }
+      } catch { /* The history page provides an explicit fallback. */ }
+      return { ok: true, popupOpened };
     }
     case 'get-range-workspace-state': {
       const draft = await sessionStore.get<{ snapshot: ChapteredWorkSnapshot; currentChapterId: string; sourceTabId: number }>(RANGE_WORKSPACE_KEY);
@@ -281,7 +292,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       }
       return { ok: true, record: updated };
     }
-    case 'export-backup': return exportV5Backup();
+    case 'export-backup': return exportV6Backup();
     case 'inspect-backup': return typeof message.raw === 'string'
       ? retention.inspectBackup(message.raw)
       : (await readArchiveBackup(message.raw)).summary;
@@ -1008,7 +1019,7 @@ async function notifyAo3Tabs(message: RuntimeMessage, excludeTabId?: number): Pr
   await Promise.all(tabs.flatMap((tab) => tab.id && tab.id !== excludeTabId ? [browser.tabs.sendMessage(tab.id, message).catch(() => undefined)] : []));
 }
 
-async function exportV5Backup(): Promise<ArrayBuffer> {
+async function exportV6Backup(): Promise<ArrayBuffer> {
   const settings = JSON.parse(await retention.exportBackup()) as {
     transformations: Array<import('../src/retention/service').SavedTransformation>;
     [key: string]: unknown;
@@ -1037,7 +1048,8 @@ async function exportV5Backup(): Promise<ArrayBuffer> {
     if (enablement[legacy.workId] === undefined) enablement[legacy.workId] = legacy.enabled;
   }
   settings.transformations = [];
-  return createV5Backup(JSON.stringify(settings), versions, selections, enablement, await storyData.allVersionCounters());
+  const descriptors = descriptorsWithLegacyFallbacks(versions, await storyData.allChapterDescriptors());
+  return createV6Backup(JSON.stringify(settings), versions, selections, descriptors, enablement, await storyData.allVersionCounters());
 }
 
 async function restoreLegacyBackup(raw: string): Promise<void> {
@@ -1055,9 +1067,11 @@ async function restoreLegacyBackup(raw: string): Promise<void> {
   }
 }
 
-async function readArchiveBackup(raw: ArrayBuffer): Promise<Awaited<ReturnType<typeof readV5Backup>> | Awaited<ReturnType<typeof readV4Backup>>> {
-  try { return await readV5Backup(raw); } catch (v5Error) {
-    try { return await readV4Backup(raw); } catch { throw v5Error; }
+async function readArchiveBackup(raw: ArrayBuffer): Promise<Awaited<ReturnType<typeof readV6Backup>> | Awaited<ReturnType<typeof readV5Backup>> | Awaited<ReturnType<typeof readV4Backup>>> {
+  try { return await readV6Backup(raw); } catch (v6Error) {
+    try { return await readV5Backup(raw); } catch {
+      try { return await readV4Backup(raw); } catch { throw v6Error; }
+    }
   }
 }
 
@@ -1066,21 +1080,49 @@ async function restoreArchiveBackup(raw: ArrayBuffer): Promise<void> {
   const previousResults = await storyData.allChapterResults();
   const previousVersions = await storyData.allChapterVersions();
   const previousCounters = await storyData.allVersionCounters();
+  const previousDescriptors = await storyData.allChapterDescriptors();
   const previousSelections = (await Promise.all((await storyData.workRetentions()).map(({ workId }) => storyData.readingSelectionsForWork(workId)))).flat();
   const previousWorks = await storyData.workRetentions();
   const works = Object.entries(restored.workEnablement).map(([workId, enabled]) => ({ workId, enabled }));
-  if ('versions' in restored) await storyData.replaceVersionHistory(restored.versions, restored.selections, works, restored.versionCounters);
+  if ('versions' in restored) {
+    const descriptors = 'descriptors' in restored
+      ? restored.descriptors
+      : descriptorsWithLegacyFallbacks(restored.versions, []);
+    await storyData.replaceVersionHistory(restored.versions, restored.selections, works, restored.versionCounters, descriptors);
+  }
   else {
     const versions = restored.chapterResults.map((result) => ({ ...result, versionId: `legacy-${result.workId}-${result.chapterId}`, versionNumber: 1 }));
-    await storyData.replaceVersionHistory(versions, versions.map((version) => ({ workId: version.workId, chapterId: version.chapterId, versionId: version.versionId })), works);
+    await storyData.replaceVersionHistory(versions, versions.map((version) => ({ workId: version.workId, chapterId: version.chapterId, versionId: version.versionId })), works, undefined, descriptorsWithLegacyFallbacks(versions, []));
   }
   try {
     await retention.restore(restored.settingsJson, reconcileRestoredProviderPermission);
   } catch (error) {
-    if (previousVersions.length) await storyData.replaceVersionHistory(previousVersions, previousSelections, previousWorks, previousCounters);
-    else await storyData.replaceAll(previousResults, previousWorks);
+    if (previousVersions.length) await storyData.replaceVersionHistory(previousVersions, previousSelections, previousWorks, previousCounters, previousDescriptors);
+    else await storyData.replaceAll(previousResults, previousWorks, previousDescriptors);
     throw error;
   }
+}
+
+async function saveSnapshotDescriptors(
+  workId: string,
+  chapters: Array<{ chapterId: string; ordinal: number; title: string }>
+): Promise<void> {
+  await storyData.saveChapterDescriptors(chapters.map(({ chapterId, ordinal, title }) => ({ workId, chapterId, ordinal, title })));
+}
+
+function descriptorsWithLegacyFallbacks(versions: ChapterVersion[], observed: ChapterDescriptor[]): ChapterDescriptor[] {
+  const descriptors = new Map(observed.map((descriptor) => [`${descriptor.workId}:${descriptor.chapterId}`, descriptor]));
+  const byWork = new Map<string, string[]>();
+  for (const { workId, chapterId } of versions) {
+    const chapterIds = byWork.get(workId) ?? [];
+    if (!chapterIds.includes(chapterId)) chapterIds.push(chapterId);
+    byWork.set(workId, chapterIds);
+  }
+  for (const [workId, chapterIds] of byWork) chapterIds.sort().forEach((chapterId, index) => {
+    const key = `${workId}:${chapterId}`;
+    if (!descriptors.has(key)) descriptors.set(key, { workId, chapterId, ordinal: index + 1, title: `Chapter ${chapterId}` });
+  });
+  return [...descriptors.values()].filter(({ workId, chapterId }) => versions.some((version) => version.workId === workId && version.chapterId === chapterId));
 }
 
 async function reconcileRestoredProviderPermission(
@@ -1124,6 +1166,7 @@ async function reconcileLegacyChapterResult(extraction: Extract<import('../src/a
   if (!synthetic) return results;
   const matches = extraction.chapters.filter(({ fingerprint }) => fingerprint === synthetic.sourceFingerprint);
   if (matches.length !== 1) return results;
+  if (matches[0]!.chapterId === synthetic.chapterId) return results;
   const legacy = { ...synthetic } as Partial<import('../src/storage/story-data').ChapterVersion>;
   delete legacy.versionId; delete legacy.versionNumber; delete legacy.parentVersionId;
   const reconciled = await storyData.checkpointChapterVersion({ ...legacy as SavedChapterResult, chapterId: matches[0]!.chapterId }, undefined, undefined, await storyData.workEnabled(extraction.workId));

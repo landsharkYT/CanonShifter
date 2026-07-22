@@ -11,6 +11,20 @@ function result(chapterId: string, html: string): SavedChapterResult {
 }
 
 describe('story data repository', () => {
+  it('retains and refreshes one chapter descriptor per chapter identity', async () => {
+    const repository = createMemoryStoryDataRepository();
+    await repository.saveChapterDescriptors([
+      { workId: '12345', chapterId: '1', ordinal: 1, title: 'Old title' },
+      { workId: '12345', chapterId: '2', ordinal: 2, title: 'Second' }
+    ]);
+    await repository.saveChapterDescriptors([{ workId: '12345', chapterId: '1', ordinal: 3, title: 'New title' }]);
+
+    await expect(repository.chapterDescriptorsForWork('12345')).resolves.toEqual([
+      { workId: '12345', chapterId: '2', ordinal: 2, title: 'Second' },
+      { workId: '12345', chapterId: '1', ordinal: 3, title: 'New title' }
+    ]);
+  });
+
   it('appends immutable child versions and atomically selects the accepted child', async () => {
     const repository = createMemoryStoryDataRepository();
     const first = await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);

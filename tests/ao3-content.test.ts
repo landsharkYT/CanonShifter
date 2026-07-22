@@ -119,6 +119,20 @@ describe('AO3 reader messaging', () => {
     expect(host?.shadowRoot?.textContent).not.toContain('Show transformed');
   });
 
+  it('shows a stale state for a retained chapter version whose source changed', async () => {
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true }, result: { status: 'none' },
+      presentation: 'Source', chapterResultsEnabled: true, chapterResults: [], staleChapterIds: ['work-12345']
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as ((message: RuntimeMessage) => unknown) | undefined;
+
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Stale' });
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    expect(host?.shadowRoot?.textContent).toContain('Stale');
+    expect(host?.shadowRoot?.textContent).not.toContain('Show transformed');
+  });
+
   it('masks a fresh transformed presentation while globally paused and restores it on resume', async () => {
     browserMock.runtime.sendMessage.mockResolvedValue({
       preferences: { paused: false, notesHidden: false, onboarded: true },
