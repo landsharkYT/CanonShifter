@@ -39,6 +39,7 @@ export interface RangeRunnerOptions {
 
 export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions): Promise<RangeJob> {
   let job = structuredClone(initial);
+  let activeChapterId: string | undefined;
   if (new TextEncoder().encode(JSON.stringify(job.snapshot)).byteLength > MAX_WORK_SNAPSHOT_BYTES) {
     return recordChapterFailure(job, job.startChapterId, 'The AO3 work snapshot exceeds CanonShifter’s 50 MiB temporary snapshot limit.');
   }
@@ -89,10 +90,17 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
       job = updateJob(job, { accumulatedChargeUsd: Math.max(0, job.accumulatedChargeUsd - successfulReservation + charge) });
       await persistJob(job, options);
     }
-    if (chapterReceipt) chapterReceipt = mergeReceipt(
-      chapterReceipt, result.usage, hasCalculatedCharge ? calculatedCharge : undefined, result.providerReportedChargeUsd,
-      call ?? { phase: job.currentSection ? 'section-generation' : job.phase === 'reviewing' ? 'adherence-review' : job.phase === 'repairing' ? 'adherence-repair' : 'chapter-generation', sectionOrdinal: job.currentSection?.ordinal }
-    );
+    if (chapterReceipt) {
+      chapterReceipt = mergeReceipt(
+        chapterReceipt, result.usage, hasCalculatedCharge ? calculatedCharge : undefined, result.providerReportedChargeUsd,
+        call ?? { phase: job.currentSection ? 'section-generation' : job.phase === 'reviewing' ? 'adherence-review' : job.phase === 'repairing' ? 'adherence-repair' : 'chapter-generation', sectionOrdinal: job.currentSection?.ordinal }
+      );
+      const sectioned = activeChapterId ? job.sectionedChapters?.[activeChapterId] : undefined;
+      if (activeChapterId && sectioned) {
+        job = updateJob(job, { sectionedChapters: { ...job.sectionedChapters, [activeChapterId]: { ...sectioned, receipt: chapterReceipt } } });
+        await persistJob(job, options);
+      }
+    }
     return result;
   };
   let chapterReceipt: TransformationReceipt | undefined;
@@ -135,6 +143,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
       const state = job.chapterStates[chapter.chapterId];
       if (state?.status === 'transformed' || state?.status === 'skipped') continue;
       throwIfAborted(options.signal);
+      activeChapterId = chapter.chapterId;
       job = updateJob(job, {
         status: 'active', phase: 'transforming',
         chapterStates: { ...job.chapterStates, [chapter.chapterId]: { status: 'generating' } }
@@ -144,7 +153,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
       try {
         const transformationBase = job.transformationBases?.[chapter.chapterId] ?? { modelText: chapter.modelText, sourceFingerprint: chapter.fingerprint };
         if (transformationBase.sourceFingerprint !== chapter.fingerprint) throw new Error(`Chapter ${chapter.ordinal}'s transformation base is stale.`);
-        chapterReceipt = {
+        chapterReceipt = job.sectionedChapters?.[chapter.chapterId]?.receipt ?? {
           usage: {},
           pricing: job.pricingSnapshot,
           calculatedTokenCostUsd: undefined
@@ -390,7 +399,7 @@ async function generateSectionedChapter(
       phase: 'planning-context',
       sectionedChapters: {
         ...readJob().sectionedChapters,
-        [chapter.chapterId]: { sections, checkpoints }
+        [chapter.chapterId]: { sections, checkpoints, receipt: readReceipt() }
       }
     });
     writeJob(job);
@@ -400,7 +409,7 @@ async function generateSectionedChapter(
       phase: 'transforming',
       sectionedChapters: {
         ...readJob().sectionedChapters,
-        [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints }
+        [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints, receipt: readReceipt() }
       }
     });
     writeJob(job);
@@ -428,7 +437,7 @@ async function generateSectionedChapter(
     job = updateJob(readJob(), {
       sectionedChapters: {
         ...readJob().sectionedChapters,
-        [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints }
+        [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints, receipt: readReceipt() }
       }
     });
     writeJob(job);
@@ -497,7 +506,7 @@ async function generateSectionedChapter(
         job = updateJob(readJob(), {
           sectionedChapters: {
             ...readJob().sectionedChapters,
-            [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints }
+            [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints, receipt: readReceipt() }
           }
         });
         writeJob(job);
@@ -555,7 +564,7 @@ async function generateSectionedChapter(
         if (!preservesSectionExternalAnchors(checkpoint.html, repairedHtml)) throw new Error('repair changed an external boundary anchor');
         checkpoints = checkpoints.map((item, checkpointIndex) => checkpointIndex === index ? { ...item, html: repairedHtml } : item);
         job = updateJob(readJob(), {
-          sectionedChapters: { ...readJob().sectionedChapters, [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints } }
+          sectionedChapters: { ...readJob().sectionedChapters, [chapter.chapterId]: { sections, chapterTransformationPlan, checkpoints, receipt: readReceipt() } }
         });
         pendingLedger = capLedger(repair.continuityLedger ?? pendingLedger ?? '');
         writeJob(job);

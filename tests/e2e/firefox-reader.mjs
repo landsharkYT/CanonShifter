@@ -9,7 +9,7 @@ const extensionId = 'canonshifter@example.invalid';
 const extensionUuid = '01234567-89ab-cdef-0123-456789abcdef';
 const extensionUrl = `moz-extension://${extensionUuid}/options.html`;
 const popupUrl = `moz-extension://${extensionUuid}/popup.html`;
-const extensionArchive = resolve('.output/canonshifter-0.1.0-firefox.zip');
+const extensionArchive = resolve('.output/e2e/canonshifter-0.1.0-firefox.zip');
 const axeSource = await readFile('node_modules/axe-core/axe.min.js', 'utf8');
 
 console.log('Firefox reader E2E: starting local fixture');

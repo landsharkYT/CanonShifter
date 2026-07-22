@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "status": "incomplete",
+  "testedCommit": "0000000000000000000000000000000000000000",
+  "date": "2026-01-01",
+  "platform": { "os": "linux", "arch": "unknown" },
+  "tools": { "node": "unknown", "npm": "unknown", "typescript": "unknown", "wxt": "unknown", "webExt": "unknown" },
+  "artifacts": [
+    { "path": ".output/canonshifter-0.1.0-firefox.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+    { "path": ".output/canonshifter-0.1.0-sources.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
+  ],
+  "automated": [
+    { "name": "npm run verify", "status": "not-run" },
+    { "name": "Firefox Sectioned-generation E2E", "status": "not-run" },
+    { "name": "npm run security:check", "status": "not-run" }
+  ],
+  "firefox": [
+    { "channel": "140-esr", "version": "unknown", "status": "not-run" },
+    { "channel": "stable", "version": "unknown", "status": "not-run" }
+  ],
+  "extensionLint": { "errors": 0, "warnings": 3, "allowlist": "docs/verification/extension-lint-allowlist.json" },
+  "live": {
+    "approvedBudgetUsd": 10,
+    "providerRoute": "NanoGPT MiMo route",
+    "model": "replace-with-exact-model-id",
+    "aggregateChargeUsd": 0,
+    "works": [
+      { "workId": "1", "preset": "replace", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "replace", "includeTags": false, "scope": "range", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "3", "preset": "replace", "includeTags": true, "scope": "entire-work", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "4", "preset": "replace", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "5", "preset": "replace", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 }
+    ],
+    "presetChecks": [
+      { "workId": "1", "preset": "Remove author intrusions", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Remove author intrusions", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Soften selected content", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Soften selected content", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Character × Reader adapter", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Character × Reader adapter", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Epithet eradicator", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Epithet eradicator", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Wall of text breaker", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Wall of text breaker", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Tense synchronizer", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Tense synchronizer", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Low-stakes pacing balancer", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Low-stakes pacing balancer", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Sensory dilation", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Sensory dilation", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Strengthen a tag", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Strengthen a tag", "includeTags": true, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Add a tag", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Add a tag", "includeTags": true, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "1", "preset": "Remove a tag", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
+      { "workId": "2", "preset": "Remove a tag", "includeTags": true, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 }
+    ],
+    "sectionedExamples": [
+      { "workId": "2", "scenario": "restart-resume", "contextProfile": "1m", "sectionCount": 2, "callPhases": ["chapter-planning", "section-generation", "section-generation", "seam-review"], "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0, "spendingCapUsd": 0, "spendingCapHeld": false, "recoveryActionObserved": false, "checkpointRetentionVerified": false, "noOmission": false, "noDuplication": false, "imageOrderPreserved": false, "unexpectedCalls": true },
+      { "workId": "3", "scenario": "targeted-seam-repair", "contextProfile": "262k", "sectionCount": 2, "callPhases": ["chapter-planning", "section-generation", "section-generation", "seam-review", "seam-repair", "seam-review"], "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0, "spendingCapUsd": 0, "spendingCapHeld": false, "recoveryActionObserved": false, "checkpointRetentionVerified": false, "noOmission": false, "noDuplication": false, "imageOrderPreserved": false, "unexpectedCalls": true },
+      { "workId": "4", "scenario": "smaller-section-retry", "contextProfile": "131k", "sectionCount": 2, "callPhases": ["chapter-planning", "section-generation", "section-generation", "chapter-planning", "section-generation", "seam-review"], "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0, "spendingCapUsd": 0, "spendingCapHeld": false, "recoveryActionObserved": false, "checkpointRetentionVerified": false, "noOmission": false, "noDuplication": false, "imageOrderPreserved": false, "unexpectedCalls": true }
+    ]
+  },
+  "acceptedCosmeticDefects": []
+}

@@ -60,6 +60,7 @@ export interface SectionedChapterState {
   sections: TransformationSection[];
   chapterTransformationPlan?: string;
   checkpoints: SectionCheckpoint[];
+  receipt?: TransformationReceipt;
 }
 
 export interface RangeJob {

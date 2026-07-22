@@ -1,10 +1,13 @@
 import { defineConfig } from 'wxt';
 import type { Plugin } from 'vite';
+import { execFileSync } from 'node:child_process';
 
 const isE2eBuild = process.env.CANONSHIFTER_E2E === '1';
 const sectionedGenerationEnabled = process.env.CANONSHIFTER_SECTIONED_GENERATION === '1';
+const buildCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 
 export default defineConfig({
+  outDir: isE2eBuild ? '.output/e2e' : '.output',
   manifestVersion: 3,
   modules: ['@wxt-dev/module-vue'],
   manifest: {
@@ -58,6 +61,11 @@ function bundleInventory(): Plugin {
         type: 'asset',
         fileName: 'canonshifter-bundled-packages.json',
         source: `${JSON.stringify({ schemaVersion: 1, packages: [...packages].sort() }, null, 2)}\n`
+      });
+      this.emitFile({
+        type: 'asset',
+        fileName: 'canonshifter-build.json',
+        source: `${JSON.stringify({ schemaVersion: 1, sectionedGenerationEnabled, buildCommit }, null, 2)}\n`
       });
     }
   };

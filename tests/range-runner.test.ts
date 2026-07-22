@@ -305,31 +305,42 @@ describe('range runner', () => {
       repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         const system = messages[0]?.content ?? '';
-        if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
-        if (system.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }) };
+        if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }), usage: { promptTokens: 10, completionTokens: 2 } };
+        if (system.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }), usage: { promptTokens: 10, completionTokens: 2 } };
         generationCall += 1;
         if (generationCall === 2) throw new Error('connection failed');
-        return { text: `<p>Polished scene ${generationCall}.</p>` };
+        return { text: `<p>Polished scene ${generationCall}.</p>`, usage: { promptTokens: 10, completionTokens: 2 } };
       } }
     });
     expect(paused.status).toBe('paused');
     expect(paused.sectionedChapters?.one?.checkpoints).toHaveLength(1);
+    expect(paused.sectionedChapters?.one?.receipt?.calls?.map(({ phase }) => phase)).toEqual(['chapter-planning', 'section-generation']);
 
     const resumedRecord = await repository.rangeJob(created.id);
     let resumedGenerations = 0;
     const resumed = await runRangeJob(resumedRecord!.value as typeof paused, {
       repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
-        if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }) };
+        if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }), usage: { promptTokens: 10, completionTokens: 2 } };
         resumedGenerations += 1;
-        return { text: `<p>Resumed scene ${resumedGenerations + 1}.</p>` };
+        return { text: `<p>Resumed scene ${resumedGenerations + 1}.</p>`, usage: { promptTokens: 10, completionTokens: 2 } };
       } }
     });
 
     expect(resumed.status).toBe('completed');
     expect(resumedGenerations).toBe(2);
     await expect(repository.chapterResult('resume-large', 'one')).resolves.toMatchObject({
-      transformedHtml: '<p>Polished scene 1.</p>\n<p>Resumed scene 2.</p>\n<p>Resumed scene 3.</p>'
+      transformedHtml: '<p>Polished scene 1.</p>\n<p>Resumed scene 2.</p>\n<p>Resumed scene 3.</p>',
+      receipt: {
+        usage: { promptTokens: 50, completionTokens: 10 },
+        calls: [
+          { phase: 'chapter-planning' },
+          { phase: 'section-generation', sectionOrdinal: 1 },
+          { phase: 'section-generation', sectionOrdinal: 2 },
+          { phase: 'section-generation', sectionOrdinal: 3 },
+          { phase: 'seam-review' }
+        ]
+      }
     });
   });
 
@@ -346,17 +357,18 @@ describe('range runner', () => {
     const paused = await runRangeJob(created, {
       repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
-        if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
+        if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }), usage: { promptTokens: 10, completionTokens: 2 } };
         generation += 1;
         return generation === 2
-          ? { text: '<p>Truncated', finishReason: 'length' }
-          : { text: `<p>Polished scene ${generation}.</p>` };
+          ? { text: '<p>Truncated', finishReason: 'length', usage: { promptTokens: 10, completionTokens: 2 } }
+          : { text: `<p>Polished scene ${generation}.</p>`, usage: { promptTokens: 10, completionTokens: 2 } };
       } }
     });
 
     expect(paused.status).toBe('paused');
     expect(paused.chapterStates.one).toMatchObject({ status: 'failed', error: 'Section exceeded the provider output limit. Retry with smaller sections.' });
     expect(paused.sectionedChapters?.one?.checkpoints).toHaveLength(1);
+    expect(paused.sectionedChapters?.one?.receipt?.calls?.map(({ phase }) => phase)).toEqual(['chapter-planning', 'section-generation', 'section-generation']);
   });
 
   it('repairs only a concretely failing seam once before assembly', async () => {

@@ -1,0 +1,91 @@
+const REQUIRED_SCENARIOS = ['restart-resume', 'targeted-seam-repair', 'smaller-section-retry'];
+const REQUIRED_PROFILES = ['1m', '262k', '131k'];
+const SCENARIO_PROFILES = { 'restart-resume': '1m', 'targeted-seam-repair': '262k', 'smaller-section-retry': '131k' };
+const REQUIRED_PRESETS = [
+  'Remove author intrusions', 'Soften selected content', 'Character × Reader adapter', 'Epithet eradicator',
+  'Wall of text breaker', 'Tense synchronizer', 'Low-stakes pacing balancer', 'Sensory dilation',
+  'Strengthen a tag', 'Add a tag', 'Remove a tag'
+];
+const TAG_PRESETS = new Set(['Strengthen a tag', 'Add a tag', 'Remove a tag']);
+
+export function evidencePolicyErrors(report) {
+  const errors = [];
+  if (!report || typeof report !== 'object' || Array.isArray(report)) return ['Evidence report must be an object.'];
+  const serialized = JSON.stringify(report);
+  if (/https?:\/\//iu.test(serialized)) errors.push('Evidence must not contain a full URL.');
+  if (/\b(?:api[_-]?key|credential|authorization|rawResponse|sourceText|transformedText)\b/iu.test(serialized)) {
+    errors.push('Evidence contains a prohibited credential, raw response, or story-text field.');
+  }
+  if (report.status !== 'passed') return errors;
+  if (!/^[a-f\d]{40}$/u.test(String(report.testedCommit))) errors.push('A passed report requires the exact tested commit.');
+  if (Object.values(report.tools ?? {}).some((version) => !version || version === 'unknown')) errors.push('A passed report requires every pinned tool version.');
+  if (report.tools?.node !== '24.18.0' || report.tools?.npm !== '11.16.0') errors.push('A passed report requires Node 24.18.0 and npm 11.16.0.');
+  const artifacts = Array.isArray(report.artifacts) ? report.artifacts : [];
+  if (artifacts.some((artifact) => /^0{64}$/u.test(artifact?.sha256 ?? ''))) errors.push('A passed report requires real artifact hashes.');
+  const artifactKinds = artifacts.map((artifact) => artifact?.path?.match(/^\.output\/canonshifter-[a-z\d.-]+-(firefox|sources)\.zip$/u)?.[1]);
+  if (artifacts.length !== 2 || !artifactKinds.includes('firefox') || !artifactKinds.includes('sources')) errors.push('A passed report requires the paired CanonShifter Firefox and source archives.');
+  const firefox = Array.isArray(report.firefox) ? report.firefox : [];
+  const esr = firefox.find((entry) => entry?.channel === '140-esr' && entry.status === 'passed');
+  const stable = firefox.find((entry) => entry?.channel === 'stable' && entry.status === 'passed');
+  if (!esr || Number.parseInt(esr.version, 10) !== 140) errors.push('Firefox 140 ESR must pass with a 140.x version.');
+  if (!stable || Number.parseInt(stable.version, 10) <= 140) errors.push('Current stable Firefox must pass on a version newer than ESR 140.');
+  if (!Array.isArray(report.automated) || !report.automated.length || report.automated.some((check) => check?.status !== 'passed')) {
+    errors.push('Every automated release check must pass.');
+  }
+  const live = report.live ?? {};
+  if (!Number.isFinite(live.aggregateChargeUsd) || live.aggregateChargeUsd < 0 || live.aggregateChargeUsd > live.approvedBudgetUsd) {
+    errors.push('The aggregate provider charge exceeds the approved budget.');
+  }
+  const works = live.works ?? [];
+  const presetChecks = live.presetChecks ?? [];
+  if (new Set(works.map((check) => check?.workId)).size < 5) errors.push('The live matrix requires five distinct work IDs.');
+  for (const check of [...works, ...presetChecks]) {
+    if (check?.outcome !== 'passed') errors.push(`Live check for work ${check?.workId ?? 'unknown'} did not pass.`);
+    if (!(check?.promptTokens > 0) || !(check?.completionTokens > 0) || !(check?.chargeUsd > 0)) errors.push(`Live check for work ${check?.workId ?? 'unknown'} requires paid receipt totals.`);
+  }
+  for (const preset of REQUIRED_PRESETS) {
+    const matching = presetChecks.filter((check) => check?.preset === preset);
+    if (matching.length < 2) errors.push(`${preset} requires two clean checks after its final wording change.`);
+    if (new Set(matching.map((check) => check?.workId)).size < 2) errors.push(`${preset} requires two distinct suitable examples.`);
+    if (TAG_PRESETS.has(preset) && (!matching.some((check) => check.includeTags) || !matching.some((check) => !check.includeTags))) {
+      errors.push(`${preset} requires one check with Tag context and one without it.`);
+    }
+  }
+  const examples = Array.isArray(live.sectionedExamples) ? live.sectionedExamples : [];
+  for (const scenario of REQUIRED_SCENARIOS) {
+    if (!examples.some((example) => example?.scenario === scenario)) errors.push(`Missing Sectioned-generation scenario: ${scenario}.`);
+  }
+  for (const profile of REQUIRED_PROFILES) {
+    if (!examples.some((example) => example?.contextProfile === profile)) errors.push(`Missing Context profile evidence: ${profile}.`);
+  }
+  for (const example of examples) {
+    if (SCENARIO_PROFILES[example?.scenario] !== example?.contextProfile) errors.push(`${example?.scenario ?? 'Sectioned example'} uses the wrong Context profile.`);
+    if (!Number.isInteger(example?.sectionCount) || example.sectionCount < 2) errors.push(`${example?.scenario ?? 'Sectioned example'} did not produce multiple sections.`);
+    if (!(example?.promptTokens > 0) || !(example?.completionTokens > 0) || !(example?.chargeUsd > 0)) errors.push(`${example?.scenario ?? 'Sectioned example'} requires paid receipt totals.`);
+    if (!(example?.spendingCapUsd > 0) || !example?.spendingCapHeld || example.chargeUsd > example.spendingCapUsd) errors.push(`${example?.scenario ?? 'Sectioned example'} exceeded its spending cap.`);
+    if (!example?.recoveryActionObserved || !example?.checkpointRetentionVerified) errors.push(`${example?.scenario ?? 'Sectioned example'} did not verify its recovery action and retained checkpoints.`);
+    if (!example?.noOmission || !example?.noDuplication || !example?.imageOrderPreserved || example?.unexpectedCalls) {
+      errors.push(`${example?.scenario ?? 'Sectioned example'} failed its content or call-integrity checks.`);
+    }
+    const phases = example?.callPhases ?? [];
+    const generations = phases.filter((phase) => phase === 'section-generation').length;
+    const basicSequence = ['chapter-planning', ...Array(example.sectionCount).fill('section-generation'), 'seam-review'];
+    const expected = example?.scenario === 'targeted-seam-repair'
+      ? [...basicSequence.slice(0, -1), 'seam-review', 'seam-repair', 'seam-review']
+      : basicSequence;
+    if (example?.scenario === 'smaller-section-retry') {
+      const encoded = phases.join(',');
+      if (generations <= example.sectionCount || !/^chapter-planning,(?:section-generation,)+chapter-planning,(?:section-generation,)+seam-review$/u.test(encoded)) {
+        errors.push('Smaller-section retry requires the ordered failed-generation, replan, retry, and seam-review calls.');
+      }
+    } else if (phases.length !== expected.length || phases.some((phase, index) => phase !== expected[index])) {
+      errors.push(`${example?.scenario ?? 'Sectioned example'} has an invalid ordered saved call sequence.`);
+    }
+  }
+  const recordedCharge = [...works, ...presetChecks, ...examples].reduce((total, check) => total + (check?.chargeUsd ?? 0), 0);
+  if (Math.abs(recordedCharge - live.aggregateChargeUsd) > .000001) errors.push('The aggregate provider charge does not equal the recorded paid-run charges.');
+  if ((report.acceptedCosmeticDefects ?? []).some((defect) => !defect?.nonMisleading || !defect?.workaround)) errors.push('Every cosmetic defect requires a workaround and non-misleading determination.');
+  return [...new Set(errors)];
+}
+
+export const releaseEvidenceRequirements = { scenarios: REQUIRED_SCENARIOS, contextProfiles: REQUIRED_PROFILES };
