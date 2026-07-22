@@ -44,6 +44,7 @@ const minPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent);
 const maxPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
 const dialogue = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
 const strict = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
+const styleFidelity = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.styleFidelity !== false);
 const original = ref('');
 const message = ref('');
 const conflict = ref(false);
@@ -102,7 +103,7 @@ onBeforeUnmount(() => {
 });
 
 function guardrails(): TransformationGuardrails {
-  return { length: { aiChoice: aiChoice.value, minPercent: minPercent.value, maxPercent: maxPercent.value }, dialogue: dialogue.value, strict: strict.value };
+  return { length: { aiChoice: aiChoice.value, minPercent: minPercent.value, maxPercent: maxPercent.value }, dialogue: dialogue.value, strict: strict.value, styleFidelity: styleFidelity.value };
 }
 
 function assignInput(next: UserPresetInput): void {
@@ -113,6 +114,7 @@ function assignInput(next: UserPresetInput): void {
   maxPercent.value = next.guardrails.length.maxPercent;
   dialogue.value = next.guardrails.dialogue;
   strict.value = next.guardrails.strict;
+  styleFidelity.value = next.guardrails.styleFidelity !== false;
 }
 
 function choose(next: Selection): void {
@@ -329,6 +331,7 @@ function serializedInput(value: UserPresetInput): string {
             </div>
             <label>Dialogue <select v-model="dialogue"><option value="preserve-meaning">Preserve meaning</option><option value="verbatim">Keep verbatim</option><option value="allow-rewrite">Allow rewriting</option></select></label>
             <label class="check"><input v-model="strict" type="checkbox"> Change only what the instruction requires</label>
+            <label class="check"><input v-model="styleFidelity" data-testid="style-fidelity-guardrail" type="checkbox"> Preserve source writing style</label>
           </fieldset>
           <div class="actions">
             <button v-if="editable" data-testid="save-preset" class="primary" :disabled="generationLocked || !canSave || !dirty" @click="save">{{ updateHandoff ? 'Confirm update' : 'Save' }}</button>

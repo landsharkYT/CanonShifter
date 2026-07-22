@@ -21,11 +21,11 @@ describe('Range workspace', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     browserMock.tabs.sendMessage.mockResolvedValue({
-      snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:01:00.000Z', chapters }, currentChapterId: '2'
+      snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:01:00.000Z', chapters }, currentChapterId: '2'
     });
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.type === 'get-range-workspace-state') return {
-        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
         currentChapterId: '2', sourceTabId: 7, results: [],
         provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
       };
@@ -46,6 +46,7 @@ describe('Range workspace', () => {
   it('defaults to the current chapter and sends an inclusive entire-work range when expanded', async () => {
     const wrapper = mount(App);
     await flushPromises();
+    expect(wrapper.text()).toContain('AO3 work 12345 * Example Work * 3 chapters');
     expect(wrapper.text()).toContain('1 selected');
 
     const selects = wrapper.findAll('section[aria-labelledby="range-heading"] select');

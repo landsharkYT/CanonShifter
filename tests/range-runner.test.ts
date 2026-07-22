@@ -48,6 +48,38 @@ describe('range runner', () => {
     await expect(repository.rangeJob(job.id)).resolves.toBeUndefined();
   });
 
+  it('keeps disabled style fidelity out of transformation, review, and repair calls', async () => {
+    const requests: string[] = [];
+    const repository = createMemoryStoryDataRepository();
+    const oneChapter = { ...snapshot, chapters: [snapshot.chapters[0]!] };
+    const created = createRangeJob({
+      snapshot: oneChapter, startChapterId: '1', endChapterId: '1', instruction: 'Rewrite.',
+      providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: true,
+      guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, styleFidelity: false }
+    });
+    const job = { ...created, continuityBrief: 'Facts.', styleProfile: 'LEAKED STYLE PROFILE' };
+    const provider: RangeProvider = {
+      async complete(messages) {
+        requests.push(JSON.stringify(messages));
+        const system = messages[0]?.content ?? '';
+        if (system.includes('adherence reviewer')) {
+          return { text: JSON.stringify({ passed: false, violations: ['Repair it.'], continuityLedger: '' }) };
+        }
+        if (system.includes('Repair the candidate')) {
+          return { text: JSON.stringify({ passed: true, violations: [], continuityLedger: '', html: '<p>Repaired.</p>' }) };
+        }
+        return { text: '<p>Changed.</p>' };
+      }
+    };
+
+    const finished = await runRangeJob(job, { provider, repository, contextLimit: 1_000_000, maximumOutputTokens: 20_000 });
+
+    expect(finished.status).toBe('completed');
+    expect(requests).toHaveLength(3);
+    expect(requests.join('\n')).not.toContain('LEAKED STYLE PROFILE');
+    expect(requests.find((request) => request.includes('adherence reviewer'))).not.toContain('source-style fidelity');
+  });
+
   it('keeps the first checkpoint and a resumable paused job when the second chapter fails', async () => {
     let transformations = 0;
     const provider: RangeProvider = {

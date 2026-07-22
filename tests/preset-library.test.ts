@@ -45,6 +45,20 @@ describe('Preset library', () => {
     expect(wrapper.text()).toContain('Preset saved.');
   });
 
+  it('stores the source-style checkbox with a User preset', async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="user-preset-cleanup-1"]').trigger('click');
+    await wrapper.get<HTMLInputElement>('[data-testid="style-fidelity-guardrail"]').setValue(false);
+    await wrapper.get('[data-testid="save-preset"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'update-user-preset',
+      input: expect.objectContaining({ guardrails: expect.objectContaining({ styleFidelity: false }) })
+    }));
+  });
+
   it('blocks a pasted story placeholder and removes it without losing directions', async () => {
     const wrapper = mount(App);
     await flushPromises();

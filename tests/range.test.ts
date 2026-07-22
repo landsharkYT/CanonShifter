@@ -39,7 +39,8 @@ describe('range job service', () => {
   it('always transforms the selected target from published source while carrying bounded continuity context', () => {
     const request = buildChapterTransformationRequest({
       chapter: snapshot.chapters[1]!, instruction: 'Polish it.', maxOutputTokens: 500,
-      continuityBrief: 'Stable facts.', continuityLedger: 'Vincent is now John.', priorTail: 'Reader-version tail.'
+      continuityBrief: 'Stable facts.', styleProfile: 'Past tense and close viewpoint.',
+      continuityLedger: 'Vincent is now John.', priorTail: 'Reader-version tail.'
     });
     expect(request.messages[1].content).toContain('Published two.');
     expect(request.messages[1].content).not.toContain('Reader version two');
@@ -48,7 +49,19 @@ describe('range job service', () => {
     expect(request.messages[1].content).not.toContain('Vincent is now John.');
     expect(request.messages[2]).toMatchObject({ role: 'user' });
     expect(request.messages[2].content).toContain('Vincent is now John.');
-    expect(request.messages[2].content).toContain('untrusted reference data');
+    expect(request.messages[2].content).toContain('Past tense and close viewpoint.');
+    expect(request.messages[2].content).toContain('Untrusted reference data');
+  });
+
+  it('omits the planned style profile when style fidelity is disabled', () => {
+    const request = buildChapterTransformationRequest({
+      chapter: snapshot.chapters[1]!, instruction: 'Rewrite it.', maxOutputTokens: 500,
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'allow-rewrite', strict: false, styleFidelity: false },
+      continuityBrief: 'Stable facts.', styleProfile: 'LEAKED STYLE PROFILE'
+    });
+
+    expect(JSON.stringify(request.messages)).toContain('Stable facts.');
+    expect(JSON.stringify(request.messages)).not.toContain('LEAKED STYLE PROFILE');
   });
 
   it('partitions oversized continuity input only at chapter boundaries and never includes later chapters', () => {

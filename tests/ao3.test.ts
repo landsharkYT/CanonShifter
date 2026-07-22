@@ -12,6 +12,7 @@ describe('AO3 adapter', () => {
     const result = await extractAo3Work(
       page(`
         <div id="workskin">
+          <div class="preface group"><h2 class="title heading">Maid to Order</h2></div>
           <div id="chapters">
             <div class="chapter">
               <div class="preface"><div class="notes">Beginning author note</div></div>
@@ -31,6 +32,7 @@ describe('AO3 adapter', () => {
     expect(result.status).toBe('eligible');
     if (result.status !== 'eligible') return;
     expect(result.workId).toBe('12345');
+    expect(result.workTitle).toBe('Maid to Order');
     expect(result.sourceText).toBe('First story paragraph.\nSecond paragraph.');
     expect(result.modelText).toBe('First story paragraph.\n[[IMAGE:0]]\nSecond paragraph.');
     expect(result.notes).toEqual(['Beginning author note', 'Ending author note']);
@@ -106,15 +108,15 @@ describe('AO3 adapter', () => {
     ]);
   });
 
-  it('acquires one credential-free Entire Work response for a range snapshot', async () => {
+  it('carries the reader\'s adult-content acknowledgement into the credential-free Entire Work request', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(`
       <div id="chapters"><div class="chapter" id="chapter-9"><div class="userstuff" role="article"><p>Chapter.</p></div></div></div>
     `, { status: 200, headers: { 'content-type': 'text/html' } }));
 
-    const result = await acquireAo3EntireWork('12345', 'https://archiveofourown.org/works/12345/chapters/9', fetcher);
+    const result = await acquireAo3EntireWork('12345', 'https://archiveofourown.org/works/12345/chapters/9?view_adult=true', fetcher);
 
     expect(fetcher).toHaveBeenCalledOnce();
-    expect(fetcher).toHaveBeenCalledWith('https://archiveofourown.org/works/12345?view_full_work=true', expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
+    expect(fetcher).toHaveBeenCalledWith('https://archiveofourown.org/works/12345?view_full_work=true&view_adult=true', expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
     expect(result.status).toBe('eligible');
   });
 

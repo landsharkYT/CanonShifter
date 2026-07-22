@@ -107,4 +107,15 @@ describe('transformation service', () => {
 
     expect(request.messages[0].content).not.toContain('word count');
   });
+
+  it('makes disabling style fidelity explicit without requesting a different style', () => {
+    const request = buildTransformationRequest({
+      instruction: 'Rewrite freely', sourceText: 'One two three.', maxOutputTokens: 200,
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'allow-rewrite', strict: false, styleFidelity: false }
+    });
+
+    expect(request.messages[0].content).toContain('No additional source-style fidelity constraint applies');
+    expect(request.messages[0].content).toContain('does not request a different style');
+    expect(request.messages[0].content).not.toContain('imitate the observable style');
+  });
 });

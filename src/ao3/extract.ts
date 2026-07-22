@@ -10,6 +10,7 @@ export type Ao3Extraction =
   | {
       status: 'eligible';
       workId: string;
+      workTitle?: string;
       chapters: Ao3Chapter[];
       currentChapterId: string;
       entireWork: boolean;
@@ -36,6 +37,7 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 export function toChapteredWorkSnapshot(extraction: Extract<Ao3Extraction, { status: 'eligible' }>): ChapteredWorkSnapshot {
   return {
     workId: extraction.workId,
+    workTitle: extraction.workTitle,
     acquiredAt: new Date().toISOString(),
     chapters: extraction.chapters.map((chapter) => ({
       chapterId: chapter.chapterId,
@@ -61,13 +63,19 @@ export async function acquireAo3EntireWork(
   const current = new URL(currentPageUrl);
   const hosts = allowedHosts ?? ['archiveofourown.org'];
   if (!hosts.includes(current.hostname)) return { status: 'ineligible', reason: 'not-ao3-work' };
-  const url = `${current.origin}/works/${workId}?view_full_work=true`;
-  const response = await fetcher(url, { credentials: 'omit', redirect: 'error', headers: { accept: 'text/html' } });
+  // This is called only after the visible page has been extracted as an eligible
+  // work, so the reader has already passed any AO3 adult-content warning. Carry
+  // that acknowledgement into the hidden, credential-free Entire Work request.
+  const url = new URL(`/works/${workId}`, current.origin);
+  url.searchParams.set('view_full_work', 'true');
+  url.searchParams.set('view_adult', 'true');
+  const requestUrl = url.href;
+  const response = await fetcher(requestUrl, { credentials: 'omit', redirect: 'error', headers: { accept: 'text/html' } });
   if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('text/html')) {
     return { status: 'ineligible', reason: 'ambiguous-chapters' };
   }
   const document = new DOMParser().parseFromString(await response.text(), 'text/html');
-  return extractAo3Work(document, url, hosts);
+  return extractAo3Work(document, requestUrl, hosts);
 }
 
 const STORY_SELECTOR = [
@@ -80,6 +88,9 @@ const STORY_SELECTOR = [
 export async function extractAo3Work(document: Document, pageUrl: string, allowedHosts?: string[]): Promise<Ao3Extraction> {
   const workId = workIdFromUrl(pageUrl, allowedHosts);
   if (!workId) return { status: 'ineligible', reason: 'not-ao3-work' };
+  const workTitle = normalizeSource([
+    document.querySelector<HTMLElement>('#workskin > .preface .title')?.textContent ?? ''
+  ]) || `Work ${workId}`;
 
   const chapterElements = [...document.querySelectorAll<HTMLElement>('#chapters > .chapter')];
   let parsedChapters: Ao3Chapter[];
@@ -105,6 +116,7 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
   return {
     status: 'eligible',
     workId,
+    workTitle,
     chapters: parsedChapters,
     currentChapterId: current.chapterId,
     entireWork: parsedChapters.length > 1,

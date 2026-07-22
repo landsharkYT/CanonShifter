@@ -48,6 +48,12 @@ const now = ref(Date.now());
 let clock: ReturnType<typeof setInterval> | undefined;
 
 const chapters = computed(() => workspace.value?.snapshot.chapters ?? []);
+const workLabel = computed(() => {
+  const snapshot = workspace.value?.snapshot;
+  if (!snapshot) return '';
+  const title = snapshot.workTitle ? ` * ${snapshot.workTitle}` : '';
+  return `AO3 work ${snapshot.workId}${title} * ${snapshot.chapters.length} chapters`;
+});
 const selected = computed(() => chapters.value.slice(startIndex.value, endIndex.value + 1));
 const existingCount = computed(() => {
   const ids = new Set(selected.value.map(({ chapterId }) => chapterId));
@@ -298,7 +304,7 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
 
 <template>
   <main>
-    <header><div><h1>Transform multiple chapters</h1><p v-if="workspace">AO3 work {{ workspace.snapshot.workId }} · {{ chapters.length }} chapters</p></div><a href="/popup.html">Quick controls</a></header>
+    <header><div><h1>Transform multiple chapters</h1><p v-if="workspace">{{ workLabel }}</p></div><a href="/popup.html">Quick controls</a></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <template v-if="workspace">
       <section aria-labelledby="range-heading">
