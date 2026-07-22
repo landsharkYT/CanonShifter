@@ -146,8 +146,13 @@ describe('AO3 adapter', () => {
     expect(second.status).toBe('eligible');
     if (first.status !== 'eligible' || second.status !== 'eligible') return;
     expect(first.fingerprint).not.toBe(second.fingerprint);
-    expect((await import('../src/ao3/extract')).toChapteredWorkSnapshot(first).chapters[0]?.images).toEqual([
+    const rangeChapter = (await import('../src/ao3/extract')).toChapteredWorkSnapshot(first).chapters[0];
+    expect(rangeChapter?.images).toEqual([
       { src: 'https://archiveofourown.org/first.png', alt: 'first' }
+    ]);
+    expect(rangeChapter?.segments).toEqual([
+      { kind: 'html', html: '<p>Same.</p>' },
+      { kind: 'image', imageIndex: 0 }
     ]);
   });
 

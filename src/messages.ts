@@ -51,7 +51,7 @@ export type RuntimeMessage =
   | { type: 'get-range-workspace-state' }
   | { type: 'start-range-job'; snapshot: ChapteredWorkSnapshot; startChapterId: string; endChapterId: string; instruction: string; guardrails?: TransformationGuardrails; verifyAdherence: boolean; contextBasis: 'current-reading' | 'published-source'; includeTagContext?: boolean; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
   | { type: 'get-range-job'; workId: string }
-  | { type: 'resume-range-job'; workId: string; snapshot: ChapteredWorkSnapshot; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
+  | { type: 'resume-range-job'; workId: string; snapshot: ChapteredWorkSnapshot; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean; replanForProviderLimit?: boolean }
   | { type: 'resolve-range-review'; workId: string; chapterId: string; action: 'accept' | 'retry' | 'skip' | 'cancel' }
   | { type: 'cancel-range-job'; workId: string }
   | { type: 'range-job-updated'; job: RangeJob }

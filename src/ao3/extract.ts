@@ -56,9 +56,17 @@ export function toChapteredWorkSnapshot(extraction: Extract<Ao3Extraction, { sta
       fingerprint: chapter.fingerprint,
       imageCount: chapter.segments.filter((segment) => segment.kind === 'image').length,
       images: chapter.segments.filter((segment): segment is Extract<StorySegment, { kind: 'image' }> => segment.kind === 'image')
-        .map(({ src, alt }) => ({ src, alt }))
+        .map(({ src, alt }) => ({ src, alt })),
+      segments: rangeSegments(chapter.segments)
     }))
   };
+}
+
+function rangeSegments(segments: StorySegment[]): NonNullable<ChapteredWorkSnapshot['chapters'][number]['segments']> {
+  let imageIndex = 0;
+  return segments.map((segment) => segment.kind === 'html'
+    ? segment
+    : { kind: 'image' as const, imageIndex: imageIndex++ });
 }
 
 export async function acquireAo3EntireWork(

@@ -4,6 +4,8 @@ import { browser } from 'wxt/browser';
 import type { RuntimeMessage } from '../../src/messages';
 import { chapterPlanningTokens, continuityPlanningInputBudget, partitionContinuityChapters, type ChapteredWorkSnapshot, type RangeJob } from '../../src/range/service';
 import type { ProviderSettings } from '../../src/retention/service';
+import { effectiveContextCapacity } from '../../src/provider/context-profile';
+import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, transformationContentSegments } from '../../src/range/sectioning';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../../src/storage/story-data';
 import { MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES } from '../../src/storage/story-data';
 import { tagCount } from '../../src/tag-context';
@@ -11,6 +13,7 @@ import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
   MAX_LENGTH_PERCENT,
   MIN_LENGTH_PERCENT,
+  estimateTokens,
   estimateTransformationBudget,
   type DialogueGuardrail,
   type TransformationGuardrails
@@ -26,6 +29,7 @@ interface WorkspaceState {
   versions: ChapterVersion[];
   selections: ReadingSelection[];
   provider?: Omit<ProviderSettings, 'apiKey'>;
+  sectionedGenerationAvailable?: boolean;
   storage?: { totalBytes: number; works: Array<{ workId: string; bytes: number }> };
 }
 
@@ -48,6 +52,7 @@ const busy = ref(false);
 const error = ref('');
 const spendingCapUsd = ref<number>();
 const unknownPricingAcknowledged = ref(false);
+const providerReplanRequired = ref(false);
 const now = ref(Date.now());
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
 const instructionValidationError = computed(() => instructionIssue.value
@@ -96,6 +101,9 @@ const guardrails = computed<TransformationGuardrails>(() => ({
   strict: strict.value,
   styleFidelity: styleFidelity.value
 }));
+const contextCapacity = computed(() => workspace.value?.provider
+  ? effectiveContextCapacity(workspace.value.provider.contextProfile, workspace.value.provider.contextLimit)
+  : 0);
 const budgets = computed(() => {
   const provider = workspace.value?.provider;
   if (!provider) return [];
@@ -103,43 +111,89 @@ const budgets = computed(() => {
     instruction: instruction.value,
     sourceText: transformationBase(chapter),
     model: provider.model,
-    contextLimit: provider.contextLimit,
+    contextLimit: contextCapacity.value,
     maximumOutputTokens: provider.maxOutputTokens,
     guardrails: guardrails.value,
     tagContext: includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined
   }));
 });
+const sectionPlans = computed(() => selected.value.map((chapter, index) => {
+  if (budgets.value[index]?.fits) return undefined;
+  const provider = workspace.value?.provider;
+  if (!workspace.value?.sectionedGenerationAvailable || provider?.maxOutputTokens === undefined) return undefined;
+  try {
+    const base = transformationBase(chapter);
+    const plan = planTransformationSections({
+      segments: transformationContentSegments(base, base === chapter.modelText ? chapter.segments : undefined),
+      maximumSourceTokens: sectionSourceTokenBudget(provider.maxOutputTokens, guardrails.value.length)
+    });
+    const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined));
+    return plan.sections.every((section) => sectionRequestFitsCapacity(
+      section,
+      sectionOutputTokenBudget(section.sourceTokens, guardrails.value.length, provider.maxOutputTokens!),
+      contextCapacity.value,
+      variableTokens
+    )) ? plan : undefined;
+  } catch { return undefined; }
+}));
+const sectionCount = computed(() => sectionPlans.value.reduce((total, plan) => total + (plan?.sections.length ?? 0), 0));
 const sourceTokens = computed(() => selected.value.reduce((total, chapter) => total + Math.ceil(transformationBase(chapter).length / 4), 0));
-const reservedOutput = computed(() => budgets.value.reduce((total, budget) => total + budget.reservedOutputTokens, 0));
+const chapterOutputReserves = computed(() => budgets.value.map((budget, index) => {
+  const plan = sectionPlans.value[index];
+  const maximum = workspace.value?.provider?.maxOutputTokens;
+  if (!plan || maximum === undefined) return budget.reservedOutputTokens;
+  return plan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.value.length, maximum), 0);
+}));
+const reservedOutput = computed(() => chapterOutputReserves.value.reduce((total, tokens) => total + tokens, 0));
 const planningPartitions = computed(() => {
   const snapshot = workspace.value?.snapshot;
   const provider = workspace.value?.provider;
   if (!snapshot || !provider || selected.value.length <= 1) return 0;
-  const planningBudget = continuityPlanningInputBudget(provider.contextLimit);
+  const planningBudget = continuityPlanningInputBudget(contextCapacity.value);
   return partitionContinuityChapters(snapshot, chapters.value[startIndex.value]!.chapterId, chapters.value[endIndex.value]!.chapterId, planningBudget).length;
 });
 const planningCalls = computed(() => planningPartitions.value <= 1 ? planningPartitions.value : planningPartitions.value + 1);
 const planningOversized = computed(() => {
   const provider = workspace.value?.provider;
   if (!provider || selected.value.length <= 1) return false;
-  const budget = continuityPlanningInputBudget(provider.contextLimit);
+  if (workspace.value?.sectionedGenerationAvailable) return false;
+  const budget = continuityPlanningInputBudget(contextCapacity.value);
   return chapters.value.slice(0, endIndex.value + 1).some((chapter) => chapterPlanningTokens(chapter) > budget);
 });
-const guaranteedCalls = computed(() => selected.value.length * (verifyAdherence.value ? 2 : 1) + planningCalls.value);
-const possibleCalls = computed(() => guaranteedCalls.value + (verifyAdherence.value ? selected.value.length : 0));
+const guaranteedCalls = computed(() => budgets.value.reduce((total, budget, index) => {
+  const sections = sectionPlans.value[index]?.sections.length;
+  return total + (sections ? 1 + sections + 1 + (verifyAdherence.value ? sections : 0) : (verifyAdherence.value ? 2 : 1));
+}, planningCalls.value));
+const possibleCalls = computed(() => guaranteedCalls.value + budgets.value.reduce((total, _budget, index) => {
+  const sections = sectionPlans.value[index]?.sections.length;
+  return total + (sections ? sections + Math.max(0, sections - 1) * 2 + (verifyAdherence.value ? sections : 0) : (verifyAdherence.value ? 1 : 0));
+}, 0));
 const chargeRange = computed(() => {
   const pricing = workspace.value?.provider?.pricing;
   if (!pricing) return undefined;
-  const transformInput = budgets.value.reduce((total, budget) => total + budget.inputTokens, 0);
+  const transformInput = budgets.value.reduce((total, budget, index) => total + (sectionPlans.value[index]
+    ? Math.ceil((budget.inputTokens + sectionPlans.value[index]!.sections.length * 5_000) * 1.1)
+    : budget.inputTokens), 0);
   const planningInput = planningCalls.value ? Math.ceil(sourceTokens.value * 1.1) + planningCalls.value * 2_000 : 0;
   const planningOutput = planningPartitions.value <= 1 ? planningCalls.value * 8_192 : planningPartitions.value * 4_096 + 8_192;
+  const maximumProviderOutput = workspace.value?.provider?.maxOutputTokens ?? 4_096;
+  const chapterPlanMinimumInput = sectionPlans.value.reduce((total, plan) => total + (plan ? plan.sections.reduce((sum, section) => sum + section.sourceTokens, 0) + 5_000 : 0), 0);
+  const chapterPlanMinimumOutput = sectionPlans.value.reduce((total, plan) => total + (plan ? Math.min(4_096, maximumProviderOutput) : 0), 0);
+  const chapterPlanExtraCalls = sectionPlans.value.reduce((total, plan) => total + (plan ? plan.sections.length : 0), 0);
+  const chapterPlanExtraInput = chapterPlanExtraCalls * 5_000 + sourceTokens.value;
+  const chapterPlanExtraOutput = chapterPlanExtraCalls * Math.min(4_096, maximumProviderOutput);
   const reviewInput = verifyAdherence.value
-    ? budgets.value.reduce((total, budget) => total + budget.inputTokens + budget.reservedOutputTokens + 20_000, 0)
+    ? budgets.value.reduce((total, budget, index) => total + budget.inputTokens + chapterOutputReserves.value[index]! + (sectionPlans.value[index]?.sections.length ?? 1) * 5_000, 0)
     : 0;
-  const minimumInput = transformInput + planningInput + reviewInput;
-  const minimumOutput = reservedOutput.value + planningOutput + (verifyAdherence.value ? selected.value.length * 2_048 : 0);
-  const repairInput = verifyAdherence.value ? reviewInput : 0;
-  const repairOutput = verifyAdherence.value ? reservedOutput.value : 0;
+  const minimumInput = transformInput + planningInput + chapterPlanMinimumInput + reviewInput;
+  const minimumOutput = reservedOutput.value + planningOutput + chapterPlanMinimumOutput + (verifyAdherence.value
+    ? sectionPlans.value.reduce((total, plan) => total + (plan?.sections.length ?? 1) * 2_048, 0)
+    : 0) + sectionPlans.value.reduce((total, plan) => total + (plan ? 2_048 : 0), 0);
+  const seamCount = sectionPlans.value.reduce((total, plan) => total + Math.max(0, (plan?.sections.length ?? 0) - 1), 0);
+  const seamRepairInput = sectionPlans.value.reduce((total, plan, index) => total + (plan ? chapterOutputReserves.value[index]! * 2 + Math.max(0, plan.sections.length - 1) * 5_000 : 0), 0);
+  const seamRepairOutput = seamCount * (Math.min(4_096, maximumProviderOutput) + Math.min(2_048, maximumProviderOutput));
+  const repairInput = (verifyAdherence.value ? reviewInput : 0) + seamRepairInput + chapterPlanExtraInput;
+  const repairOutput = (verifyAdherence.value ? reservedOutput.value : 0) + seamRepairOutput + chapterPlanExtraOutput;
   const cost = (input: number, output: number) => (input * pricing.inputPerMillion + output * pricing.outputPerMillion) / 1_000_000;
   return { minimum: cost(minimumInput, minimumOutput), maximum: cost(minimumInput + repairInput, minimumOutput + repairOutput) };
 });
@@ -152,7 +206,10 @@ const snapshotBytes = computed(() => {
     : { workId: snapshot.workId, workTitle: snapshot.workTitle, acquiredAt: snapshot.acquiredAt, chapters: snapshot.chapters };
   return new TextEncoder().encode(JSON.stringify(retainedSnapshot)).byteLength;
 });
-const estimatedStorageBytes = computed(() => reservedOutput.value * 4 + selected.value.length * 4_096);
+const estimatedStorageBytes = computed(() => budgets.value.reduce((total, _budget, index) => {
+  const output = chapterOutputReserves.value[index] ?? 0;
+  return total + output * 4 * (sectionPlans.value[index] ? 3 : 1) + (sectionPlans.value[index] ? 44_096 : 4_096);
+}, 0));
 const storageBlocked = computed(() => {
   const storage = workspace.value?.storage;
   if (!storage) return snapshotBytes.value > MAX_WORK_SNAPSHOT_BYTES;
@@ -161,9 +218,9 @@ const storageBlocked = computed(() => {
     || currentWorkBytes + snapshotBytes.value + estimatedStorageBytes.value > MAX_RETAINED_WORK_BYTES
     || storage.totalBytes + snapshotBytes.value + estimatedStorageBytes.value > MAX_STORY_DATA_BYTES;
 });
-const blocked = computed(() => budgets.value.some((budget) => !budget.fits || (
-  verifyAdherence.value
-  && Math.ceil((budget.inputTokens + budget.reservedOutputTokens * 2 + 20_000) * 1.1) > (workspace.value?.provider?.contextLimit ?? 0)
+const blocked = computed(() => budgets.value.some((budget, index) => (!budget.fits && !sectionPlans.value[index]) || (
+  budget.fits && verifyAdherence.value
+  && Math.ceil((budget.inputTokens + budget.reservedOutputTokens * 2 + 20_000) * 1.1) > contextCapacity.value
 )));
 const active = computed(() => job.value && ['preparing', 'planning', 'active'].includes(job.value.status));
 const frozen = computed(() => Boolean(job.value && !['completed', 'cancelled'].includes(job.value.status)));
@@ -171,6 +228,47 @@ const needsReview = computed(() => {
   if (!job.value) return undefined;
   return chapters.value.map((chapter) => ({ chapter, state: job.value!.chapterStates[chapter.chapterId] }))
     .find((entry) => entry.state?.status === 'needs-review') as { chapter: typeof chapters.value[number]; state: Extract<RangeJob['chapterStates'][string], { status: 'needs-review' }> } | undefined;
+});
+const outputLimitFailure = computed(() => Object.values(job.value?.chapterStates ?? {})
+  .some((state) => state.status === 'failed' && state.error.includes('Retry with smaller sections')));
+const reviewRetryLabel = computed(() => {
+  if (!needsReview.value || !job.value) return 'Retry chapter';
+  const sectioned = job.value.sectionedChapters?.[needsReview.value.chapter.chapterId];
+  const keepCount = Math.max(0, (needsReview.value.state.retryFromSection ?? 1) - 1);
+  const count = Math.max(0, (sectioned?.checkpoints.length ?? 0) - keepCount);
+  return count ? `Retry affected section (discard ${count} dependent checkpoint${count === 1 ? '' : 's'})` : 'Retry affected section';
+});
+const reviewRetryDisclosure = computed(() => {
+  if (!needsReview.value || !job.value) return '';
+  const sectioned = job.value.sectionedChapters?.[needsReview.value.chapter.chapterId];
+  if (!sectioned) return 'Retrying regenerates the chapter; review the preflight maximum before continuing.';
+  const start = Math.max(0, (needsReview.value.state.retryFromSection ?? 1) - 1);
+  const remaining = sectioned.sections.slice(start);
+  const dependent = Math.max(0, sectioned.checkpoints.length - start);
+  const calls = remaining.length + 1 + (job.value.verifyAdherence ? remaining.length * 2 : 0) + Math.max(0, remaining.length - 1) * 2;
+  const pricing = workspace.value?.provider?.pricing;
+  const maximum = workspace.value?.provider?.maxOutputTokens;
+  if (!pricing || maximum === undefined) return `Retrying discards ${dependent} dependent checkpoint${dependent === 1 ? '' : 's'} and may make up to ${calls} provider calls; cost is unknown.`;
+  const output = remaining.reduce((total, section) => total + sectionOutputTokenBudget(section.sourceTokens, guardrails.value.length, maximum), 0);
+  const input = remaining.reduce((total, section) => total + section.sourceTokens + 10_000, 0) + output * 2;
+  const charge = (input * pricing.inputPerMillion + (output * 2 + calls * Math.min(2_048, maximum)) * pricing.outputPerMillion) / 1_000_000;
+  return `Retrying discards ${dependent} dependent checkpoint${dependent === 1 ? '' : 's'} and may make up to ${calls} provider calls · maximum additional estimated charge ${formatUsd(charge)}.`;
+});
+const reviewPreviewHtml = computed(() => {
+  if (!needsReview.value || !job.value) return '';
+  const section = job.value.sectionedChapters?.[needsReview.value.chapter.chapterId]?.checkpoints[(needsReview.value.state.retryFromSection ?? 1) - 1]?.html;
+  if (!section) return needsReview.value.state.candidateHtml;
+  const location = needsReview.value.state.candidateHtml.indexOf(section);
+  return location < 0 ? needsReview.value.state.candidateHtml : needsReview.value.state.candidateHtml.slice(location);
+});
+const smallerSectionDisclosure = computed(() => {
+  if (!outputLimitFailure.value || !job.value) return '';
+  const entry = Object.entries(job.value.sectionedChapters ?? {}).find(([chapterId]) => job.value?.chapterStates[chapterId]?.status === 'failed');
+  if (!entry) return '';
+  try {
+    const replanned = replanRemainingSectionsSmaller(entry[1].sections, entry[1].checkpoints.length);
+    return `The retry keeps ${entry[1].checkpoints.length} completed checkpoints and replans ${replanned.length - entry[1].checkpoints.length} smaller sections. Review the updated maximum charge above.`;
+  } catch { return 'The remaining passage will be checked for smaller safe sections before another provider call.'; }
 });
 const progress = computed(() => {
   if (!job.value) return '';
@@ -187,7 +285,7 @@ const progress = computed(() => {
   const elapsed = Math.max(0, Math.floor((now.value - Date.parse(job.value.createdAt)) / 1000));
   const cap = job.value.spendingCapUsd;
   const spent = job.value.accumulatedChargeUsd ?? 0;
-  return `${phase}${current ? ` chapter ${current.ordinal}/${chapters.value.length}` : ''} · ${complete} transformed · ${skipped} skipped · ${failed} failed · ${remaining} remaining · ${job.value.receivedCharacters ?? 0} received characters · ${elapsed}s · ${formatUsd(spent)} spent${cap === undefined ? '' : ` · ${formatUsd(Math.max(0, cap - spent))} cap remaining`}`;
+  return `${phase}${current ? ` chapter ${current.ordinal}/${chapters.value.length}` : ''}${job.value.currentSection ? ` · section ${job.value.currentSection.ordinal}/${job.value.currentSection.total}` : ''} · ${complete} transformed · ${skipped} skipped · ${failed} failed · ${remaining} remaining · ${job.value.receivedCharacters ?? 0} received characters · ${elapsed}s · ${formatUsd(spent)} spent${cap === undefined ? '' : ` · ${formatUsd(Math.max(0, cap - spent))} cap remaining`}`;
 });
 
 onMounted(async () => {
@@ -268,8 +366,10 @@ async function start(): Promise<void> {
       verifyAdherence: verifyAdherence.value, contextBasis: contextBasis.value,
       includeTagContext: includeTagContext.value,
       spendingCapUsd: workspace.value.provider?.pricing ? spendingCapUsd.value : undefined,
-      unknownPricingAcknowledged: workspace.value.provider?.pricing ? undefined : unknownPricingAcknowledged.value
-    }) as { ok: boolean; error?: string; job?: RangeJob };
+      unknownPricingAcknowledged: workspace.value.provider?.pricing ? undefined : unknownPricingAcknowledged.value,
+      replanForProviderLimit: providerReplanRequired.value || undefined
+    }) as { ok: boolean; error?: string; job?: RangeJob; requiresProviderReplan?: boolean };
+    if (response.requiresProviderReplan) providerReplanRequired.value = true;
     if (!response?.ok || !response.job) throw new Error(response?.error ?? 'The range job did not start.');
     job.value = response.job;
   } catch (cause) {
@@ -396,10 +496,11 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
           <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="frozen || !tagContextAvailable"> Include tags in context</label></span>
         </fieldset>
       </section>
-      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} additional retained history</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">{{ includeTagContext ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.' : 'At least one selected chapter exceeds the configured model capacity.' }}</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
+      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p v-if="sectionCount">Sectioned generation · {{ sectionCount }} sections</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} peak additional storage</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">{{ includeTagContext ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.' : 'At least one selected chapter cannot be divided into safe sections for this provider.' }}</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
       <section v-if="job" aria-labelledby="progress-heading"><h2 id="progress-heading">Job</h2><p role="status" aria-live="polite">{{ job.status }} · {{ progress }}</p><details v-if="job.continuityBrief || job.styleProfile"><summary>Continuity and style plan</summary><h3>Continuity brief</h3><pre>{{ job.continuityBrief }}</pre><h3>Style profile</h3><pre>{{ job.styleProfile }}</pre></details></section>
-      <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate</summary><iframe class="preview" sandbox="" title="Candidate chapter preview" :srcdoc="needsReview.state.candidateHtml"></iframe></details><div class="review-actions"><button @click="resolveReview('accept')">Accept anyway</button><button @click="resolveReview('retry')">Retry chapter</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
-      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
+      <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><p v-if="needsReview.state.retryFromSection">Issue location: section or seam {{ needsReview.state.retryFromSection }}.</p><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate at issue location</summary><iframe class="preview" sandbox="" :title="`Candidate chapter preview near section ${needsReview.state.retryFromSection ?? 1}`" :srcdoc="reviewPreviewHtml"></iframe></details><p>{{ reviewRetryDisclosure }}</p><div class="review-actions"><button @click="resolveReview('accept')">Accept chapter anyway</button><button @click="resolveReview('retry')">{{ reviewRetryLabel }}</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
+      <p v-if="smallerSectionDisclosure">{{ smallerSectionDisclosure }}</p>
+      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : providerReplanRequired ? 'Replan remaining sections' : outputLimitFailure ? 'Retry with smaller sections' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
       <ol class="chapters"><li v-for="chapter in chapters" :key="chapter.chapterId"><span>{{ chapter.ordinal }}. {{ chapter.title }}</span><span class="chapter-actions"><strong>{{ job?.chapterStates[chapter.chapterId]?.status ?? (workspace.results.some(result => result.chapterId === chapter.chapterId) ? 'transformed' : 'source') }}</strong><button v-if="workspace.results.some(result => result.chapterId === chapter.chapterId)" :data-testid="`delete-chapter-${chapter.chapterId}`" :disabled="frozen" @click="deleteChapterResult(chapter.chapterId)">Delete</button></span></li></ol>
     </template>
   </main>

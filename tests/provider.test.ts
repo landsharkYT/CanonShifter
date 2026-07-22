@@ -85,6 +85,20 @@ describe('OpenAI-compatible provider', () => {
     expect(onText).not.toHaveBeenCalled();
   });
 
+  it('reports output-limit completion for JSON and streaming responses', async () => {
+    const jsonFetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '<p>Partial.</p>' }, finish_reason: 'length' }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const streamFetcher = vi.fn().mockResolvedValue(new Response(
+      'data: {"choices":[{"delta":{"content":"<p>Partial.</p>"}}]}\n\ndata: {"choices":[{"finish_reason":"length"}]}\n\ndata: [DONE]\n\n',
+      { status: 200, headers: { 'content-type': 'text/event-stream' } }
+    ));
+    const settings = { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'fiction-model', contextLimit: 8000 };
+
+    await expect(new OpenAiCompatibleProvider(settings, jsonFetcher).transform([], 100)).resolves.toMatchObject({ finishReason: 'length' });
+    await expect(new OpenAiCompatibleProvider(settings, streamFetcher).transform([], 100)).resolves.toMatchObject({ finishReason: 'length' });
+  });
+
   it('fails closed when an event stream ends without its completion marker', async () => {
     const fetcher = vi.fn().mockResolvedValue(new Response('data: {"choices":[{"delta":{"content":"<p>Partial"}}]}\n\n', {
       status: 200,

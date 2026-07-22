@@ -17,6 +17,7 @@ export interface SavedChapterResult {
   createdAt: string;
   rangeJobId: string;
   adherence: 'passed' | 'accepted-anyway' | 'not-checked';
+  overrideReasons?: Array<'seam' | 'adherence' | 'length'>;
   receipt?: TransformationReceipt;
 }
 

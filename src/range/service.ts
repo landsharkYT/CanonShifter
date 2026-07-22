@@ -3,6 +3,9 @@ import { buildTransformationRequest } from '../transformation/service';
 import type { PricingSnapshot } from '../retention/service';
 import type { TransformationReceipt } from '../retention/service';
 import type { TagContext } from '../tag-context';
+import type { ChapterContentSegment } from './sectioning';
+import type { TransformationSection } from './sectioning';
+import type { ContextProfile } from '../provider/context-profile';
 
 export interface ChapterSnapshot {
   chapterId: string;
@@ -13,6 +16,7 @@ export interface ChapterSnapshot {
   fingerprint: string;
   imageCount: number;
   images?: Array<{ src: string; alt: string }>;
+  segments?: ChapterContentSegment[];
 }
 
 export interface ChapteredWorkSnapshot {
@@ -43,7 +47,20 @@ export type RangeChapterState =
   | { status: 'transformed'; resultId: string }
   | { status: 'failed'; error: string }
   | { status: 'skipped' }
-  | { status: 'needs-review'; candidateHtml: string; violations: string[]; receipt?: TransformationReceipt };
+  | { status: 'needs-review'; candidateHtml: string; violations: string[]; issueKinds?: ReviewIssueKind[]; retryFromSection?: number; receipt?: TransformationReceipt };
+
+export type ReviewIssueKind = 'seam' | 'adherence' | 'length';
+
+export interface SectionCheckpoint {
+  sectionId: string;
+  html: string;
+}
+
+export interface SectionedChapterState {
+  sections: TransformationSection[];
+  chapterTransformationPlan?: string;
+  checkpoints: SectionCheckpoint[];
+}
 
 export interface RangeJob {
   id: string;
@@ -58,6 +75,9 @@ export interface RangeJob {
   contextBasis: 'current-reading' | 'published-source';
   providerOrigin: string;
   model: string;
+  contextProfile?: ContextProfile;
+  effectiveContextCapacity?: number;
+  initialMaximumOutputTokens?: number;
   status: 'preparing' | 'planning' | 'active' | 'paused' | 'interrupted' | 'completed' | 'cancelled' | 'failed';
   phase: 'preparing-snapshot' | 'planning-context' | 'transforming' | 'reviewing' | 'repairing' | 'saving';
   chapterStates: Record<string, RangeChapterState>;
@@ -69,6 +89,8 @@ export interface RangeJob {
   spendingCapUsd?: number;
   accumulatedChargeUsd: number;
   receivedCharacters?: number;
+  currentSection?: { ordinal: number; total: number };
+  sectionedChapters?: Record<string, SectionedChapterState>;
   createdAt: string;
   updatedAt: string;
 }
@@ -210,6 +232,9 @@ export function createRangeJob(input: {
   spendingCapUsd?: number;
   transformationBases?: Record<string, ChapterTransformationBase>;
   includeTagContext?: boolean;
+  contextProfile?: ContextProfile;
+  effectiveContextCapacity?: number;
+  initialMaximumOutputTokens?: number;
   now?: string;
 }): RangeJob {
   const selection = rangeSelection(input.snapshot, input.startChapterId, input.endChapterId);
@@ -231,6 +256,9 @@ export function createRangeJob(input: {
     accumulatedChargeUsd: 0,
     providerOrigin: input.providerOrigin,
     model: input.model,
+    contextProfile: input.contextProfile,
+    effectiveContextCapacity: input.effectiveContextCapacity,
+    initialMaximumOutputTokens: input.initialMaximumOutputTokens,
     status: selection.chapters.length === 1 ? 'active' : 'planning',
     phase: selection.chapters.length === 1 ? 'transforming' : 'planning-context',
     chapterStates: Object.fromEntries(input.snapshot.chapters.map(({ chapterId }) => [chapterId, { status: 'source' as const }])),

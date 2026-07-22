@@ -7,15 +7,20 @@ import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
   MAX_LENGTH_PERCENT,
   MIN_LENGTH_PERCENT,
+  estimateTokens,
   estimateTransformationBudget,
   normalizeTransformationGuardrails,
   type DialogueGuardrail,
   type TransformationGuardrails
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
+import { effectiveContextCapacity } from '../../src/provider/context-profile';
+import { planTransformationSections, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, transformationContentSegments } from '../../src/range/sectioning';
 import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import type { RangeJob } from '../../src/range/service';
 import { tagCount } from '../../src/tag-context';
+
+declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
 const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
@@ -86,17 +91,48 @@ const budget = computed(() => extracted.value && providerSummary.value?.provider
       sourceText: transformationBaseText.value,
       model: providerSummary.value.provider.model,
       includeUsage: isNanoGptEndpoint(providerSummary.value.provider.baseUrl),
-      contextLimit: providerSummary.value.provider.contextLimit,
+      contextLimit: effectiveContextCapacity(providerSummary.value.provider.contextProfile, providerSummary.value.provider.contextLimit),
       maximumOutputTokens: providerSummary.value.provider.maxOutputTokens,
       guardrails: selectedGuardrails(),
       tagContext: includeTagContext.value ? extracted.value.tagContext : undefined
     })
   : undefined);
+const sectionPlan = computed(() => {
+  const extraction = extracted.value;
+  const provider = providerSummary.value?.provider;
+  if (budget.value?.fits !== false || !__CANONSHIFTER_SECTIONED_GENERATION__ || !extraction || provider?.maxOutputTokens === undefined) return undefined;
+  try {
+    let imageIndex = 0;
+    const sourceSegments = extraction.segments.map((segment) => segment.kind === 'html'
+      ? segment
+      : { kind: 'image' as const, imageIndex: imageIndex++ });
+    const plan = planTransformationSections({
+      segments: transformationContentSegments(transformationBaseText.value, transformationBaseText.value === extraction.modelText ? sourceSegments : undefined),
+      maximumSourceTokens: sectionSourceTokenBudget(provider.maxOutputTokens, selectedGuardrails().length)
+    });
+    const contextCapacity = effectiveContextCapacity(provider.contextProfile, provider.contextLimit);
+    const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? extraction.tagContext : undefined));
+    return plan.sections.every((section) => sectionRequestFitsCapacity(
+      section,
+      sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, provider.maxOutputTokens!),
+      contextCapacity,
+      variableTokens
+    )) ? plan : undefined;
+  } catch { return undefined; }
+});
 const estimate = computed(() => budget.value?.inputTokens ?? (extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0));
 const maximumCost = computed(() => {
   const pricing = providerSummary.value?.pricingKnown ? providerSummary.value.provider?.pricing : undefined;
   if (!pricing || !budget.value) return undefined;
-  return (budget.value.inputTokens * pricing.inputPerMillion + budget.value.reservedOutputTokens * pricing.outputPerMillion) / 1_000_000;
+  const plan = sectionPlan.value;
+  const maximumOutput = providerSummary.value?.provider?.maxOutputTokens;
+  if (!plan || maximumOutput === undefined) return (budget.value.inputTokens * pricing.inputPerMillion + budget.value.reservedOutputTokens * pricing.outputPerMillion) / 1_000_000;
+  const sectionOutput = plan.sections.reduce((total, section) => total + sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, maximumOutput), 0);
+  const seams = Math.max(0, plan.sections.length - 1);
+  const inputTokens = Math.ceil(budget.value.inputTokens * 3 + plan.sections.length * 10_000 + sectionOutput * 2);
+  const outputTokens = sectionOutput + (plan.sections.length + 1) * Math.min(4_096, maximumOutput)
+    + 2_048 + seams * (Math.min(4_096, maximumOutput) + Math.min(2_048, maximumOutput));
+  return (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000;
 });
 const thinkingRouteSelected = computed(() => /:thinking(?:$|[-:])/iu.test(providerSummary.value?.provider?.model ?? ''));
 const longContextPricingRisk = computed(() => isNanoGptEndpoint(providerSummary.value?.provider?.baseUrl ?? '') && (budget.value?.inputTokens ?? 0) >= 200_000);
@@ -555,14 +591,14 @@ function usageText(usage: TokenUsage): string {
       </div>
       <div v-else class="estimate" aria-label="Generation estimate">
         <p>{{ providerOrigin }} · {{ providerSummary?.provider?.model || 'No model' }}</p>
-        <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p>
+        <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p><p v-if="sectionPlan">Sectioned generation · {{ sectionPlan.sections.length }} sections.</p>
         <p v-if="maximumCost !== undefined">Maximum estimated charge: {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown—check your provider.</p>
         <p v-if="thinkingRouteSelected">Thinking route selected. It may take longer than the standard MiMo route for routine transformations.</p>
         <p v-if="longContextPricingRisk">Long-context pricing may apply above the provider’s model-specific threshold; verify the current NanoGPT rate before generating.</p>
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button>

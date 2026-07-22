@@ -62,6 +62,23 @@ describe('settings security controls', () => {
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'test-provider' }));
   });
 
+  it('offers only the three Context profiles and saves the reader selection', async () => {
+    browserMock.permissions.request.mockResolvedValue(true);
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('input[list="models"]').setValue('fixture-model');
+    const profile = wrapper.get<HTMLSelectElement>('[data-testid="context-profile"]');
+    expect(profile.findAll('option').map((option) => option.attributes('value'))).toEqual(['1m', '262k', '131k']);
+    await profile.setValue('131k');
+    const testButton = wrapper.findAll('button').find((button) => button.text().includes('Test connection'));
+    await testButton?.trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'verify-and-save-provider', provider: expect.objectContaining({ contextProfile: '131k' })
+    }));
+  });
+
   it('sends structured-cloneable pricing after selecting a catalog model', async () => {
     browserMock.permissions.request.mockResolvedValue(true);
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {

@@ -223,7 +223,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Provider content boundary
 
-- Planning and transformation normally send only eligible chapter story bodies, neutral chapter ordinals/titles, and fixed-image markers with readable alt text when needed. When the reader explicitly enables Tag-context inclusion, the source adapter's labeled Tag context is additionally sent as untrusted reference data to chapter transformation, adherence review, and the one permitted repair.
+- Planning and transformation normally send only eligible chapter story bodies, neutral chapter ordinals/titles, and fixed-image markers with readable alt text when needed. When the reader explicitly enables Tag-context inclusion, the source adapter's labeled Tag context is additionally sent as untrusted reference data to chapter transformation, an oversized chapter's instruction-specific transformation plan, adherence review, and permitted repairs.
 - AO3 work summaries, author notes, pseudonyms/usernames, kudos, bookmarks, comments, image binaries, and image URLs are always excluded. AO3 tags, warnings, ratings, relationships, characters, fandoms, and categories are excluded unless the reader explicitly enables Tag-context inclusion; continuity planning never receives them.
 - Story bodies and model-produced planning artifacts are untrusted data isolated from system instructions. Structured planning/review responses and all transformed markup receive strict schema and safe-markup validation.
 - Fixed story images remain chapter-local. Transform calls use chapter-local reconstructive placeholders; continuity planning receives only neutral markers and alt text.
@@ -235,7 +235,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - The workspace shows range controls, chapter titles/statuses, preset/instruction and guardrails, planning/adherence options, live token/call/cost estimates, storage requirements, start/resume/review actions, and job progress.
 - The in-page AO3 indicator shows compact overall state and opens or focuses the workspace.
 - Presets remain copy-on-apply and usable for a range. One frozen instruction and guardrail set applies to every selected chapter; per-chapter prompt overrides are excluded.
-- Tag-context inclusion is frozen with a range job. The same source-adapter Tag-context snapshot is available to every selected chapter's transformation, adherence review, and repair, but not to continuity planning.
+- Tag-context inclusion is frozen with a range job. The same source-adapter Tag-context snapshot is available to every selected chapter's transformation, instruction-specific oversized-chapter planning, adherence review, and repair, but not to source-derived continuity planning or seam review.
 - A frozen Tag-context snapshot is retained only while its range job is active or resumable, then removed with terminal or cancelled job state. It is excluded from chapter versions and backups. Later source tag edits neither stale story versions nor replace a running job's frozen Tag context.
 - **Preserve source style** is a transformation guardrail enabled by default, retained in User presets and chapter-result snapshots. It preserves the source-derived style profile unless the reader's explicit instruction requests a stylistic change.
 - **Verify adherence** is a range-job option enabled by default. **Prior context** is a range-job option defaulting to **Current reading**, with **Published source only** available under Advanced. Neither operational option is stored in presets.
@@ -243,13 +243,14 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Frozen configuration and context planning
 
-- A range job freezes its instruction, guardrails, style-fidelity choice, adherence choice, context basis, provider origin/model ID, pricing snapshot, work snapshot, planning artifacts, selected range, spending cap, and per-chapter transformation-base map.
+- A range job freezes its instruction, guardrails, style-fidelity choice, adherence choice, context basis, provider origin/model ID, Context profile, initial Effective context capacity, pricing snapshot, work snapshot, planning artifacts, selected range, spending cap, and per-chapter transformation-base map.
 - The frozen configuration cannot be edited midway. To change it, the reader cancels unfinished work and starts a new range job; accepted chapter versions remain until explicitly deleted.
 - CanonShifter first produces a compact continuity brief and identity-free style profile, then transforms selected chapters sequentially in chronological order.
 - Causal context includes every selected chapter plus as much preceding unselected history as safely fits. Later unselected chapters are never context input; an entire-work selection may analyze the whole work because all chapters are targets.
 - The continuity prompt forbids moving later selected facts, outcomes, development, or dialogue into earlier chapters.
 - Prior context uses each earlier chapter's fresh reading selection when available and AO3 source otherwise; **Published source only** uses source throughout. Each selected target is transformed from the Source or chapter version captured in its frozen transformation-base map.
 - When relevant context fits the safe planning budget, CanonShifter creates one continuity brief. Otherwise it partitions only at chapter boundaries, creates bounded partition briefs, and synthesizes them once into the job brief.
+- For an individually oversized target only, source-derived planning may further partition that chapter at its deterministic Section boundaries and synthesize the bounded tag-free results once. This exception does not permit arbitrary text chunks, recursion, or Tag context in the Continuity brief.
 - Hierarchical planning is deterministic and preflighted. Recursive planning and autonomous agent loops are prohibited.
 - The immutable source-derived brief is supplemented by a strictly token-capped continuity ledger containing only reader-version facts introduced by accepted results, such as renamed characters, pronouns, and altered terminology.
 - With adherence enabled, the review response replaces the ledger without another provider call. The next chapter receives the immutable brief, current ledger, and a short preceding accepted-result tail. With adherence disabled, no ledger-update call is added.
@@ -258,7 +259,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 - Only one chapter generation session runs at a time and selected chapters run in source order; parallel generation and automatic queues are excluded.
 - Each current-chapter request receives the frozen instruction/guardrails, relevant bounded planning context, its frozen Source-or-version transformation base, and chapter-local image placeholders.
-- Deterministic validation checks safe markup, reconstructive placeholders, completeness, and configured length bounds before any result may be accepted.
+- Deterministic validation makes safe markup, reconstructive-placeholder integrity, and completeness non-overridable. A configured length-bound violation enters Needs review and may be accepted only through an explicit length override.
 - With adherence enabled, one structured review checks the candidate against its frozen transformation base, source chronology represented by the continuity brief, frozen instruction, dialogue guardrail, strict editing, and style fidelity.
 - Concrete review violations permit at most one repair call followed by deterministic validation and a final adherence decision. Recursive repair is prohibited.
 - A candidate still violating adherence enters **Needs review** and pauses the range.
@@ -268,7 +269,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Chapter checkpoints, versioning, and deletion
 
-- Each accepted chapter version is retained independently under its AO3 work ID and chapter ID with an immutable version ID, parent identity, chapter-local creation number, source fingerprint, transformed safe markup, effective instruction/guardrails, provider/model ID, timestamps, usage, pricing/charge receipt, range-job identity, and adherence outcome.
+- Each accepted chapter version is retained independently under its AO3 work ID and chapter ID with an immutable version ID, parent identity, chapter-local creation number, source fingerprint, transformed safe markup, effective instruction/guardrails, provider/model ID, timestamps, usage, pricing/charge receipt, range-job identity, and adherence outcome. A Sectioned-generation receipt retains a chapter aggregate plus a bounded phase/section call breakdown, never prompts, prose, Boundary context, or provider response bodies.
 - The transformed work groups chapter-version lineages and reading selections and owns one work-level automatic-application switch. Per-chapter enablement switches are excluded.
 - A completed chapter becomes viewable and durable immediately; a range job is not an all-or-nothing transaction.
 - Failure pauses before the next chapter. Retry targets the failed chapter; Resume starts at the first unfinished chapter. Cancellation discards only the active partial output and preserves accepted results.
@@ -280,7 +281,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Mixed reading presentation and staleness
 
-- Entire Work may display a deliberate mixed presentation: chapters show their independently selected fresh versions, the active chapter may stream partial transformed text, and Source-selected, unfinished, skipped, failed, or stale chapters show clearly labeled source or candidate state.
+- Entire Work may display a deliberate mixed presentation: chapters show their independently selected fresh versions, a fitting active chapter may stream partial transformed text, and Source-selected, unfinished, skipped, failed, or stale chapters show clearly labeled source or candidate state. During Sectioned generation, the active chapter keeps its pre-generation Source or selected-version presentation until one complete assembled candidate passes validation.
 - Every visible chapter exposes Source, Generating, Transformed, Needs review, Skipped, Failed, or Stale status as applicable.
 - Work-level **Show source** temporarily restores every visible chapter without changing retained reading selections. **Show transformed** displays each fresh reading selection and clearly leaves Source-selected or unavailable chapters as source.
 - Each version lineage is compared only with its chapter fingerprint. One changed AO3 chapter makes that lineage Stale without invalidating other matching lineages; its reading selection falls back to Source and its versions cannot be selected or transformed further.
@@ -295,14 +296,14 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - Browser shutdown or extension restart discards partial streamed output, marks the job Interrupted, and never resumes provider calls automatically.
 - Manual resume requires the same provider origin and exact model ID plus a usable current credential and permission. A missing credential/model blocks resume; switching models requires starting remaining chapters as a new job.
 - Resume in a new browser session acquires a fresh work snapshot and requires every unfinished target and causal-context fingerprint to match. A mismatch blocks resume and offers a new job rather than splicing source versions.
-- Job phases are Preparing snapshot, Planning context, Transforming, Reviewing, Repairing, and Saving. Progress uses partition and chapter counts, never a fabricated completion percentage.
-- The workspace shows completed/skipped/failed/remaining counts, current chapter and generation phase, elapsed time, received characters, accumulated charge, and cap remainder.
+- Job phases are Preparing snapshot, Planning context, Transforming, Reviewing, Repairing, and Saving. Sectioned generation refines those phases with chapter-plan, current-section, seam-review, and assembly detail. Progress uses partition, chapter, and section counts, never a fabricated completion percentage.
+- The workspace shows completed/skipped/failed/remaining counts, current chapter and generation phase, current/total sections when applicable, elapsed time, received characters, accumulated charge, and cap remainder.
 - Terminal state is Completed, Completed with skips, Needs review, Paused, Interrupted, Cancelled, or Failed. A toolbar badge indicates Active or Needs review.
 
 ### Budget, output capacity, cost, and retries
 
 - Preflight budgets the complete planning pipeline and every selected chapter against the configured model context and known maximum output.
-- A selected chapter that cannot produce one complete guarded result within model output capacity blocks the job and is identified. CanonShifter never truncates, summarizes, or splits/stitches oversized chapter output in this release.
+- A selected chapter that cannot produce one complete guarded result uses Sectioned generation when a safe section plan can be calculated. CanonShifter never truncates or summarizes an oversized chapter; it blocks only when safe sectioning cannot be established.
 - The range slider updates source tokens, planning partitions, guaranteed calls, possible repair calls, estimated storage, and minimum/maximum charge live.
 - With known pricing, every job receives a reader-approved spending cap defaulted to worst-case estimated charge plus a small safety margin. The reader may lower it.
 - Before each provider call CanonShifter pauses instead of making a call whose conservative estimate could exceed the remaining cap. Provider-reported charge takes precedence; otherwise the frozen pricing snapshot calculates usage.
@@ -310,13 +311,38 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - HTTP 429 honors `Retry-After` and permits at most two automatic retries. Connection failure may retry only when no response body or stream output arrived.
 - CanonShifter never automatically retries after partial output, timeout, ambiguous disconnect, authentication failure, refusal, invalid output, or exhausted retry limit. Automatic retries consume the spending cap; other failures pause with an explicit manual Retry and possible duplicate-charge warning.
 
+### Oversized chapter sectioning and stitching
+
+- Sectioned generation is an internal edge-case path. The chapter remains the sole reader-facing, versioned, selectable, and exportable content unit; Transformation sections and their outputs never become Chapter versions.
+- A fitting whole-chapter request remains the preferred path. Sectioned generation requires a provider-reported maximum output and uses sections whose estimated worst-case transformed output consumes no more than 75% of that limit. The full serialized request, Boundary context, reserved output, and safety margin must also fit the Effective context capacity.
+- Provider setup offers exactly three Context profiles: **1M** at 1,000,000 tokens as the default, **262k** at 262,144 tokens, and **131k** at 131,072 tokens. The Effective context capacity is the smaller of the selected profile and provider-reported context limit; profiles never increase provider capacity, and there is no custom or additional profile.
+- The Context profile is retained as non-secret Provider configuration and included in backups. A new job freezes it and its initial Effective context capacity; changing it affects future jobs only and requires a new job for already-started work.
+- When no maximum-output limit is known, a chapter that requires Sectioned generation is blocked with an actionable provider-capacity error. CanonShifter never derives or guesses maximum output from a Context profile.
+- Section boundaries are deterministic and give sections exclusive, non-overlapping content ownership. Boundaries prefer scene breaks or horizontal rules, then headings, then paragraph boundaries; a sentence boundary inside an otherwise oversized paragraph is the final fallback. One sentence that cannot fit safely blocks the chapter and identifies the passage without cutting at an arbitrary character offset.
+- Each fixed story image keeps its chapter-global placeholder identity and belongs to exactly one section according to DOM order. Boundary context excludes neighboring image placeholders. Section validation requires every owned placeholder exactly once and in order; assembled validation requires every chapter placeholder exactly once in original order.
+- Before rewriting, CanonShifter creates a compact Chapter transformation plan assigning relevant instruction intent and cross-section constraints without replacement prose. When needed, it partitions at the same deterministic Section boundaries and synthesizes once; an enabled frozen Tag-context snapshot is available as untrusted data to this separate instruction-specific plan, while source-derived partition and Continuity-brief calls remain tag-free.
+- Sections transform sequentially in source order. Each call receives the frozen instruction and guardrails, Chapter transformation plan, applicable continuity artifacts, its exclusive source content, a bounded read-only tail from the preceding transformed section, and a bounded read-only head from the following source section. Boundary context must not appear in the returned section.
+- A validated section becomes a Section checkpoint in resumable range-job state. Extension or browser interruption discards only the in-flight partial stream, retains earlier checkpoints, and requires explicit Resume from the first unfinished section. Section checkpoints are excluded from Chapter versions and backups and are deleted when the job completes or is cancelled.
+- A Section checkpoint causally depends on all earlier checkpoints. Manually retrying an earlier section invalidates and discards every later checkpoint after disclosing their count and the revised maximum cost; a seam-only repair stays local only when its repair window cannot affect another seam.
+- Section checkpoints do not update the range-wide Continuity ledger. The frozen Chapter transformation plan and preceding transformed tail carry within-chapter context; only accepted Chapter versions may contribute transformation-created facts to the ledger under its existing adherence rules.
+- CanonShifter joins section outputs deterministically into one Assembled chapter candidate. It never asks the model to blend or rewrite the whole assembled chapter.
+- Every join receives a mandatory bounded Seam review for duplication, omission, broken grammar or formatting, and narrative continuity, even when Verify adherence is disabled. One structured call may cover multiple bounded seam windows; only concretely failing seams receive at most one targeted repair, followed by revalidation. Recursive repair is prohibited.
+- When Verify adherence is enabled, CanonShifter performs one logical chapter-level structured review, partitioned into bounded calls when necessary. Violations identify specific sections or seams; each affected section or seam receives at most one targeted repair already included in preflight, and unresolved violations enter Needs review.
+- An automatic section repair must preserve that section's external boundary anchors. If it cannot, CanonShifter pauses as Needs review instead of silently invalidating and regenerating paid downstream work; only an explicit reader retry may trigger downstream checkpoint invalidation.
+- Length guidance is proportional per section for prompt and budget purposes, but an explicit minimum/maximum is enforced against the assembled chapter. A violation pauses as Needs review rather than triggering an automatic paid repair.
+- The chapter-level Needs-review surface lists every seam, adherence, or length issue and opens the assembled preview at that location. **Accept chapter anyway** retains typed non-safety override markers; **Retry affected section/seam** discloses invalidation and revised cost; **Keep source and skip** and **Cancel remaining** retain their existing meanings. Unsafe markup, malformed structure, and missing, duplicate, reordered, or unknown image placeholders cannot be overridden.
+- A section ending at the provider output limit is discarded while earlier checkpoints remain. CanonShifter pauses with **Section exceeded output capacity** and offers an explicit **Retry with smaller sections** action with revised calls and cost; it never automatically repeats a call after streamed output.
+- Preflight discloses Sectioned generation without adding another consent control. It shows sections, guaranteed and possible calls, token/storage estimates, and minimum/maximum charge; the existing Generate action and Job spending cap authorize the bounded plan.
+- The existing 50 MiB temporary-work, 100 MiB retained-work, and 500 MiB overall limits remain unchanged. Preflight counts the work snapshot, plans, Section checkpoints, assembled candidate, and repair headroom; insufficient capacity blocks without silent eviction.
+- Remaining calls are revalidated against current provider limits. A lower limit pauses and offers explicit **Replan remaining sections** with a revised cost; a higher limit never automatically coalesces or changes saved boundaries.
+
 ### Retention, storage, migration, and backup
 
 - Credentials and small settings remain in `storage.local`. Work snapshots, range jobs, planning artifacts, and chapter versions use separate transactional IndexedDB records.
 - The extension requests `unlimitedStorage`, explains why during onboarding, displays exact CanonShifter storage usage, and handles disk/global quota failure despite the permission.
 - Initial application limits are 50 MiB per temporary work snapshot, 100 MiB retained per transformed work, and 500 MiB of CanonShifter story data overall. These are product constants, not settings.
 - Preflight blocks insufficient storage. The storage manager lists largest transformed works and provides explicit deletion controls.
-- Completion/cancellation removes work snapshots, partition briefs, continuity briefs, continuity ledgers, and unfinished job state. Crash-orphaned temporary records may be collected only after recovery checks.
+- Completion/cancellation removes work snapshots, partition briefs, continuity briefs, Chapter transformation plans, Section checkpoints, assembled candidates, continuity ledgers, and unfinished job state. Crash-orphaned temporary records may be collected only after recovery checks.
 - Accepted chapter versions, receipts, presets, and backup-owned data require explicit deletion and are never silently evicted. Version count has no separate fixed cap; the existing entry, work, and total byte limits apply.
 - Resumable range state is retained locally but excluded from backups. Finishing or cancelling removes it while keeping accepted versions.
 - Local V1–V3 transformations migrate transactionally to provisional synthetic V1 chapter versions rooted at Source. On a later AO3 snapshot, a legacy version receives a real chapter identity only when exactly one chapter fingerprint matches; ambiguity remains Stale.
@@ -328,14 +354,14 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Multi-chapter release verification
 
-- Unit tests cover range selection, frozen transformation-base maps, version numbering and branching, reading selections, token/output/storage budgets, hierarchical planning, prompt isolation, causal context, bounded ledgers, review/repair limits, retries, spending caps, and every job/chapter state transition.
+- Unit tests cover range selection, frozen transformation-base maps, version numbering and branching, reading selections, token/output/storage budgets, hierarchical planning, prompt isolation, causal context, bounded ledgers, review/repair limits, retries, spending caps, deterministic structure-aware sectioning, sentence fallback, exclusive ownership, Boundary-context isolation, assembly, seam review/repair, downstream invalidation, Context profiles, section receipts, and every job/chapter/section state transition.
 - Contract tests prove the range engine depends only on the site-neutral chaptered-work and rendering interfaces.
 - AO3 parser/render fixture tests cover all structures and failures listed under the adapter requirements without contacting live AO3.
 - IndexedDB tests cover atomic version creation and selection, branch deletion, quota failure, schema upgrades, interruption recovery, garbage collection, one-job-per-work uniqueness, and concurrent operations.
 - Backup tests cover hostile V5 and V6 archives, exact branch- and descriptor-preserving transactional round trips, and every local/backup migration from V1 through V6.
-- Firefox E2E covers range selection through Entire Work, mixed per-chapter selections, popup/workspace/history closure and reconnection, streaming, cancellation, Pause, Needs review decisions, failed/retried chapters, restart/resume, stale and removed chapters, branch creation/deletion, storage errors, and source/transformed work controls.
+- Firefox E2E covers range selection through Entire Work, mixed per-chapter selections, popup/workspace/history closure and reconnection, streaming, cancellation, Pause, Needs review decisions, failed/retried chapters, Sectioned generation under all three Context profiles, restart/resume with retained Section checkpoints, targeted seam repair, explicit smaller-section retry, stale and removed chapters, branch creation/deletion, storage errors, and source/transformed work controls.
 - Accessibility checks cover slider/select synchronization, chapter statuses, workspace phases, dialogs, Needs review, storage manager, keyboard use, and reduced motion.
-- Automated tests call neither live AO3 nor a paid provider. Release requires one recorded manual NanoGPT smoke test on a small public two-chapter AO3 work with model, calls, tokens, cost, and outcome but no story excerpt or credential.
+- Automated tests call neither live AO3 nor a paid provider. Release requires one recorded manual NanoGPT smoke test on a small public two-chapter AO3 work plus three paid MiMo Sectioned-generation examples that actually produce multiple sections and collectively cover restart/resume, targeted seam repair, and explicit smaller-section retry. The record verifies no omission, duplication, image reordering, unexpected call, or spending-cap overrun and contains model/profile, calls, tokens, cost, and outcome but no story excerpt or credential.
 
 ### Multi-chapter acceptance scenario
 
@@ -408,7 +434,6 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 - Non-contiguous chapter selections or different instructions/guardrails per chapter in one job.
 - Parallel chapter generation, automatic job queues, or automatic restart resume.
 - Manual editing of transformed prose, candidates, continuity briefs, style profiles, or ledgers.
-- Split-and-stitch transformation for individually oversized chapters.
 - Per-chapter automatic-application switches, cross-device sync, sharing, publishing, or collaboration.
 - Version diffs, version renaming, manual version editing, lineage merging/rebasing, tree visualization, annotations, or restoration of partial/failed candidates.
 - Exporting individual historical versions or branches; publication-oriented exports contain only the composed current reading.
@@ -419,6 +444,7 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 - Add the site-neutral range engine and migrate single-chapter generation to one-chapter jobs with parity tests.
 - Add the AO3 multi-chapter adapter and mixed rendering, then the Range workspace and checkpoint/resume workflow.
 - Add adherence review/repair and hierarchical planning after deterministic orchestration is proven.
+- Add Sectioned generation behind an internal development flag and remove the flag only after its automated and three-example paid MiMo evidence gate passes; expose no experimental user toggle.
 - Use an internal development build flag but expose no partial experimental feature. Publish one complete release only after the multi-chapter verification gate passes.
 
 ## Functional requirements
@@ -440,6 +466,7 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 ### Provider setup
 
 - CanonShifter retains exactly one active provider configuration.
+- Provider setup offers exactly three retained Context profiles: **1M** (1,000,000 tokens, default), **262k** (262,144), and **131k** (131,072). Effective capacity is capped by a lower provider-reported limit; no custom or additional Context profile is offered.
 - NanoGPT setup loads its available model catalog and displays the model name, context limit, and pricing metadata when supplied.
 - When a NanoGPT catalog refresh succeeds, generation uses the selected model's latest context limit and accepted pricing. If the selected model is absent, Generate is blocked until the reader reselects and retests a model.
 - A failed catalog refresh does not invalidate an already verified model or stored context limit; Generate remains available with cost marked unknown. CanonShifter never silently substitutes another model.

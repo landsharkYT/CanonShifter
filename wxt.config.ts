@@ -2,6 +2,7 @@ import { defineConfig } from 'wxt';
 import type { Plugin } from 'vite';
 
 const isE2eBuild = process.env.CANONSHIFTER_E2E === '1';
+const sectionedGenerationEnabled = process.env.CANONSHIFTER_SECTIONED_GENERATION === '1';
 
 export default defineConfig({
   manifestVersion: 3,
@@ -30,7 +31,10 @@ export default defineConfig({
     }
   },
   vite: () => ({
-    define: { __CANONSHIFTER_E2E__: JSON.stringify(isE2eBuild) },
+    define: {
+      __CANONSHIFTER_E2E__: JSON.stringify(isE2eBuild),
+      __CANONSHIFTER_SECTIONED_GENERATION__: JSON.stringify(sectionedGenerationEnabled)
+    },
     plugins: [bundleInventory()]
   })
 });

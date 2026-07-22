@@ -412,11 +412,14 @@ function assertChapterResult(value: unknown): asserts value is SavedChapterResul
     || !isTransformationGuardrails(value.guardrails) || typeof value.provider !== 'string' || typeof value.model !== 'string'
     || typeof value.createdAt !== 'string' || typeof value.rangeJobId !== 'string'
     || !['passed', 'accepted-anyway', 'not-checked'].includes(String(value.adherence))) throw new Error('Invalid V4 chapter result.');
-  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'receipt'], 'chapter result');
+  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'overrideReasons', 'receipt'], 'chapter result');
   if (value.instruction.length > 100_000 || value.provider.length > 1_000 || value.model.length > 1_000 || value.rangeJobId.length > 256) {
     throw new Error('Invalid V4 chapter result field bounds.');
   }
   assertGuardrailsShape(value.guardrails as unknown as Record<string, unknown>);
+  if (value.overrideReasons !== undefined && (!Array.isArray(value.overrideReasons) || !value.overrideReasons.every((reason) => ['seam', 'adherence', 'length'].includes(String(reason))))) {
+    throw new Error('Invalid V4 chapter override reasons.');
+  }
   if (value.receipt !== undefined) assertReceipt(value.receipt);
 }
 
@@ -429,7 +432,7 @@ function assertChapterVersion(value: unknown): asserts value is ChapterVersion {
   const result = { ...value };
   delete result.versionId; delete result.versionNumber; delete result.parentVersionId;
   assertChapterResult(result);
-  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'receipt', 'versionId', 'versionNumber', 'parentVersionId'], 'chapter version');
+  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'overrideReasons', 'receipt', 'versionId', 'versionNumber', 'parentVersionId'], 'chapter version');
 }
 
 function validateVersionGraph(versions: ChapterVersion[], selections: ReadingSelection[]): void {
@@ -482,7 +485,7 @@ function assertGuardrailsShape(value: Record<string, unknown>): void {
 }
 function assertReceipt(value: unknown): void {
   if (!isRecord(value) || !isRecord(value.usage)) throw new Error('Invalid V4 chapter receipt.');
-  assertExactKeys(value, ['usage', 'pricing', 'calculatedTokenCostUsd', 'providerReportedChargeUsd'], 'chapter receipt');
+  assertExactKeys(value, ['usage', 'pricing', 'calculatedTokenCostUsd', 'providerReportedChargeUsd', 'calls'], 'chapter receipt');
   assertExactKeys(value.usage, ['promptTokens', 'completionTokens', 'totalTokens', 'cachedTokens', 'reasoningTokens'], 'chapter usage');
   if (!Object.values(value.usage).every((item) => typeof item === 'number' && Number.isFinite(item) && item >= 0)) throw new Error('Invalid V4 chapter usage.');
   if (value.pricing !== undefined) {
@@ -496,6 +499,23 @@ function assertReceipt(value: unknown): void {
   for (const key of ['calculatedTokenCostUsd', 'providerReportedChargeUsd'] as const) {
     const amount = value[key];
     if (amount !== undefined && (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0)) throw new Error('Invalid V4 chapter receipt charge.');
+  }
+  if (value.calls !== undefined) {
+    if (!Array.isArray(value.calls) || value.calls.length > 1000) throw new Error('Invalid V4 chapter receipt calls.');
+    for (const call of value.calls) {
+      if (!isRecord(call) || !isRecord(call.usage)) throw new Error('Invalid V4 chapter receipt call.');
+      assertExactKeys(call, ['phase', 'sectionOrdinal', 'usage', 'calculatedTokenCostUsd', 'providerReportedChargeUsd'], 'chapter receipt call');
+      if (!['chapter-planning', 'chapter-generation', 'section-generation', 'seam-review', 'seam-repair', 'adherence-review', 'adherence-repair'].includes(String(call.phase))
+        || (call.sectionOrdinal !== undefined && (typeof call.sectionOrdinal !== 'number' || !Number.isInteger(call.sectionOrdinal) || call.sectionOrdinal < 1))) {
+        throw new Error('Invalid V4 chapter receipt call.');
+      }
+      assertExactKeys(call.usage, ['promptTokens', 'completionTokens', 'totalTokens', 'cachedTokens', 'reasoningTokens'], 'chapter receipt call usage');
+      if (!Object.values(call.usage).every((item) => typeof item === 'number' && Number.isFinite(item) && item >= 0)) throw new Error('Invalid V4 chapter receipt call usage.');
+      for (const key of ['calculatedTokenCostUsd', 'providerReportedChargeUsd'] as const) {
+        const amount = call[key];
+        if (amount !== undefined && (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0)) throw new Error('Invalid V4 chapter receipt call charge.');
+      }
+    }
   }
 }
 async function sha256(bytes: Uint8Array): Promise<string> {

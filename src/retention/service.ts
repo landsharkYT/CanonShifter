@@ -10,6 +10,7 @@ import {
   type UserPreset,
   type UserPresetInput
 } from '../presets';
+import { normalizeContextProfile, type ContextProfile } from '../provider/context-profile';
 
 export interface SavedTransformation {
   workId: string;
@@ -45,6 +46,15 @@ export interface TransformationReceipt {
   pricing?: PricingSnapshot;
   calculatedTokenCostUsd?: number;
   providerReportedChargeUsd?: number;
+  calls?: TransformationCallReceipt[];
+}
+
+export interface TransformationCallReceipt {
+  phase: 'chapter-planning' | 'chapter-generation' | 'section-generation' | 'seam-review' | 'seam-repair' | 'adherence-review' | 'adherence-repair';
+  sectionOrdinal?: number;
+  usage: TokenUsage;
+  calculatedTokenCostUsd?: number;
+  providerReportedChargeUsd?: number;
 }
 
 export interface ProviderSettings {
@@ -52,6 +62,7 @@ export interface ProviderSettings {
   apiKey: string;
   model: string;
   contextLimit: number;
+  contextProfile?: ContextProfile;
   providerName?: string;
   maxOutputTokens?: number;
   pricing?: PricingSnapshot;
@@ -188,12 +199,13 @@ export function createRetentionService(store: KeyValueStore) {
     async saveProvider(provider: ProviderSettings): Promise<void> {
       await serializeStateMutation(async () => {
         const current = await state();
-        await persist({ ...current, provider });
+        await persist({ ...current, provider: normalizeProviderSettings(provider) });
       });
     },
 
     async provider(): Promise<ProviderSettings | undefined> {
-      return (await state()).provider;
+      const provider = (await state()).provider;
+      return provider ? normalizeProviderSettings(provider) : undefined;
     },
 
     async clearProviderCredential(): Promise<void> {
@@ -289,6 +301,7 @@ export function createRetentionService(store: KeyValueStore) {
             baseUrl: current.provider.baseUrl,
             model: current.provider.model,
             contextLimit: current.provider.contextLimit,
+            contextProfile: normalizeContextProfile(current.provider.contextProfile),
             providerName: current.provider.providerName,
             maxOutputTokens: current.provider.maxOutputTokens,
             pricing: current.provider.pricing
@@ -329,12 +342,13 @@ export function createRetentionService(store: KeyValueStore) {
       await serializeStateMutation(async () => {
         const current = await state();
         const provider = parsed.provider
-          ? {
+          ? normalizeProviderSettings({
               ...parsed.provider,
               apiKey: current.provider && providerOrigin(current.provider.baseUrl) === providerOrigin(parsed.provider.baseUrl)
                 ? current.provider.apiKey
-                : ''
-            }
+                : '',
+              providerName: parsed.provider.providerName
+            })
           : undefined;
         const next: PersistedState = {
           transformations,
@@ -468,7 +482,7 @@ function isSavedTransformationBase(value: Record<string, unknown>): boolean {
 }
 
 function isBackupProvider(value: unknown): value is Omit<ProviderSettings, 'apiKey'> {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'model', 'contextLimit', 'providerName', 'maxOutputTokens', 'pricing'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['baseUrl', 'model', 'contextLimit', 'contextProfile', 'providerName', 'maxOutputTokens', 'pricing'])) return false;
   return typeof value.baseUrl === 'string'
     && value.baseUrl.length <= 2048
     && isSecureProviderUrl(value.baseUrl)
@@ -479,6 +493,7 @@ function isBackupProvider(value: unknown): value is Omit<ProviderSettings, 'apiK
     && Number.isInteger(value.contextLimit)
     && value.contextLimit >= 256
     && value.contextLimit <= 10_000_000
+    && (value.contextProfile === undefined || normalizeContextProfile(value.contextProfile) === value.contextProfile)
     && (value.providerName === undefined || (typeof value.providerName === 'string' && value.providerName.length <= 1000))
     && (value.maxOutputTokens === undefined || isPositiveInteger(value.maxOutputTokens))
     && (value.pricing === undefined || isPricing(value.pricing));
@@ -491,9 +506,20 @@ function isBackupProviderV1(value: unknown): value is Omit<ProviderSettings, 'ap
 
 function isReceipt(value: unknown): value is TransformationReceipt {
   return isRecord(value)
-    && hasOnlyKeys(value, ['usage', 'pricing', 'calculatedTokenCostUsd', 'providerReportedChargeUsd'])
+    && hasOnlyKeys(value, ['usage', 'pricing', 'calculatedTokenCostUsd', 'providerReportedChargeUsd', 'calls'])
     && isUsage(value.usage)
     && (value.pricing === undefined || isPricing(value.pricing))
+    && (value.calculatedTokenCostUsd === undefined || isNonNegativeFinite(value.calculatedTokenCostUsd))
+    && (value.providerReportedChargeUsd === undefined || isNonNegativeFinite(value.providerReportedChargeUsd))
+    && (value.calls === undefined || (Array.isArray(value.calls) && value.calls.length <= 1000 && value.calls.every(isCallReceipt)));
+}
+
+function isCallReceipt(value: unknown): boolean {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['phase', 'sectionOrdinal', 'usage', 'calculatedTokenCostUsd', 'providerReportedChargeUsd'])
+    && ['chapter-planning', 'chapter-generation', 'section-generation', 'seam-review', 'seam-repair', 'adherence-review', 'adherence-repair'].includes(String(value.phase))
+    && (value.sectionOrdinal === undefined || isPositiveInteger(value.sectionOrdinal))
+    && isUsage(value.usage)
     && (value.calculatedTokenCostUsd === undefined || isNonNegativeFinite(value.calculatedTokenCostUsd))
     && (value.providerReportedChargeUsd === undefined || isNonNegativeFinite(value.providerReportedChargeUsd));
 }
@@ -541,8 +567,13 @@ function migratePersistedState(stored: PersistedState): PersistedState {
       { ...record, enabled: typeof record.enabled === 'boolean' ? record.enabled : true, guardrails: normalizeTransformationGuardrails(record.guardrails) }
     ])),
     diagnostics: stored.diagnostics ?? [],
-    userPresets
+    userPresets,
+    provider: stored.provider ? normalizeProviderSettings(stored.provider) : undefined
   };
+}
+
+function normalizeProviderSettings(provider: ProviderSettings): ProviderSettings {
+  return { ...provider, contextProfile: normalizeContextProfile(provider.contextProfile), providerName: provider.providerName };
 }
 
 function presetValidationError(validation: Exclude<ReturnType<typeof validateUserPresetInput>, { ok: true }>): Error {

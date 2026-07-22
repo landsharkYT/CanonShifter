@@ -239,4 +239,221 @@ describe('range runner', () => {
 
     expect(request).toContain('Earlier accepted ending.');
   });
+
+  it('assembles an oversized chapter from sequential checkpoints into one accepted version', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 4 }, (_, index) => `<p>Scene ${index + 1} contains several deliberate words for section planning.</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'large', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{
+        chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'),
+        fingerprint: 'd'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html }))
+      }]
+    };
+    const calls: string[] = [];
+    let generated = 0;
+    const job = createRangeJob({
+      snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.',
+      providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false
+    });
+    const finished = await runRangeJob(job, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 80, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        const system = messages[0]?.content ?? '';
+        if (system.includes('chapter transformation planner')) {
+          calls.push('chapter-plan');
+          return { text: JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' }), usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+        }
+        if (system.includes('seam reviewer')) {
+          calls.push('seam-review');
+          return { text: JSON.stringify({ passed: true, violations: [] }), usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+        }
+        generated += 1;
+        calls.push(`section-${generated}`);
+        return { text: `<p>Polished scene ${generated}.</p>`, usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+      } }
+    });
+
+    expect(finished.status).toBe('completed');
+    expect(calls).toEqual(['chapter-plan', 'section-1', 'section-2', 'section-3', 'section-4', 'seam-review']);
+    await expect(repository.chapterResult('large', 'one')).resolves.toMatchObject({
+      transformedHtml: '<p>Polished scene 1.</p>\n<p>Polished scene 2.</p>\n<p>Polished scene 3.</p>\n<p>Polished scene 4.</p>',
+      receipt: {
+        usage: { promptTokens: 60, completionTokens: 12, totalTokens: 72 },
+        calls: [
+          { phase: 'chapter-planning' },
+          { phase: 'section-generation', sectionOrdinal: 1 },
+          { phase: 'section-generation', sectionOrdinal: 2 },
+          { phase: 'section-generation', sectionOrdinal: 3 },
+          { phase: 'section-generation', sectionOrdinal: 4 },
+          { phase: 'seam-review' }
+        ]
+      }
+    });
+  });
+
+  it('resumes an oversized chapter from its first unfinished section', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 3 }, (_, index) => `<p>Scene ${index + 1} contains several deliberate words for resumable section work.</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'resume-large', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{ chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: 'e'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html })) }]
+    };
+    const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false });
+    let generationCall = 0;
+    const paused = await runRangeJob(created, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        const system = messages[0]?.content ?? '';
+        if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
+        if (system.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }) };
+        generationCall += 1;
+        if (generationCall === 2) throw new Error('connection failed');
+        return { text: `<p>Polished scene ${generationCall}.</p>` };
+      } }
+    });
+    expect(paused.status).toBe('paused');
+    expect(paused.sectionedChapters?.one?.checkpoints).toHaveLength(1);
+
+    const resumedRecord = await repository.rangeJob(created.id);
+    let resumedGenerations = 0;
+    const resumed = await runRangeJob(resumedRecord!.value as typeof paused, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }) };
+        resumedGenerations += 1;
+        return { text: `<p>Resumed scene ${resumedGenerations + 1}.</p>` };
+      } }
+    });
+
+    expect(resumed.status).toBe('completed');
+    expect(resumedGenerations).toBe(2);
+    await expect(repository.chapterResult('resume-large', 'one')).resolves.toMatchObject({
+      transformedHtml: '<p>Polished scene 1.</p>\n<p>Resumed scene 2.</p>\n<p>Resumed scene 3.</p>'
+    });
+  });
+
+  it('stops after truncated section output and retains earlier checkpoints', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 3 }, (_, index) => `<p>Scene ${index + 1} contains enough deliberate words to become its own section.</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'truncated-large', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{ chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: 'f'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html })) }]
+    };
+    const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false });
+    let generation = 0;
+
+    const paused = await runRangeJob(created, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
+        generation += 1;
+        return generation === 2
+          ? { text: '<p>Truncated', finishReason: 'length' }
+          : { text: `<p>Polished scene ${generation}.</p>` };
+      } }
+    });
+
+    expect(paused.status).toBe('paused');
+    expect(paused.chapterStates.one).toMatchObject({ status: 'failed', error: 'Section exceeded the provider output limit. Retry with smaller sections.' });
+    expect(paused.sectionedChapters?.one?.checkpoints).toHaveLength(1);
+  });
+
+  it('repairs only a concretely failing seam once before assembly', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 3 }, (_, index) => `<p>Scene ${index + 1} contains enough deliberate words to become its own section.</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'seam-repair', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{ chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: '9'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html })) }]
+    };
+    const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false });
+    let generation = 0;
+    let repairs = 0;
+    let seamReviews = 0;
+    const finished = await runRangeJob(created, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        const system = messages[0]?.content ?? '';
+        if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
+        if (system.includes('seam reviewer')) {
+          seamReviews += 1;
+          return { text: JSON.stringify(seamReviews === 1
+            ? { passed: false, violations: ['Repeated transition.'], failingSeams: [1] }
+            : { passed: true, violations: [], failingSeams: [] }) };
+        }
+        if (system.includes('targeted seam repairer')) {
+          repairs += 1;
+          return { text: JSON.stringify({ passed: true, violations: [], beforeHtml: '<p>Polished scene 1.</p>', afterHtml: '<p>Polished scene 2.</p>' }) };
+        }
+        generation += 1;
+        return { text: `<p>Polished scene ${generation}.</p>` };
+      } }
+    });
+
+    expect(finished.status).toBe('completed');
+    expect(repairs).toBe(1);
+    await expect(repository.chapterResult('seam-repair', 'one')).resolves.toMatchObject({
+      transformedHtml: '<p>Polished scene 1.</p>\n<p>Polished scene 2.</p>\n<p>Polished scene 3.</p>',
+      receipt: { calls: expect.arrayContaining([expect.objectContaining({ phase: 'seam-repair', sectionOrdinal: 1 })]) }
+    });
+  });
+
+  it('pauses an assembled chapter with an overridable length violation', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 6 }, (_, index) => `<p>Scene ${index + 1} contains enough deliberate source words for its own section.</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'length-review', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{ chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: '8'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html })) }]
+    };
+    const created = createRangeJob({
+      snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false,
+      guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, length: { aiChoice: false, minPercent: 100, maxPercent: 100 } }
+    });
+    const paused = await runRangeJob(created, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 80, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
+        if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [], failingSeams: [] }) };
+        return { text: '<p>Short.</p>' };
+      } }
+    });
+
+    expect(paused.status).toBe('paused');
+    expect(paused.chapterStates.one).toMatchObject({ status: 'needs-review', violations: ['Assembled chapter length is outside the selected range.'] });
+  });
+
+  it('reviews sectioned adherence in bounded calls and repairs each affected section once', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 3 }, (_, index) => `<p>Stable opening ${index + 1} with several middle words and a stable closing ${index + 1}.</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'section-review', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{ chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: '7'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html })) }]
+    };
+    const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: true });
+    let generated = 0;
+    let reviewed = 0;
+    let repaired = 0;
+    const finished = await runRangeJob(created, {
+      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        const system = messages[0]?.content ?? '';
+        if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
+        if (system.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [], failingSeams: [] }) };
+        if (system.includes('one bounded partition of a single logical chapter-level adherence review')) {
+          reviewed += 1;
+          return { text: JSON.stringify({ passed: reviewed !== 2, violations: reviewed === 2 ? ['Missed instruction.'] : [], continuityLedger: '' }) };
+        }
+        if (system.includes('Repair this chapter section')) {
+          repaired += 1;
+          return { text: JSON.stringify({ passed: true, violations: [], continuityLedger: '', html: '<p>Stable opening 2 with several middle words and a stable closing 2.</p>' }) };
+        }
+        generated += 1;
+        return { text: `<p>Stable opening ${generated} with several middle words and a stable closing ${generated}.</p>` };
+      } }
+    });
+
+    expect(finished.status).toBe('completed');
+    expect(reviewed).toBe(3);
+    expect(repaired).toBe(1);
+  });
 });

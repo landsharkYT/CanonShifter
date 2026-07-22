@@ -2,6 +2,7 @@
 import { onMounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
 import { isNanoGptEndpoint, providerOriginPattern, type ProviderModel } from '../../src/provider/client';
+import type { ContextProfile } from '../../src/provider/context-profile';
 import type { BackupSummary, DiagnosticRecord } from '../../src/retention/service';
 import type { UserPreset } from '../../src/presets';
 
@@ -9,6 +10,7 @@ const baseUrl = ref('https://nano-gpt.com/api/v1');
 const apiKey = ref('');
 const model = ref('');
 const contextLimit = ref(128000);
+const contextProfile = ref<ContextProfile>('1m');
 const maxOutputTokens = ref<number>();
 const selectedPricing = shallowRef<ProviderModel['pricing']>();
 const message = ref('');
@@ -51,6 +53,7 @@ function formatBytes(bytes: number): string {
 function provider() {
   return {
     baseUrl: baseUrl.value.trim(), apiKey: apiKey.value, model: model.value.trim(), contextLimit: Number(contextLimit.value),
+    contextProfile: contextProfile.value,
     providerName: isNanoGptEndpoint(baseUrl.value.trim()) ? 'NanoGPT' : 'Custom OpenAI-compatible provider',
     maxOutputTokens: maxOutputTokens.value,
     pricing: selectedPricing.value
@@ -184,6 +187,7 @@ async function copyDiagnostics(): Promise<void> {
       <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @input="editModel" @change="selectModel"></label>
       <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
       <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
+      <label>Context profile<select v-model="contextProfile" data-testid="context-profile"><option value="1m">1M — Default</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
       <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
       <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
       <button :disabled="!baseUrl" @click="loadModels">Load available models</button>

@@ -4,7 +4,7 @@ import type { ChatMessage } from '../transformation/service';
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 interface ChatResponse {
-  choices?: Array<{ message?: { content?: string }; delta?: { content?: string } }>;
+  choices?: Array<{ message?: { content?: string }; delta?: { content?: string }; finish_reason?: string | null }>;
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
@@ -45,6 +45,7 @@ export class OpenAiCompatibleProvider {
   async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void): Promise<{
     html: string;
     usage: TokenUsage;
+    finishReason?: string;
   }> {
     const response = await this.fetcher(this.endpoint, this.requestInit(messages, maxOutputTokens, signal, true));
     if (!response.ok) throw await responseError(response);
@@ -54,7 +55,8 @@ export class OpenAiCompatibleProvider {
     const payload = await response.json() as ChatResponse;
     const html = payload.choices?.[0]?.message?.content;
     if (!html || typeof html !== 'string') throw new Error('Provider returned no text output');
-    return { html, usage: normalizeUsage(payload.usage) };
+    const finishReason = payload.choices?.[0]?.finish_reason;
+    return { html, usage: normalizeUsage(payload.usage), ...(finishReason ? { finishReason } : {}) };
   }
 
   async listModels(): Promise<ProviderModel[]> {
@@ -139,6 +141,7 @@ function normalizePricing(value: { prompt?: number; completion?: number; currenc
 async function readEventStream(response: Response, onText?: (text: string) => void): Promise<{
   html: string;
   usage: TokenUsage;
+  finishReason?: string;
 }> {
   if (!response.body) throw new Error('Provider returned an empty stream');
   const reader = response.body.getReader();
@@ -146,6 +149,7 @@ async function readEventStream(response: Response, onText?: (text: string) => vo
   let buffer = '';
   let html = '';
   let usage: TokenUsage = {};
+  let finishReason: string | undefined;
   let completed = false;
 
   const consume = (event: string): void => {
@@ -164,6 +168,7 @@ async function readEventStream(response: Response, onText?: (text: string) => vo
       onText?.(html);
     }
     if (payload.usage) usage = normalizeUsage(payload.usage);
+    if (payload.choices?.[0]?.finish_reason) finishReason = payload.choices[0].finish_reason;
   };
 
   while (true) {
@@ -177,7 +182,7 @@ async function readEventStream(response: Response, onText?: (text: string) => vo
   if (buffer.trim()) consume(buffer);
   if (!completed) throw new Error('Provider stream ended before completion');
   if (!html) throw new Error('Provider returned no text output');
-  return { html, usage };
+  return { html, usage, ...(finishReason ? { finishReason } : {}) };
 }
 
 function normalizeUsage(usage: ChatResponse['usage']): TokenUsage {

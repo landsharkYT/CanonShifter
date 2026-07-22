@@ -30,7 +30,9 @@ describe('retention service', () => {
 
     const backup = await service.exportBackup();
     expect(backup).not.toContain('secret');
-    expect(JSON.parse(backup)).toMatchObject({ version: 3, transformations: [{ enabled: true }], userPresets: [] });
+    expect(JSON.parse(backup)).toMatchObject({
+      version: 3, transformations: [{ enabled: true }], userPresets: [], provider: { contextProfile: '1m' }
+    });
     await expect(service.restore('{"version":999}')).rejects.toThrow('Unsupported backup');
   });
 
@@ -232,7 +234,7 @@ describe('retention service', () => {
     await target.restore(backup);
 
     await expect(target.provider()).resolves.toEqual({
-      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'test-model', contextLimit: 128000, providerName: undefined
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'test-model', contextLimit: 128000, contextProfile: '1m', providerName: undefined
     });
   });
 
@@ -308,7 +310,8 @@ describe('retention service', () => {
     await service.clearProviderCredential();
 
     await expect(service.provider()).resolves.toEqual({
-      baseUrl: 'https://provider.example/v1', apiKey: '', model: 'fiction-model', contextLimit: 8000
+      baseUrl: 'https://provider.example/v1', apiKey: '', model: 'fiction-model', contextLimit: 8000,
+      contextProfile: '1m', providerName: undefined
     });
     await expect(service.forSource(record.workId, record.sourceFingerprint)).resolves.toMatchObject({ status: 'saved' });
   });

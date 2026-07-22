@@ -89,7 +89,7 @@ The retained per-work choice that determines whether chapter reading selections 
 _Avoid_: Page presentation, Paused, deleted
 
 **Transformation receipt**:
-The retained provider-reported token usage and request-time pricing snapshot associated with a completed transformation, used to show a calculated token cost or an explicitly provider-reported charge without maintaining spending history.
+The retained provider-reported token usage and request-time pricing snapshot associated with a completed transformation, used to show a calculated token cost or an explicitly provider-reported charge without maintaining spending history. For Sectioned generation it contains a chapter total and bounded phase/section call breakdown without provider payloads.
 _Avoid_: Invoice, budget, current price estimate
 
 **Job spending cap**:
@@ -183,6 +183,46 @@ _Avoid_: AO3 work, multi-page scrape, chapter range
 **Chapter version**:
 An immutable accepted transformation of one chapter, retaining its transformation base as a parent in the version lineage. Chapter versions survive cancellation or failure elsewhere in a range job and may become the transformation base for a descendant version.
 _Avoid_: Chapter result, revision, partial transformed text, checkpoint file
+
+**Transformation section**:
+A bounded, ordered portion of an oversized chapter transformed as temporary range-job work. It is never independently selected for reading, retained as a Chapter version, or included in a Reading export.
+_Avoid_: Partial chapter, subchapter, chapter version
+
+**Sectioned generation**:
+The oversized-chapter path that transforms ordered Transformation sections and assembles them into one chapter-shaped candidate. It is disclosed during preflight but is not a separate generation mode or additional consent step.
+_Avoid_: Chunking mode, batch generation, split export
+
+**Section checkpoint**:
+A validated Transformation section retained only inside a resumable Range job so interrupted oversized-chapter work can continue without repeating completed provider calls. Because each checkpoint depends on its predecessors, replacing one invalidates every later checkpoint; all disappear when the job completes or is cancelled and are excluded from backups.
+_Avoid_: Chapter version, saved draft, partial stream
+
+**Section boundary**:
+A structural point that gives adjacent Transformation sections exclusive, non-overlapping ownership of chapter content. Scene breaks and headings are preferred over ordinary paragraph boundaries; a sentence boundary inside an otherwise oversized paragraph is the final fallback.
+_Avoid_: Model-selected cut, overlapping passage, mid-sentence cut, arbitrary character offset
+
+**Boundary context**:
+A bounded excerpt from content neighboring a Transformation section, supplied only to preserve continuity across a Section boundary. It belongs to another section and must not be reproduced in the current section's output.
+_Avoid_: Overlap, repeated source, section content
+
+**Chapter seam**:
+The join between two adjacent transformed sections in an Assembled chapter candidate, reviewed for duplication, omission, broken formatting, grammar, and narrative continuity.
+_Avoid_: Chapter boundary, simple concatenation point, new scene
+
+**Seam review**:
+The mandatory bounded review of every Chapter seam before an Assembled chapter candidate may become a Chapter version. It checks stitching integrity independently of the reader's optional adherence-review choice.
+_Avoid_: Adherence review, proofreading pass, chapter rewrite
+
+**Seam repair**:
+A bounded replacement spanning a failing Chapter seam and preserving the surrounding accepted section prose. It may reconcile both sides of the join but is not a new Transformation section or Chapter version.
+_Avoid_: Section rewrite, chapter rewrite, recursive repair
+
+**Assembled chapter candidate**:
+The complete chapter-shaped candidate formed from every ordered Transformation section of one oversized chapter. It must pass chapter-level validation before it can become a Chapter version.
+_Avoid_: Stitched version, section result, partial transformation
+
+**Chapter transformation plan**:
+A compact, instruction-specific account of where and how a requested change should develop across an oversized chapter. It assigns relevant intent and shared constraints to Transformation sections without containing replacement prose.
+_Avoid_: Continuity brief, generated outline, section draft
 
 **Transformed work**:
 The locally retained collection of chapter versions, their lineages, and reading selections for one supported work together with its work-level transformation enablement.
@@ -301,7 +341,7 @@ An identity-free account of observable source traits such as viewpoint, narrativ
 _Avoid_: Author persona, imitation target, authorship metadata
 
 **Fixed story image**:
-A chapter-owned image already present inside a story body that remains unchanged and ordered among transformed text without sending its binary data or URL to the AI provider. Its reconstructive placeholder is local to that chapter.
+A chapter-owned image already present inside a story body that remains unchanged and ordered among transformed text without sending its binary data or URL to the AI provider. Its reconstructive placeholder is local to that chapter and, during Sectioned generation, is owned by exactly one Transformation section while retaining its chapter-global identity.
 _Avoid_: Generated image, attachment, transformed content
 
 **Author notes**:
@@ -341,8 +381,16 @@ The reader-selected external service that receives a transformation request and 
 _Avoid_: CanonShifter server, AI backend
 
 **Provider configuration**:
-The base URL, credential, model identifier, and context limit that tell CanonShifter which OpenAI-compatible AI provider to call safely.
+The base URL, credential, model identifier, Context profile, provider limits, and pricing metadata that tell CanonShifter which OpenAI-compatible AI provider to call safely. Its non-secret fields are retained in backups.
 _Avoid_: Provider integration, account
+
+**Context profile**:
+One of three reader-selectable conservative context caps used for planning and generation: 1M, 262k, or 131k tokens. The 1M profile is the default; Context profiles are not transformation Presets.
+_Avoid_: Preset, model, custom context limit
+
+**Effective context capacity**:
+The smaller of the selected Context profile and the provider's known context limit. CanonShifter budgets every request against this capacity and never uses a profile to claim more capacity than the provider declares.
+_Avoid_: Advertised context, profile size, maximum output
 
 **Provider credential**:
 The reader-supplied secret used to authenticate directly with an AI provider, retained in local extension storage for convenience but excluded from backups, diagnostics, content-script messages, and other retained records.
