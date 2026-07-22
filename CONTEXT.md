@@ -49,7 +49,7 @@ A lineage path created when a reader transforms an older selected chapter versio
 _Avoid_: Overwritten history, forked work, duplicate chapter
 
 **Version number**:
-A stable, monotonically increasing display number assigned in chapter-local creation order across every branch and source fingerprint. Deleted or stale numbers are never reused, and retained versions are never renumbered.
+A stable, monotonically increasing display number assigned in chapter-local commit order across every branch and source fingerprint. Concurrent accepted siblings receive distinct numbers; deletion never reuses a number, while an aborted checkpoint creates no version and consumes none.
 _Avoid_: Work revision, lineage depth, array index
 
 **Page presentation**:
@@ -57,7 +57,7 @@ The temporary reader-visible choice between showing source text or each chapter'
 _Avoid_: Transformation enabled, saved view, Show source setting
 
 **Reading selection**:
-The retained per-chapter choice of Source or one fresh chapter version used for future visits, transformed presentation, and as that chapter's transformation base. An accepted new version becomes the selection atomically; changing it updates the initiating tab and future visits without forcing another already-open tab to change.
+The retained per-chapter choice of Source or one fresh chapter version used for future visits, transformed presentation, and as that chapter's transformation base. An accepted new version becomes the selection atomically; if unexpected concurrent checkpoints succeed, the last committed checkpoint becomes selected without discarding either version.
 _Avoid_: Page presentation, latest version, transformation enabled
 
 **Version history**:
@@ -320,6 +320,10 @@ _Avoid_: Page identity, URL
 The stable pair of an AO3 work ID and AO3 chapter ID used to associate a version lineage with its source chapter. A single-chapter work receives a stable synthetic chapter ID.
 _Avoid_: Chapter number, chapter URL, DOM position
 
+**Chapter descriptor**:
+The backed-up last-seen published ordinal and title associated with a chapter identity so its version lineage remains recognizable after the chapter disappears. A legacy lineage without one falls back to its stable chapter ID until observed live; the descriptor contains no story text and does not affect source fingerprints or provider context.
+_Avoid_: Chapter identity, cached chapter, source metadata snapshot
+
 **Source fingerprint**:
 A stable digest of one chapter's normalized source segments eligible for transformation, used to recognize whether that chapter's source has changed since its version lineage began without retaining historical published source bodies.
 _Avoid_: Page version, work ID
@@ -329,7 +333,7 @@ A version lineage whose source fingerprint no longer matches its current source 
 _Avoid_: Broken transformation, stale work, automatically rebased version
 
 **Removed chapter lineage**:
-A retained version lineage whose stable chapter identity no longer appears in the currently published work. It remains available for preview, deletion, and backup in a separate history section, but is excluded from presentation, reading selections, ranges, continuity context, and reading exports until the same chapter identity and source fingerprint reappear.
+A retained version lineage whose stable chapter identity no longer appears in the currently published work. Its chapter descriptor keeps it recognizable for preview, deletion, and backup, while it remains excluded from presentation, reading selections, ranges, continuity context, and reading exports until the same chapter identity and source fingerprint reappear.
 _Avoid_: Deleted version, stale active chapter, orphaned result
 
 **AI provider**:

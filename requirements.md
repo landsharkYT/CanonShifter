@@ -1,6 +1,6 @@
 # CanonShifter Requirements
 
-Status: V1 and AO3 multi-chapter requirements accepted
+Status: V1, AO3 multi-chapter, and AO3 hardening requirements accepted
 
 ## Product intent
 
@@ -142,8 +142,7 @@ Built-in presets use task-appropriate length defaults rather than forcing conten
 - Multiple websites.
 - Preset favorites, recent-preset ordering, folders, tags, and reader-controlled drag ordering.
 - Preset-library search, bulk actions, and multi-selection.
-- Automatic multi-page or whole-work transformation.
-- Cross-chapter coherence or story memory.
+- Persistent cross-job story memory.
 - Cross-device synchronization.
 - Accounts, collaboration, sharing, publishing, or a public prompt marketplace.
 - A CanonShifter backend, hosted model proxy, subscription, billing system, or bundled AI usage.
@@ -153,15 +152,50 @@ Built-in presets use task-appropriate length defaults rather than forcing conten
 - Automatic transformation without an explicit reader action.
 - AO3 works that require authentication.
 - AO3 adult-content warning interstitials; the reader must first proceed to the work page.
-- AO3 indexes, search results, user pages, collections, series pages, and multi-chapter work processing.
+- AO3 indexes, search results, user pages, collections, and series pages.
 
 Deferred items require fresh evidence and requirements before implementation.
 
 ### Promotion dependencies
 
 - Another site requires a named target and representative page structures; CanonShifter does not build a generic multi-site framework in advance.
-- AO3 multi-chapter processing and coherence have been promoted into the next release by the accepted requirements below; other sites still require separate evidence and a site adapter.
-- Publication-oriented export has been promoted into the multi-chapter release below. Its site-neutral composition and format renderers remain separate from the AO3 source adapter.
+- AO3 multi-chapter processing and bounded per-job coherence are current accepted behavior defined below; persistent cross-job story memory remains deferred.
+- Publication-oriented export is current accepted behavior defined below. Its site-neutral composition and format renderers remain separate from the AO3 source adapter.
+
+## AO3 hardening pass
+
+Before another website is promoted, CanonShifter will complete a hardening-only pass over the current AO3 product and the site-neutral systems a future adapter would reuse. This pass adds no user-facing deferred feature; its detailed verification and exit gate are defined below as the design is resolved.
+
+- Completion requires both deterministic automated verification and recorded live Firefox/AO3/NanoGPT evidence. A green mocked or headless suite alone cannot close the pass.
+- Provider unavailability, inability to run supported Firefox, or an incomplete live record leaves the pass open rather than waiving its live evidence.
+- The live matrix uses five public AO3 works covering a short single-chapter work, an ordinary multi-chapter work, a tag-heavy work, a work with author notes and story images, and a larger work. Across the matrix it exercises Quick generation, a two-chapter range with adherence enabled, version creation and selection, pause/resume, and PDF, EPUB, Markdown, and TXT export.
+- Stale and removed chapters, hostile markup, interrupted storage operations, and other states that depend on mutation or failure remain deterministic fixture scenarios rather than relying on a live author or provider to create them on demand.
+- Automated completion requires IndexedDB schema-5 upgrade, atomic-checkpoint, rollback, and concurrent version-number coverage; hostile V5 and V6 backup fixtures for oversized metadata, duplicate, cyclic, or cross-lineage parents, invalid counters, descriptors, and selections; and Firefox E2E coverage for branching and reading selection across tabs and reloads, stale and removed chapters, and backup round-trip restoration.
+- The existing range, export, sanitization, accessibility, permission, provider, lint, typecheck, production-build, and extension-lint gates must remain green.
+- The pass may fix any defect against already accepted behavior, including security, data integrity, accessibility, failure recovery, and misleading UI. Small presentation changes needed to make accepted behavior understandable are in scope; discretionary redesign and new capability are not.
+- Completion is blocked by every reproducible security or data-loss defect, every defect that breaks a primary workflow or its recovery path, and every serious accessibility failure. A minor cosmetic defect may remain only when it is documented, has a clear workaround, and cannot mislead the reader or cause destructive behavior.
+- Automated Firefox scenarios create mutable source states through deterministic fixture-server variants and may seed old IndexedDB state only in the E2E build. The production extension gains no hidden mutation message, debug command, or reader control solely for test setup; after setup, tests exercise normal UI and runtime behavior.
+- If unexpected concurrent checkpoints target the same chapter and both succeed, both are retained as sibling versions with distinct monotonically increasing version numbers; the checkpoint that commits last becomes the reading selection. Each version-and-selection checkpoint is atomic, while an aborted checkpoint creates no version, changes no selection, and consumes no version number.
+- Migration coverage starts from a fresh database and every supported historical IndexedDB version through schema 5, and exercises every supported V1–V6 backup import path into the current retained model. Each origin must preserve valid version ancestry, reading selections, work enablement, version counters, available chapter descriptors, and User presets; provider credentials remain excluded, and any rejected migration or restore leaves prior retained data unchanged.
+- The complete Firefox E2E gate runs against Firefox 140 ESR and the current stable Firefox release. Passing only one does not close the hardening pass; any intentional version-specific accommodation must preserve the same reader-visible behavior and safety boundary.
+- Linux is the mandatory automated and live-smoke operating system for this pass. Windows or macOS joins the gate only after a concrete platform-specific filesystem, print, download, packaging, or Firefox defect demonstrates that Linux evidence is insufficient.
+- Every built-in preset receives a qualitative live check against two suitable examples through the primary MiMo route. Strengthen a tag, Add a tag, and Remove a tag each use one example with Tag-context inclusion and one without it. Both outputs must be valid story-only results, satisfy the requested transformation, preserve unrelated continuity, and contain no obvious prompt artifacts, analysis, rationale, or changelog.
+- A failed qualitative example is classified as a missed transformation, unrelated continuity damage, output-format violation, prompt artifact, or provider failure. A prompt-related failure requires refining the affected preset and rerunning both of its examples; a provider or network failure is retried and does not count as prompt evidence. Completion requires two clean results for every affected preset after its final wording change.
+- The live evidence record contains the tested commit and date, Firefox version, exact provider/model route, non-sensitive AO3 work ID, preset, Tag-context state, transformation scope, outcome category, token usage, and calculated or provider-reported charge. It contains no credential, story excerpt, transformed output, author identity, full source URL, or complete provider response.
+- One complete live hardening matrix begins with an explicitly approved aggregate provider budget of USD $10. Every call still uses CanonShifter's normal estimate and job-cap controls; the run stops before exceeding the aggregate budget, never substitutes an unverified model to finish, and requires explicit review before approving a higher cap.
+- Extension lint requires zero errors and zero unreviewed warnings. The existing Firefox-Android minimum-version warning may remain while mobile is unsupported, and the two existing dynamic-markup warnings may remain only while each location is documented as receiving output from the safe-markup boundary; any new warning, changed location, or changed data path blocks completion pending review.
+- Each retained chapter lineage owns a backed-up chapter descriptor containing its stable chapter identity and last-seen published ordinal and title. Schema 5 stores one descriptor per work/chapter identity, and V6 backups carry descriptors as bounded metadata rather than duplicating them across immutable versions. A fresh observation updates the descriptor, but it contains no story body, does not affect source fingerprints, and never enters provider context; an imported legacy lineage without a descriptor uses its stable chapter ID until a live observation supplies labels.
+- **Generate from this version** selects the requested base and activates its AO3 tab before attempting to open Quick controls. If Firefox declines or does not support programmatic popup opening, Version History reports **Version selected. Open CanonShifter from the toolbar to continue.** Selection succeeds without opening the popup as a normal tab or requesting notification permission.
+- Completion commits a credential-free machine-readable report under `docs/verification/` containing tool versions, tested commit, artifact hashes, automated results, Firefox-version results, the warning allowlist, and permitted live-smoke metadata, plus a short Markdown summary linking to that report and listing any accepted cosmetic defect. Raw provider responses, story or transformed text, prose-bearing screenshots, temporary browser profiles, and generated reading exports are never retained as evidence.
+
+### Hardening execution order
+
+1. Freeze the current verification baseline, extension-lint warning allowlist, and machine-readable report schema.
+2. Implement IndexedDB schema 5, chapter descriptors, V6 backups, every migration and rollback path, checkpoint concurrency, and hostile archive fixtures.
+3. Expand deterministic fixture-server states and Firefox E2E coverage, including removed chapters and the Version History popup fallback.
+4. Pass the complete automated matrix on Firefox 140 ESR and current stable Firefox on Linux.
+5. Run the full built-in-preset qualitative audit through the primary MiMo route, refine prompt-related failures, and rerun both examples for every affected preset.
+6. From a clean commit, run the final five-work live matrix and commit the credential-free JSON report and Markdown summary. Paid qualitative and live evidence runs last so later code changes do not invalidate it.
 
 ## AO3 multi-chapter release
 
@@ -287,9 +321,9 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - Resumable range state is retained locally but excluded from backups. Finishing or cancelling removes it while keeping accepted versions.
 - Local V1–V3 transformations migrate transactionally to provisional synthetic V1 chapter versions rooted at Source. On a later AO3 snapshot, a legacy version receives a real chapter identity only when exactly one chapter fingerprint matches; ambiguity remains Stale.
 - V1–V3 JSON backups remain importable through the same fingerprint-reconciliation migration.
-- New V5 backups use one `.canonshifter` archive with a bounded manifest and separate bounded JSON entries for chapter-version lineages and reading selections.
-- V5 includes immutable version and parent IDs, never-reused chapter-local numbers, source fingerprints, reading selections, work-level enablement, receipts, exact instruction/guardrail snapshots, presets, non-secret provider configuration, and preferences. It excludes credentials, AO3 source bodies, planning artifacts, continuity ledgers, resumable jobs, diagnostics, and temporary candidates.
-- V5 restore validates exact entry paths/schemas, identities and parent graphs, hashes, safe markup, counts, per-entry and total expanded sizes, duplicate entries, and compression ratios before transactional replacement. Traversal, cycles, dangling parents, unknown fields/entries, oversized data, and decompression bombs are rejected without mutation.
+- New V6 backups use one `.canonshifter` archive with a bounded manifest and separate bounded JSON entries for chapter-version lineages, reading selections, and chapter descriptors.
+- V6 includes immutable version and parent IDs, never-reused chapter-local numbers, source fingerprints, chapter descriptors, reading selections, work-level enablement, receipts, exact instruction/guardrail snapshots, presets, non-secret provider configuration, and preferences. It excludes credentials, AO3 source bodies, planning artifacts, continuity ledgers, resumable jobs, diagnostics, and temporary candidates.
+- V6 restore validates exact entry paths/schemas, identities, descriptors, and parent graphs, hashes, safe markup, counts, per-entry and total expanded sizes, duplicate entries, and compression ratios before transactional replacement. Traversal, cycles, dangling parents, unknown fields/entries, oversized data, and decompression bombs are rejected without mutation.
 - Failed storage or restore preserves previous accepted data. Backup recovery remains distinct from PDF/EPUB/Markdown/TXT Reading export.
 
 ### Multi-chapter release verification
@@ -298,7 +332,7 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - Contract tests prove the range engine depends only on the site-neutral chaptered-work and rendering interfaces.
 - AO3 parser/render fixture tests cover all structures and failures listed under the adapter requirements without contacting live AO3.
 - IndexedDB tests cover atomic version creation and selection, branch deletion, quota failure, schema upgrades, interruption recovery, garbage collection, one-job-per-work uniqueness, and concurrent operations.
-- Backup tests cover hostile V5 archives, exact branch-preserving transactional round trips, and every local/backup migration from V1 through V5.
+- Backup tests cover hostile V5 and V6 archives, exact branch- and descriptor-preserving transactional round trips, and every local/backup migration from V1 through V6.
 - Firefox E2E covers range selection through Entire Work, mixed per-chapter selections, popup/workspace/history closure and reconnection, streaming, cancellation, Pause, Needs review decisions, failed/retried chapters, restart/resume, stale and removed chapters, branch creation/deletion, storage errors, and source/transformed work controls.
 - Accessibility checks cover slider/select synchronization, chapter statuses, workspace phases, dialogs, Needs review, storage manager, keyboard use, and reduced motion.
 - Automated tests call neither live AO3 nor a paid provider. Release requires one recorded manual NanoGPT smoke test on a small public two-chapter AO3 work with model, calls, tokens, cost, and outcome but no story excerpt or credential.
@@ -325,7 +359,7 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 - While generation is Active, Version history is read-only. During Paused, Interrupted, or Needs-review state, browsing, preview, and reading selection remain available, but deletion and competing generation remain locked until the job completes or is cancelled; candidates stay in the Range workspace.
 - Work-level transformation enablement is independent of history and reading selections. Disabling a work shows Source without deleting either; re-enabling restores its retained selections. Selecting a version does not enable the work, while a successful explicit Generate enables and presents the initiating tab.
 - A source fingerprint change preserves the lineage as Stale, falls its reading selection back to Source, and prohibits using stale versions as selections or transformation bases. Preview and deletion remain available; rebasing and merging are excluded.
-- If a chapter disappears from the published work, its lineage moves to **Removed from published work**. It is excluded from presentation, selection, ranges, context, and reading export, but remains previewable, deletable, and backed up. The same chapter identity and fingerprint reconnect it; changed content leaves it stale.
+- If a chapter disappears from the published work, its lineage moves to **Removed from published work** and retains its last-seen chapter descriptor. It is excluded from presentation, selection, ranges, context, and reading export, but remains recognizable, previewable, deletable, and backed up. The same chapter identity and fingerprint reconnect it; changed content leaves it stale.
 - PDF, EPUB, Markdown, and TXT exports render only the composed current reading—Source or the selected fresh version for each included active chapter—and exclude version metadata, prompts, receipts, provider details, and alternate branches.
 
 ### Reading export
@@ -381,7 +415,7 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 
 ### Delivery sequence
 
-- Introduce IndexedDB version-lineage storage, V5 backup/local migrations, and V1–V4 compatibility first.
+- Introduce IndexedDB version-lineage storage, V6 backup/local migrations, and V1–V5 compatibility first.
 - Add the site-neutral range engine and migrate single-chapter generation to one-chapter jobs with parity tests.
 - Add the AO3 multi-chapter adapter and mixed rendering, then the Range workspace and checkpoint/resume workflow.
 - Add adherence review/repair and hierarchical planning after deterministic orchestration is proven.
@@ -540,10 +574,10 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 
 ### Data portability
 
-- The extension provides a manual V5 `.canonshifter` backup containing chapter-version lineages, reading selections, work enablement, transformation receipts, exact effective instructions and guardrails, User presets, non-secret provider configuration, and extension preferences.
+- The extension provides a manual V6 `.canonshifter` backup containing chapter-version lineages, chapter descriptors, reading selections, work enablement, transformation receipts, exact effective instructions and guardrails, User presets, non-secret provider configuration, and extension preferences.
 - API keys and other credentials are never included in a backup.
 - Restore validates the entire file and supported schema version before changing local data.
-- V1 through V4 backups remain importable through documented migrations. Each legacy transformation becomes a Source-rooted V1 chapter version after any required fingerprint reconciliation; unknown versions and malformed data are rejected without partial import.
+- V1 through V5 backups remain importable through documented migrations. Each legacy transformation becomes a Source-rooted V1 chapter version after any required fingerprint reconciliation; V5 preserves its existing version graph and gains descriptors only from later live observations. Unknown versions and malformed data are rejected without partial import.
 - Restore is transactional and replaces all backup-owned state, including User presets, only after the complete backup validates successfully. It does not merge presets or support preset-only import files in V1.
 - After validation and before mutation, restore shows the backup schema version plus transformation and User preset counts and states that current backup-owned data will be replaced. The reader must choose **Restore and replace** to proceed.
 - When an older backup lacks User presets while current User presets exist, the confirmation explicitly warns that continuing will remove the current presets.
@@ -604,7 +638,7 @@ This release supersedes the earlier single-result, replacement, Source-only targ
 - Authenticated provider requests reject redirects. CanonShifter grants only the active provider's Firefox scheme-and-host permission scope, revokes the previous scope when the provider changes or its credential is cleared, and pins requests to the configured base URL because Firefox host permissions cannot restrict ports.
 - Provider credentials remain background-owned in local extension storage, are disclosed as non-vault storage, and never enter content-script messages, diagnostics, or backups. The options page provides a separate credential-clear action.
 - Model-produced and restored markup is reconstructed through a fixed grammar limited to paragraphs, line breaks, headings, emphasis, strong emphasis, block quotes, and horizontal rules. Elements outside that grammar contribute no attributes; executable and foreign-namespace subtrees are discarded.
-- Backup restore treats files as hostile input: legacy JSON backups retain their schema-specific limits, while V5 archives apply bounded entries, a total expanded-size limit, hashes, exact paths, duplicate-entry rejection, graph validation, and compression-ratio limits before replacement begins.
+- Backup restore treats files as hostile input: legacy JSON backups retain their schema-specific limits, while V5 and V6 archives apply bounded entries, a total expanded-size limit, hashes, exact paths, duplicate-entry rejection, graph validation, and compression-ratio limits before replacement begins.
 - A release is blocked by any known reachable runtime vulnerability, any unknown high- or critical-severity build advisory, an expired exception, a credential/permission review failure, or a hostile-output test failure. Build-only exceptions have an owner, documented reachability assessment, and expiry of no more than 90 days.
 - Release candidates use Node 24.18.0, npm 11.16.0, `npm ci`, a clean Git commit, paired extension/source archives, and a machine-readable report containing tool versions, audit findings, commit, and SHA-256 artifact hashes.
 - Denying a provider-origin permission leaves its settings editable but prevents testing and transformation.

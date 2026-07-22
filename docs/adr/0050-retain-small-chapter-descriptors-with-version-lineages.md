@@ -1,0 +1,3 @@
+# Retain small chapter descriptors with version lineages
+
+CanonShifter will retain one small chapter descriptor per work/chapter identity containing its last-seen published ordinal and title, updating those labels whenever the chapter is observed. IndexedDB schema 5 gives descriptors their own store and V6 backups carry them as bounded metadata rather than duplicating mutable labels across immutable versions; legacy lineages fall back to stable chapter IDs until observed. This keeps removed lineages intelligible without retaining published story bodies, affecting source fingerprints, or adding source metadata to provider context.
