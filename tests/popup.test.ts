@@ -278,8 +278,9 @@ describe('reader popup', () => {
     const checkbox = wrapper.get<HTMLInputElement>('[data-testid="include-tag-context"]');
     expect(checkbox.element.checked).toBe(true);
     expect(checkbox.element.disabled).toBe(false);
-    expect(wrapper.text()).toContain('2 tags included');
-    expect(wrapper.text()).toContain('The work’s tags will be sent to your AI provider along with the chapter.');
+    expect(wrapper.text()).not.toContain('2 tags included');
+    expect(wrapper.text()).not.toContain('The work’s tags will be sent to your AI provider along with the chapter.');
+    expect(wrapper.get('[data-testid="tag-context-control"]').attributes('title')).toBe('2 tags included. The work’s tags will be sent to your AI provider along with the chapter.');
     await wrapper.get('.primary').trigger('click'); await flushPromises();
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'transform', includeTagContext: true }));
   });

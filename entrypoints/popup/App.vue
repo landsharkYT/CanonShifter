@@ -74,7 +74,7 @@ const tagContextTooltip = computed(() => extracted.value?.tagContext === undefin
   ? 'This site does not provide supported tags for transformation context.'
   : availableTagCount.value === 0
     ? 'No supported tags are available for this work.'
-    : 'The work’s tags will be sent to your AI provider along with the chapter.');
+    : `${availableTagCount.value} tags ${includeTagContext.value ? 'included' : 'available'}. The work’s tags will be sent to your AI provider along with the chapter.`);
 const historyAvailable = computed(() => {
   const counts = new Map<string, number>();
   for (const version of page.value?.chapterVersions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
@@ -509,7 +509,7 @@ function usageText(usage: TokenUsage): string {
       <label v-if="hasSavedWork"><input data-testid="transformation-enabled" type="checkbox" :checked="savedWorkEnabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
       <button v-if="hasSavedWork" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
-      <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="controlsLocked || !tagContextAvailable"> Include tags in context</label><small v-if="tagContextAvailable">{{ availableTagCount }} tags {{ includeTagContext ? 'included' : 'available' }} · {{ tagContextTooltip }}</small></span>
+      <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="controlsLocked || !tagContextAvailable"> Include tags in context</label></span>
       <label class="presets" for="transformation-preset">Preset
         <select id="transformation-preset" data-testid="transformation-preset" :value="presetValue" :disabled="controlsLocked" @change="applyPreset">
           <option value="">Custom</option>

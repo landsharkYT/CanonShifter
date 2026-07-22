@@ -49,7 +49,9 @@ describe('Range workspace', () => {
     expect(wrapper.text()).toContain('AO3 work 12345 * Example Work * 3 chapters');
     expect(wrapper.text()).toContain('1 selected');
     expect(wrapper.get<HTMLInputElement>('[data-testid="include-tag-context"]').element.checked).toBe(false);
-    expect(wrapper.text()).toContain('2 tags available');
+    expect(wrapper.text()).not.toContain('2 tags available');
+    expect(wrapper.text()).not.toContain('The work’s tags will be sent to your AI provider along with the chapter.');
+    expect(wrapper.get('[data-testid="tag-context-control"]').attributes('title')).toBe('2 tags available. The work’s tags will be sent to your AI provider along with the chapter.');
 
     const selects = wrapper.findAll('section[aria-labelledby="range-heading"] select');
     await selects[0]!.setValue('0');
