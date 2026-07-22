@@ -191,12 +191,21 @@ function normalizeUsage(usage: ChatResponse['usage']): TokenUsage {
 }
 
 async function responseError(response: Response): Promise<Error> {
+  const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
   try {
     const payload = await response.json() as ChatResponse;
-    return new Error(payload.error?.message ?? `Provider request failed (${response.status})`);
+    return Object.assign(new Error(payload.error?.message ?? `Provider request failed (${response.status})`), { status: response.status, retryAfterMs });
   } catch {
-    return new Error(`Provider request failed (${response.status})`);
+    return Object.assign(new Error(`Provider request failed (${response.status})`), { status: response.status, retryAfterMs });
   }
+}
+
+function parseRetryAfter(value: string | null): number {
+  if (!value) return 0;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
 }
 
 export function isLoopbackEndpoint(baseUrl: string): boolean {

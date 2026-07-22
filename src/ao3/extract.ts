@@ -1,20 +1,74 @@
 import { fingerprintSource, normalizeSource, workIdFromUrl } from '../core/identity';
+import type { ChapteredWorkSnapshot } from '../range/service';
 
 export type StorySegment =
   | { kind: 'html'; html: string }
   | { kind: 'image'; src: string; alt: string };
 
 export type Ao3Extraction =
-  | { status: 'ineligible'; reason: 'not-ao3-work' | 'multi-chapter' | 'missing-story-body' }
+  | { status: 'ineligible'; reason: 'not-ao3-work' | 'missing-story-body' | 'ambiguous-chapters' }
   | {
       status: 'eligible';
       workId: string;
+      chapters: Ao3Chapter[];
+      currentChapterId: string;
+      entireWork: boolean;
       sourceText: string;
       modelText: string;
       fingerprint: string;
       notes: string[];
       segments: StorySegment[];
     };
+
+export interface Ao3Chapter {
+  chapterId: string;
+  ordinal: number;
+  title: string;
+  sourceText: string;
+  modelText: string;
+  fingerprint: string;
+  notes: string[];
+  segments: StorySegment[];
+}
+
+type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+
+export function toChapteredWorkSnapshot(extraction: Extract<Ao3Extraction, { status: 'eligible' }>): ChapteredWorkSnapshot {
+  return {
+    workId: extraction.workId,
+    acquiredAt: new Date().toISOString(),
+    chapters: extraction.chapters.map((chapter) => ({
+      chapterId: chapter.chapterId,
+      ordinal: chapter.ordinal,
+      title: chapter.title,
+      sourceText: chapter.sourceText,
+      modelText: chapter.modelText,
+      fingerprint: chapter.fingerprint,
+      imageCount: chapter.segments.filter((segment) => segment.kind === 'image').length,
+      images: chapter.segments.filter((segment): segment is Extract<StorySegment, { kind: 'image' }> => segment.kind === 'image')
+        .map(({ src, alt }) => ({ src, alt }))
+    }))
+  };
+}
+
+export async function acquireAo3EntireWork(
+  workId: string,
+  currentPageUrl: string,
+  fetcher: FetchLike = globalThis.fetch,
+  allowedHosts?: string[]
+): Promise<Ao3Extraction> {
+  if (!/^\d{1,32}$/u.test(workId)) return { status: 'ineligible', reason: 'not-ao3-work' };
+  const current = new URL(currentPageUrl);
+  const hosts = allowedHosts ?? ['archiveofourown.org'];
+  if (!hosts.includes(current.hostname)) return { status: 'ineligible', reason: 'not-ao3-work' };
+  const url = `${current.origin}/works/${workId}?view_full_work=true`;
+  const response = await fetcher(url, { credentials: 'omit', redirect: 'error', headers: { accept: 'text/html' } });
+  if (!response.ok || !response.headers.get('content-type')?.toLowerCase().includes('text/html')) {
+    return { status: 'ineligible', reason: 'ambiguous-chapters' };
+  }
+  const document = new DOMParser().parseFromString(await response.text(), 'text/html');
+  return extractAo3Work(document, url, hosts);
+}
 
 const STORY_SELECTOR = [
   '#chapters .chapter > .userstuff[role="article"]',
@@ -27,31 +81,93 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
   const workId = workIdFromUrl(pageUrl, allowedHosts);
   if (!workId) return { status: 'ineligible', reason: 'not-ao3-work' };
 
-  const chapters = document.querySelector('#chapters');
-  const chapterCount = chapters
-    ? [...chapters.children].filter((element) => element.classList.contains('chapter')).length
-    : 0;
-  if (chapterCount > 1) return { status: 'ineligible', reason: 'multi-chapter' };
-
-  const story = document.querySelector<HTMLElement>(STORY_SELECTOR);
-  if (!story) return { status: 'ineligible', reason: 'missing-story-body' };
-
-  const segments = sourceSegments(story);
-  const sourceText = storyText(story, false);
-  if (!sourceText) return { status: 'ineligible', reason: 'missing-story-body' };
-  const modelText = storyText(story, true);
+  const chapterElements = [...document.querySelectorAll<HTMLElement>('#chapters > .chapter')];
+  let parsedChapters: Ao3Chapter[];
+  try {
+    parsedChapters = chapterElements.length
+      ? await Promise.all(chapterElements.map((chapter, index) => extractChapter(chapter, workId, index)))
+      : await extractUnwrappedChapter(document, workId);
+  } catch {
+    return { status: 'ineligible', reason: 'ambiguous-chapters' };
+  }
+  if (!parsedChapters.length) return { status: 'ineligible', reason: 'missing-story-body' };
+  const ids = new Set(parsedChapters.map(({ chapterId }) => chapterId));
+  if (ids.size !== parsedChapters.length) return { status: 'ineligible', reason: 'ambiguous-chapters' };
+  const urlChapterId = chapterIdFromUrl(pageUrl);
+  const publishedChapterCount = chapterCountFromMetadata(document);
+  if (parsedChapters.length === 1 && publishedChapterCount === 1) {
+    parsedChapters[0] = { ...parsedChapters[0]!, chapterId: `work-${workId}` };
+  } else if (parsedChapters.length === 1 && urlChapterId) {
+    parsedChapters[0] = { ...parsedChapters[0]!, chapterId: urlChapterId };
+  }
+  const current = parsedChapters.find(({ chapterId }) => chapterId === urlChapterId) ?? parsedChapters[0]!;
 
   return {
     status: 'eligible',
     workId,
-    sourceText,
-    modelText,
-    fingerprint: await fingerprintSource([modelText]),
-    notes: [...document.querySelectorAll<HTMLElement>('#chapters .notes')]
-      .map((note) => normalizeSource([note.textContent ?? '']))
-      .filter(Boolean),
+    chapters: parsedChapters,
+    currentChapterId: current.chapterId,
+    entireWork: parsedChapters.length > 1,
+    sourceText: current.sourceText,
+    modelText: current.modelText,
+    fingerprint: current.fingerprint,
+    notes: current.notes,
+    segments: current.segments
+  };
+}
+
+function chapterCountFromMetadata(document: Document): number | undefined {
+  const value = document.querySelector('dd.chapters')?.textContent?.trim();
+  const match = value?.match(/^\d+\s*\/\s*(\d+)$/u);
+  return match ? Number(match[1]) : undefined;
+}
+
+async function extractChapter(container: HTMLElement, workId: string, index: number): Promise<Ao3Chapter> {
+  const story = container.querySelector<HTMLElement>(':scope > .userstuff[role="article"], :scope > .userstuff, .userstuff[role="article"]');
+  if (!story) throw new Error(`AO3 chapter ${index + 1} has no story body.`);
+  const chapterId = chapterIdFromElement(container) ?? (index === 0 ? `work-${workId}` : undefined);
+  if (!chapterId) throw new Error(`AO3 chapter ${index + 1} has no stable identity.`);
+  return chapterFromStory(container, story, chapterId, index + 1);
+}
+
+async function extractUnwrappedChapter(document: Document, workId: string): Promise<Ao3Chapter[]> {
+  const story = document.querySelector<HTMLElement>(STORY_SELECTOR);
+  if (!story) return [];
+  const urlId = chapterIdFromUrl(document.URL);
+  return [await chapterFromStory(document.querySelector<HTMLElement>('#chapters') ?? story, story, urlId ?? `work-${workId}`, 1)];
+}
+
+async function chapterFromStory(container: ParentNode, story: HTMLElement, chapterId: string, ordinal: number): Promise<Ao3Chapter> {
+  const sourceText = storyText(story, false);
+  const modelText = storyText(story, true);
+  if (!sourceText) throw new Error(`AO3 chapter ${ordinal} has an empty story body.`);
+  const title = normalizeSource([container.querySelector<HTMLElement>('.title')?.textContent ?? '']) || `Chapter ${ordinal}`;
+  const notes = [...container.querySelectorAll<HTMLElement>('.notes')]
+    .map((note) => normalizeSource([note.textContent ?? '']))
+    .filter(Boolean);
+  const segments = sourceSegments(story);
+  const imageIdentity = segments
+    .filter((segment): segment is Extract<StorySegment, { kind: 'image' }> => segment.kind === 'image')
+    .map(({ src, alt }) => `${src}\n${alt}`);
+  return {
+    chapterId, ordinal, title, sourceText, modelText,
+    fingerprint: await fingerprintSource([modelText, ...imageIdentity]),
+    notes,
     segments
   };
+}
+
+function chapterIdFromElement(element: HTMLElement): string | undefined {
+  const linked = [...element.querySelectorAll<HTMLAnchorElement>('a[href*="/chapters/"]')]
+    .map((anchor) => chapterIdFromUrl(anchor.href))
+    .find(Boolean);
+  if (linked) return linked;
+  const match = /(?:^|-)chapter-(\d{1,32})$/u.exec(element.id) ?? /^(?:chapter-)?(\d{1,32})$/u.exec(element.dataset.chapterId ?? '');
+  return match?.[1];
+}
+
+function chapterIdFromUrl(pageUrl: string): string | undefined {
+  try { return /\/chapters\/(\d{1,32})(?:\/|$)/u.exec(new URL(pageUrl).pathname)?.[1]; } catch { return undefined; }
 }
 
 function storyText(story: HTMLElement, imagePlaceholders: boolean): string {

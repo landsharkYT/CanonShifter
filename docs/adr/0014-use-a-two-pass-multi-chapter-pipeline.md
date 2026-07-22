@@ -1,0 +1,3 @@
+# Use a two-pass multi-chapter pipeline
+
+CanonShifter will not ask the provider to rewrite a chapter range in one giant response, even when the configured model has a one-million-token context window. It will first analyze the relevant AO3 chapters into a compact continuity brief, then transform the selected chapters sequentially with that brief and narrowly relevant chapter context. This spends the large input window where it improves global understanding while respecting output limits, reducing repeated context, allowing chapter-level progress and retry, and avoiding an open-ended agent loop.

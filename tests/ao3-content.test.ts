@@ -143,6 +143,40 @@ describe('AO3 reader messaging', () => {
     await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Transformed' });
   });
 
+  it('restores range-only chapter results after global Pause is released', async () => {
+    const sourceFingerprint = await import('../src/core/identity').then(({ fingerprintSource }) => fingerprintSource(['Story text.']));
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true }, result: { status: 'none' },
+      presentation: 'Transformed', chapterResultsEnabled: true,
+      chapterResults: [{
+        workId: '12345', chapterId: 'work-12345', sourceFingerprint,
+        transformedHtml: '<p>Range-only text.</p>'
+      }]
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+
+    await listener?.({ type: 'global-pause-changed', paused: true });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+    await listener?.({ type: 'global-pause-changed', paused: false });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Range-only text.');
+  });
+
+  it('does not apply a late quick-generation partial after Pause', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    await listener?.({ type: 'global-pause-changed', paused: true });
+    await listener?.({
+      type: 'apply-generation', html: '<p>Late partial.</p>',
+      session: { id: 'late', tabId: 7, workId: '12345', instruction: 'Polish.', phase: 'writing', status: 'active', startedAt: 1, updatedAt: 2, characterCount: 13 }
+    });
+
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+    expect(document.querySelector('#chapters .userstuff')?.textContent).not.toContain('Late partial.');
+  });
+
   it('does not offer transformed presentation for a disabled saved transformation', async () => {
     browserMock.runtime.sendMessage.mockResolvedValue({
       preferences: { paused: false, notesHidden: false, onboarded: true },
@@ -189,5 +223,41 @@ describe('AO3 reader messaging', () => {
     expect(rolledBack.saved).toBeUndefined();
     await listener?.({ type: 'global-pause-changed', paused: false });
     expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+  });
+
+  it('checkpoints live range output without overriding Show source', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const job = {
+      id: 'range-1', workId: '12345', snapshot: { workId: '12345', acquiredAt: new Date().toISOString(), chapters: [] },
+      startChapterId: 'work-12345', endChapterId: 'work-12345', instruction: 'Polish.', verifyAdherence: false,
+      contextBasis: 'current-reading' as const, providerOrigin: 'https://provider.example', model: 'model', status: 'active' as const,
+      phase: 'transforming' as const, chapterStates: { 'work-12345': { status: 'generating' as const } },
+      accumulatedChargeUsd: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    };
+
+    await listener?.({ type: 'apply-chapter-generation', workId: '12345', chapterId: 'work-12345', html: '<p>Partial range text.</p>', job });
+    await listener?.({
+      type: 'apply-chapter-result',
+      result: {
+        workId: '12345', chapterId: 'work-12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Completed range text.</p>',
+        instruction: 'Polish.', guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
+        provider: 'Test', model: 'model', createdAt: new Date().toISOString(), rangeJobId: 'range-1', adherence: 'not-checked'
+      }
+    });
+
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+    expect(document.querySelector('#chapters .userstuff')?.textContent).not.toContain('range text');
+  });
+
+  it('restores retained range chapter states after a page reload', async () => {
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true }, result: { status: 'none' },
+      rangeJob: { chapterStates: { 'work-12345': { status: 'failed', error: 'Provider failed.' } } }
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+
+    expect(document.querySelector('.canonshifter-chapter-status')?.textContent).toBe('CanonShifter: Failed');
   });
 });

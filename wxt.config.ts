@@ -9,7 +9,7 @@ export default defineConfig({
   manifest: {
     name: 'CanonShifter',
     description: 'Reader-controlled local AI transformations for supported AO3 works.',
-    permissions: ['storage'],
+    permissions: ['storage', 'unlimitedStorage'],
     host_permissions: [
       'https://archiveofourown.org/*',
       ...(isE2eBuild ? ['http://127.0.0.1/*'] : [])

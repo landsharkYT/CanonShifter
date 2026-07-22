@@ -47,7 +47,7 @@ export function createGenerationSessionService(store: KeyValueStore) {
 
     async forPage(tabId: number, workId: string): Promise<StoredGeneration | undefined> {
       const generation = (await state()).generation;
-      return generation?.session.tabId === tabId && generation.session.workId === workId ? generation : undefined;
+      return generation?.session.workId === workId ? generation : undefined;
     },
 
     async saveGeneration(generation: StoredGeneration, retainInstruction = false): Promise<void> {
@@ -102,8 +102,6 @@ export function createGenerationSessionService(store: KeyValueStore) {
     },
 
     async reconcilePage(tabId: number, workId: string): Promise<StoredGeneration | undefined> {
-      const generation = (await state()).generation;
-      const displaced = generation?.session.tabId === tabId && generation.session.workId !== workId ? generation : undefined;
       await update((current) => {
         for (const key of Object.keys(current.drafts)) {
           if (key.startsWith(`${tabId}:`) && key !== draftKey(tabId, workId)) delete current.drafts[key];
@@ -111,9 +109,8 @@ export function createGenerationSessionService(store: KeyValueStore) {
         for (const key of Object.keys(current.presentations)) {
           if (key.startsWith(`${tabId}:`) && key !== presentationKey(tabId, workId)) delete current.presentations[key];
         }
-        if (displaced && current.generation?.session.id === displaced.session.id) delete current.generation;
       });
-      return displaced;
+      return undefined;
     },
 
     async clearTab(tabId: number): Promise<StoredGeneration | undefined> {
@@ -122,7 +119,6 @@ export function createGenerationSessionService(store: KeyValueStore) {
       await update((current) => {
         for (const key of Object.keys(current.drafts)) if (key.startsWith(`${tabId}:`)) delete current.drafts[key];
         for (const key of Object.keys(current.presentations)) if (key.startsWith(`${tabId}:`)) delete current.presentations[key];
-        if (displaced && current.generation?.session.id === displaced.session.id) delete current.generation;
       });
       return displaced;
     },

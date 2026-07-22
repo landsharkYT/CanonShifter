@@ -1,0 +1,3 @@
+# Retry range-job provider calls only before output
+
+CanonShifter may honor `Retry-After` and retry HTTP 429 responses at most twice, and may retry a connection failure only when no response body or streamed output was received. It will not automatically retry after partial output, timeout, ambiguous disconnect, authentication failure, model refusal, or invalid output because doing so may duplicate charges or repeat a deterministic failure. Automatic attempts consume the job spending cap; exhaustion pauses the range with the active chapter Failed while preserving prior results and exposing an explicit reader retry.

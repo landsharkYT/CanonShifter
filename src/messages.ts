@@ -2,6 +2,8 @@ import type { Ao3Extraction } from './ao3/extract';
 import type { ProviderSettings, SavedTransformation } from './retention/service';
 import type { TransformationGuardrails } from './transformation/service';
 import type { UserPresetInput } from './presets';
+import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
+import type { SavedChapterResult } from './storage/story-data';
 
 export interface PresetDraftOrigin {
   kind: 'builtin' | 'user';
@@ -32,6 +34,17 @@ export interface GenerationSession {
 
 export type RuntimeMessage =
   | { type: 'restore'; extraction: Extract<Ao3Extraction, { status: 'eligible' }> }
+  | { type: 'prepare-range-snapshot' }
+  | { type: 'open-range-workspace'; snapshot: ChapteredWorkSnapshot; currentChapterId: string; sourceTabId?: number }
+  | { type: 'get-range-workspace-state' }
+  | { type: 'start-range-job'; snapshot: ChapteredWorkSnapshot; startChapterId: string; endChapterId: string; instruction: string; guardrails?: TransformationGuardrails; verifyAdherence: boolean; contextBasis: 'current-reading' | 'published-source'; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
+  | { type: 'get-range-job'; workId: string }
+  | { type: 'resume-range-job'; workId: string; snapshot: ChapteredWorkSnapshot; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
+  | { type: 'resolve-range-review'; workId: string; chapterId: string; action: 'accept' | 'retry' | 'skip' | 'cancel' }
+  | { type: 'cancel-range-job'; workId: string }
+  | { type: 'range-job-updated'; job: RangeJob }
+  | { type: 'apply-chapter-generation'; workId: string; chapterId: string; html?: string; job: RangeJob }
+  | { type: 'apply-chapter-result'; result: SavedChapterResult }
   | { type: 'page-info' }
   | { type: 'apply'; html: string; unsaved?: boolean; saved?: SavedTransformation }
   | { type: 'apply-generation'; html?: string; session: GenerationSession }
@@ -67,11 +80,15 @@ export type RuntimeMessage =
   | { type: 'consume-preset-library-handoff'; token?: string }
   | { type: 'focus-generation-tab' }
   | { type: 'delete-transformation'; workId: string }
+  | { type: 'get-story-storage' }
+  | { type: 'delete-story-work'; workId: string }
+  | { type: 'delete-chapter-results'; workId: string; chapterIds: string[] }
   | { type: 'forget-saved'; workId: string }
+  | { type: 'forget-chapter-results'; workId: string; chapterIds: string[] }
   | { type: 'sync-saved-transformation'; workId: string; saved?: SavedTransformation; stale: boolean; presentation: 'Source' | 'Transformed' }
   | { type: 'export-backup' }
-  | { type: 'inspect-backup'; raw: string }
-  | { type: 'restore-backup'; raw: string }
+  | { type: 'inspect-backup'; raw: string | ArrayBuffer }
+  | { type: 'restore-backup'; raw: string | ArrayBuffer }
   | { type: 'clear-data' };
 
 export interface PageInfo {
@@ -80,4 +97,6 @@ export interface PageInfo {
   saved?: SavedTransformation;
   displayHtml?: string;
   presentation?: 'Source' | 'Transformed';
+  chapterResults?: SavedChapterResult[];
+  chapterResultsEnabled?: boolean;
 }

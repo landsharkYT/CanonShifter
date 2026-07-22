@@ -1,0 +1,93 @@
+import { flushPromises, mount } from '@vue/test-utils';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '../entrypoints/range/App.vue';
+
+const browserMock = vi.hoisted(() => ({
+  tabs: { sendMessage: vi.fn() },
+  runtime: {
+    sendMessage: vi.fn(),
+    onMessage: { addListener: vi.fn(), removeListener: vi.fn() }
+  }
+}));
+vi.mock('wxt/browser', () => ({ browser: browserMock }));
+
+const chapters = [
+  { chapterId: '1', ordinal: 1, title: 'One', sourceText: 'One.', modelText: 'One.', fingerprint: 'a'.repeat(64), imageCount: 0 },
+  { chapterId: '2', ordinal: 2, title: 'Two', sourceText: 'Two.', modelText: 'Two.', fingerprint: 'b'.repeat(64), imageCount: 0 },
+  { chapterId: '3', ordinal: 3, title: 'Three', sourceText: 'Three.', modelText: 'Three.', fingerprint: 'c'.repeat(64), imageCount: 0 }
+];
+
+describe('Range workspace', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:01:00.000Z', chapters }, currentChapterId: '2'
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: [],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'start-range-job') return {
+        ok: true,
+        job: {
+          id: 'job', workId: '12345', snapshot: message.snapshot, startChapterId: message.startChapterId, endChapterId: message.endChapterId,
+          instruction: message.instruction, verifyAdherence: true, contextBasis: 'current-reading', providerOrigin: 'https://nano-gpt.com', model: 'mimo',
+          status: 'planning', phase: 'planning-context', chapterStates: Object.fromEntries(chapters.map((chapter) => [chapter.chapterId, { status: 'source' }])),
+          createdAt: '2026-07-21T12:00:00.000Z', updatedAt: '2026-07-21T12:00:00.000Z'
+        }
+      };
+      return undefined;
+    });
+  });
+
+  it('defaults to the current chapter and sends an inclusive entire-work range when expanded', async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.text()).toContain('1 selected');
+
+    const selects = wrapper.findAll('section[aria-labelledby="range-heading"] select');
+    await selects[0]!.setValue('0');
+    await selects[1]!.setValue('2');
+    await wrapper.get('textarea').setValue('Polish every chapter.');
+    await wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').at(-1)!.setValue(true);
+    await wrapper.get<HTMLButtonElement>('.primary').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'start-range-job', startChapterId: '1', endChapterId: '3', instruction: 'Polish every chapter.',
+      verifyAdherence: true, contextBasis: 'current-reading'
+    }));
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'prepare-range-snapshot' });
+  });
+
+  it('deletes a retained chapter explicitly without deleting sibling results', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7,
+        results: [
+          { workId: '12345', chapterId: '1', transformedHtml: '<p>One changed.</p>' },
+          { workId: '12345', chapterId: '2', transformedHtml: '<p>Two changed.</p>' }
+        ],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'delete-chapter-results') return { ok: true };
+      return undefined;
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    await wrapper.get('[data-testid="delete-chapter-1"]').trigger('click');
+    await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'delete-chapter-results', workId: '12345', chapterIds: ['1']
+    });
+    expect(wrapper.find('[data-testid="delete-chapter-1"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="delete-chapter-2"]').exists()).toBe(true);
+  });
+});

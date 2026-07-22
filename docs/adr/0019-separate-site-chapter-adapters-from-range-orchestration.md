@@ -1,0 +1,3 @@
+# Separate site chapter adapters from range orchestration
+
+CanonShifter's range-job orchestration will operate on a site-neutral chaptered-work snapshot, while a site-specific adapter owns work-page detection, chapter discovery, stable source identities, source acquisition, DOM extraction, and reader-page rendering anchors. AO3 will be the only multi-chapter adapter initially. This prevents AO3's Entire Work markup and URL conventions from entering continuity, budgeting, generation, checkpoint, retry, retention, or progress logic, allowing a future site to supply the same generic chapter contract through different detection and extraction rules.

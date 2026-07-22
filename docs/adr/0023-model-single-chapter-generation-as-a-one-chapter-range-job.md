@@ -1,0 +1,3 @@
+# Model single-chapter generation as a one-chapter range job
+
+CanonShifter will migrate the existing single-chapter workflow onto the range-job engine as a chapter range containing exactly one chapter, rather than maintain a legacy generation path beside multi-chapter orchestration. The compact single-chapter UI remains, and a one-chapter job may omit continuity planning when it needs no prior context, but generation, retention, receipts, retry, rendering state, and interruption recovery share one model. This raises migration effort now to avoid permanently duplicating correctness and recovery behavior.

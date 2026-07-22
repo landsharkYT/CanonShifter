@@ -1,0 +1,3 @@
+# Carry transformation-created continuity in a bounded ledger
+
+The immutable continuity brief describes source continuity, while a separate strictly capped continuity ledger carries only reader-version facts established by accepted chapter results, such as renamed characters, pronouns, terminology, or altered relationship framing. With adherence review enabled, its structured response replaces the ledger without another provider call; later chapters receive the base brief, current ledger, and a short prior-result tail. The ledger is resumable job state, never append-only, and is excluded from completed results and backups; disabling adherence review also disables ledger updates rather than adding a hidden call.

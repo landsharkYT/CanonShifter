@@ -7,7 +7,8 @@ const browserMock = vi.hoisted(() => {
   const values = new Map<string, unknown>();
   return {
     values,
-    runtime: { onMessage: { addListener: vi.fn() }, onInstalled: { addListener: vi.fn() }, openOptionsPage: vi.fn(), getURL: vi.fn((path: string) => `moz-extension://fixture${path}`) },
+    runtime: { onMessage: { addListener: vi.fn() }, onInstalled: { addListener: vi.fn() }, openOptionsPage: vi.fn(), getURL: vi.fn((path: string) => `moz-extension://fixture${path}`), sendMessage: vi.fn() },
+    action: { setBadgeText: vi.fn().mockResolvedValue(undefined), setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined) },
     storage: {
       local: {
         get: vi.fn(async (key: string) => ({ [key]: values.get(key) })),
@@ -101,7 +102,7 @@ describe('background provider access', () => {
     const generation = listener?.({
       type: 'transform', tabId: 7,
       extraction: {
-        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
@@ -206,7 +207,7 @@ describe('background provider access', () => {
       type: 'transform',
       tabId: 7,
       extraction: {
-        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
       instruction: 'Rewrite it.',
       baselineState: 'Source'
@@ -220,7 +221,7 @@ describe('background provider access', () => {
     streamController?.enqueue(encoder.encode('data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}\n\ndata: [DONE]\n\n'));
     streamController?.close();
     await vi.waitFor(() => expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({
-      type: 'apply', saved: expect.objectContaining({ enabled: true, receipt: { usage: expect.objectContaining({ totalTokens: 20 }) } })
+      type: 'apply', saved: expect.objectContaining({ enabled: true, receipt: expect.objectContaining({ usage: expect.objectContaining({ totalTokens: 20 }) }) })
     })));
   });
 
@@ -245,7 +246,7 @@ describe('background provider access', () => {
     await listener?.({
       type: 'transform', tabId: 7,
       extraction: {
-        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
       instruction: 'Rewrite it.', baselineState: 'Transformed', baselineHtml: '<p>Previous.</p>'
     });
@@ -275,7 +276,7 @@ describe('background provider access', () => {
     await listener?.({
       type: 'transform', tabId: 7,
       extraction: {
-        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
@@ -289,7 +290,7 @@ describe('background provider access', () => {
     vi.useRealTimers();
   });
 
-  it('restores the prior record when Pause lands during replacement storage', async () => {
+  it('finishes an already-accepted atomic checkpoint when Pause lands during legacy mirroring', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
     await listener?.({ type: 'acknowledge-onboarding' });
@@ -299,7 +300,7 @@ describe('background provider access', () => {
     });
     const prior = {
       workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Prior.</p>', instruction: 'Prior.',
-      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning' as const, strict: true },
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning' as const, strict: true, styleFidelity: true },
       provider: 'Test', model: 'old-model', createdAt: '2026-07-19T00:00:00.000Z', enabled: false,
       receipt: { usage: { totalTokens: 17 } }
     };
@@ -324,7 +325,7 @@ describe('background provider access', () => {
     await listener?.({
       type: 'transform', tabId: 7,
       extraction: {
-        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
@@ -335,14 +336,14 @@ describe('background provider access', () => {
 
     await vi.waitFor(async () => expect(listener?.({
       type: 'get-generation-session', tabId: 7, workId: '12345'
-    })).resolves.toMatchObject({ session: { status: 'cancelled' } }));
-    expect(browserMock.tabs.sendMessage).not.toHaveBeenCalledWith(7, expect.objectContaining({ type: 'apply' }));
+    })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({ type: 'apply' }));
     const stored = browserMock.values.get('canonshifter-state-v1') as { paused: boolean; transformations: Record<string, unknown> };
     expect(stored.paused).toBe(true);
-    expect(stored.transformations['12345']).toEqual(prior);
+    expect(stored.transformations['12345']).toMatchObject({ transformedHtml: '<p>Replacement.</p>' });
   });
 
-  it('rolls back tab presentation and cached saved state when Pause lands during apply', async () => {
+  it('keeps an accepted checkpoint when Pause lands during best-effort page application', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
     await listener?.({ type: 'acknowledge-onboarding' });
@@ -352,7 +353,7 @@ describe('background provider access', () => {
     });
     const prior = {
       workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Prior.</p>', instruction: 'Prior.',
-      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning' as const, strict: true },
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning' as const, strict: true, styleFidelity: true },
       provider: 'Test', model: 'old-model', createdAt: '2026-07-19T00:00:00.000Z', enabled: true,
       receipt: { usage: { totalTokens: 17 } }
     };
@@ -375,7 +376,7 @@ describe('background provider access', () => {
     await listener?.({
       type: 'transform', tabId: 7,
       extraction: {
-        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
@@ -386,12 +387,70 @@ describe('background provider access', () => {
 
     await vi.waitFor(async () => expect(listener?.({
       type: 'get-generation-session', tabId: 7, workId: '12345'
-    })).resolves.toMatchObject({ session: { status: 'cancelled' } }));
-    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, {
-      type: 'sync-saved-transformation', workId: '12345', saved: prior, stale: false, presentation: 'Source'
-    });
+    })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    expect(browserMock.tabs.sendMessage).not.toHaveBeenCalledWith(7, expect.objectContaining({ type: 'sync-saved-transformation' }));
     const stored = browserMock.values.get('canonshifter-state-v1') as { paused: boolean; transformations: Record<string, unknown> };
     expect(stored.paused).toBe(true);
-    expect(stored.transformations['12345']).toEqual(prior);
+    expect(stored.transformations['12345']).toMatchObject({ transformedHtml: '<p>Replacement.</p>' });
+  });
+
+  it('owns a two-chapter range job after the workspace closes and checkpoints both chapters', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 100_000, maxOutputTokens: 10_000 }
+    });
+    const outputs = [
+      JSON.stringify({ continuityBrief: 'Facts.', styleProfile: 'Style.' }),
+      '<p>Changed one.</p>', JSON.stringify({ passed: true, violations: [], continuityLedger: '' }),
+      '<p>Changed two.</p>', JSON.stringify({ passed: true, violations: [], continuityLedger: '' })
+    ];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: outputs.shift() } }] }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const snapshot = {
+      workId: '99999', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [
+        { chapterId: '1', ordinal: 1, title: 'One', sourceText: 'One.', modelText: 'One.', fingerprint: 'a'.repeat(64), imageCount: 0 },
+        { chapterId: '2', ordinal: 2, title: 'Two', sourceText: 'Two.', modelText: 'Two.', fingerprint: 'b'.repeat(64), imageCount: 0 }
+      ]
+    };
+    const started = await listener?.({
+      type: 'start-range-job', snapshot, startChapterId: '1', endChapterId: '2', instruction: 'Polish.',
+      verifyAdherence: true, contextBasis: 'current-reading', unknownPricingAcknowledged: true
+    }) as { ok: boolean };
+    expect(started.ok).toBe(true);
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-range-job', workId: '99999' })).resolves.toBeUndefined());
+    await listener?.({ type: 'open-range-workspace', snapshot, currentChapterId: '1', sourceTabId: 7 });
+    await expect(listener?.({ type: 'get-range-workspace-state' })).resolves.toMatchObject({
+      results: [
+        { chapterId: '1', transformedHtml: '<p>Changed one.</p>' },
+        { chapterId: '2', transformedHtml: '<p>Changed two.</p>' }
+      ]
+    });
+  });
+
+  it('rejects an oversized range in the background before making provider calls', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8_000, maxOutputTokens: 2_000 }
+    });
+    vi.mocked(globalThis.fetch).mockClear();
+    const snapshot = {
+      workId: 'oversized', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{
+        chapterId: '1', ordinal: 1, title: 'Large', sourceText: 'word '.repeat(20_000),
+        modelText: 'word '.repeat(20_000), fingerprint: 'c'.repeat(64), imageCount: 0
+      }]
+    };
+
+    await expect(listener?.({
+      type: 'start-range-job', snapshot, startChapterId: '1', endChapterId: '1', instruction: 'Polish.',
+      verifyAdherence: true, contextBasis: 'current-reading', unknownPricingAcknowledged: true
+    })).resolves.toEqual({ ok: false, error: 'At least one selected chapter exceeds the configured model capacity.' });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 });

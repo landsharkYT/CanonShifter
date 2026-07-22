@@ -15,8 +15,22 @@ describe('settings security controls', () => {
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.type === 'get-preferences') return { onboarded: true };
       if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 1536, works: [{ workId: '12345', bytes: 1024, chapters: 2 }] };
       return { ok: true };
     });
+  });
+
+  it('explains work-sized local storage and lets the reader delete one retained work', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('selected chapters and causal prior chapters');
+    expect(wrapper.text()).toContain('1.50 KiB');
+    expect(wrapper.text()).toContain('Work 12345');
+    await wrapper.get('[data-testid="delete-story-work-12345"]').trigger('click');
+    await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'delete-story-work', workId: '12345' });
   });
 
   afterEach(() => vi.unstubAllGlobals());

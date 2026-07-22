@@ -1,0 +1,3 @@
+# Reconcile legacy transformations to chapters by fingerprint
+
+The V4 migration will first preserve each V1–V3 transformation as a provisional synthetic single-chapter result with its enablement, instruction, guardrails, receipt, and fingerprint intact. On a later AO3 snapshot, CanonShifter reassigns it to a real chapter identity only when exactly one chapter fingerprint matches; zero or multiple matches remain stale for explicit replacement or deletion rather than guessing from order or numbering. Local and backup migrations are transactional and retain the legacy store until all new records commit.

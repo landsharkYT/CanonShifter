@@ -24,13 +24,14 @@
     "release:check": "npm ci && CANONSHIFTER_REQUIRE_FIREFOX_140_ESR=1 npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"
   },
   "dependencies": {
+    "fflate": "^0.8.2",
     "vue": "^3.5.0"
   },
   "devDependencies": {
-    "@wxt-dev/module-vue": "^1.0.0",
     "@eslint/js": "^9.39.5",
     "@types/node": "^24.0.0",
     "@vue/test-utils": "^2.4.6",
+    "@wxt-dev/module-vue": "^1.0.0",
     "axe-core": "^4.12.1",
     "eslint": "^9.39.5",
     "eslint-plugin-vue": "^10.10.0",

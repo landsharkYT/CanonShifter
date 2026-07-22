@@ -14,6 +14,11 @@ const axeSource = await readFile('node_modules/axe-core/axe.min.js', 'utf8');
 
 console.log('Firefox reader E2E: starting local fixture');
 const server = createServer((request, response) => {
+  if (request.url?.startsWith('/works/54321')) {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><html lang="en"><head><title>Multi fixture</title></head><body><main><h1>Multi fixture</h1><div id="workskin"><div id="chapters"><div class="chapter" id="chapter-101"><h2 class="title"><a href="/works/54321/chapters/101">One</a></h2><div class="userstuff" role="article"><p>Multi chapter one source.</p></div></div><div class="chapter" id="chapter-102"><h2 class="title"><a href="/works/54321/chapters/102">Two</a></h2><div class="userstuff" role="article"><p>Multi chapter two source.</p></div></div></div></div></main></body></html>`);
+    return;
+  }
   if (request.url?.startsWith('/works/12345')) {
     const revised = request.url.includes('revision=2');
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -25,6 +30,23 @@ const server = createServer((request, response) => {
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       const parsed = JSON.parse(body);
+      const messages = JSON.stringify(parsed.messages);
+      if (messages.includes('compact continuity brief')) {
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ continuityBrief: 'Ordered fixture facts.', styleProfile: 'Plain past-tense prose.' }) } }] })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
+      if (messages.includes('bounded adherence reviewer')) {
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: JSON.stringify({ passed: true, violations: [], continuityLedger: '' }) } }] })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
+      if (messages.includes('Multi chapter')) {
+        const chapter = messages.includes('Multi chapter one source.') ? 'one' : 'two';
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: `<p>Multi chapter ${chapter} transformed.</p>` } }] })}\n\ndata: [DONE]\n\n`);
+        return;
+      }
       if (JSON.stringify(parsed.messages).includes('REFUSE_TEST')) {
         response.writeHead(400, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { message: 'Provider refused the request.' } }));
@@ -99,14 +121,16 @@ try {
   const createdPreset = await extensionMessage(driver, { type: 'create-user-preset', input: presetInput });
   assert.equal(createdPreset.name, 'E2E cleanup');
   const backup = await extensionMessage(driver, { type: 'export-backup' });
-  assert.equal(JSON.parse(backup).version, 3);
-  assert.equal(JSON.parse(backup).userPresets.length, 1);
+  assert.ok(backup.__arrayBuffer.length > 0);
+  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 4, transformations: 0, userPresets: 1 });
   await extensionMessage(driver, { type: 'delete-user-preset', id: createdPreset.id });
   assert.equal((await extensionMessage(driver, { type: 'list-user-presets' })).length, 0);
-  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 3, transformations: 0, userPresets: 1 });
   await extensionMessage(driver, { type: 'restore-backup', raw: backup });
   assert.equal((await extensionMessage(driver, { type: 'list-user-presets' }))[0].name, 'E2E cleanup');
-  const invalidBackup = JSON.stringify({ ...JSON.parse(backup), userPresets: [{ ...createdPreset, instruction: '{{text}}' }] });
+  const invalidBackup = JSON.stringify({
+    version: 3, transformations: [], paused: false, notesHidden: false, onboarded: true,
+    userPresets: [{ ...createdPreset, instruction: '{{text}}' }]
+  });
   assert.match((await extensionMessage(driver, { type: 'restore-backup', raw: invalidBackup })).error, /Unsupported backup/u);
   assert.equal((await extensionMessage(driver, { type: 'list-user-presets' }))[0].name, 'E2E cleanup');
 
@@ -154,6 +178,9 @@ try {
   await driver.switchTo().window(prefillPopup);
   await driver.close();
   await driver.switchTo().window(optionsHandle);
+  // Let the popup's on-unmount draft save settle before simulating a newer
+  // external draft write from the Options/background context.
+  await driver.sleep(250);
   await extensionMessage(driver, { type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: '' });
 
   await extensionMessage(driver, {
@@ -280,6 +307,36 @@ try {
   await driver.navigate().refresh();
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed sentence.'), 10_000);
 
+  await driver.switchTo().newWindow('tab');
+  const multiReaderHandle = await driver.getWindowHandle();
+  const multiFixtureUrl = `http://127.0.0.1:${port}/works/54321?view_full_work=true`;
+  await driver.get(multiFixtureUrl);
+  await driver.wait(until.elementsLocated(By.css('.canonshifter-chapter-status')), 10_000);
+  await driver.switchTo().window(optionsHandle);
+  const multiTabId = await tabIdForUrl(driver, multiFixtureUrl);
+  const prepared = await contentMessage(driver, multiTabId, { type: 'prepare-range-snapshot' });
+  assert.equal(prepared.snapshot.chapters.length, 2);
+  const beforeRange = new Set(await driver.getAllWindowHandles());
+  await extensionMessage(driver, { type: 'open-range-workspace', ...prepared, sourceTabId: multiTabId });
+  await driver.wait(async () => (await driver.getAllWindowHandles()).some((handle) => !beforeRange.has(handle)), 10_000);
+  const rangeHandle = (await driver.getAllWindowHandles()).find((handle) => !beforeRange.has(handle));
+  assert.ok(rangeHandle, 'Range workspace did not open');
+  await driver.switchTo().window(rangeHandle);
+  await driver.wait(until.elementLocated(By.xpath("//h1[normalize-space()='Transform multiple chapters']")), 10_000);
+  const rangeSelects = await driver.findElements(By.css('section[aria-labelledby="range-heading"] select'));
+  await rangeSelects[1].sendKeys('2. Two');
+  await driver.findElement(By.css('textarea')).sendKeys('Polish both chapters while preserving style.');
+  const unknownPricing = await driver.findElement(By.xpath("//label[contains(., 'pricing is unknown')]//input"));
+  await unknownPricing.click();
+  await driver.findElement(By.xpath("//button[normalize-space()='Start range job']")).click();
+  await driver.wait(async () => (await driver.findElement(By.css('section[aria-labelledby="progress-heading"] [role="status"]')).getText()).toLowerCase().includes('completed'), 20_000);
+  await assertAccessible(driver, 'completed range workspace');
+  await driver.switchTo().window(multiReaderHandle);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one transformed.'), 10_000);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-102 .userstuff')), 'Multi chapter two transformed.'), 10_000);
+  assert.deepEqual(await Promise.all((await driver.findElements(By.css('.canonshifter-chapter-status'))).map((element) => element.getText())), ['CanonShifter: Transformed', 'CanonShifter: Transformed']);
+  await assertAccessible(driver, 'mixed chapter reader');
+
   await driver.get(revisedFixtureUrl);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Revised source sentence.'), 10_000);
   await driver.wait(async () => (await indicatorText(driver)).includes('Stale'), 10_000);
@@ -319,7 +376,14 @@ function close(server) {
 
 async function extensionMessage(driver, message) {
   return driver.executeAsyncScript((runtimeMessage, done) => {
-    browser.runtime.sendMessage(runtimeMessage).then(done).catch((error) => done({ error: error.message }));
+    const restoredMessage = runtimeMessage.raw?.__arrayBuffer
+      ? { ...runtimeMessage, raw: new Uint8Array(runtimeMessage.raw.__arrayBuffer).buffer }
+      : runtimeMessage;
+    browser.runtime.sendMessage(restoredMessage).then((response) => {
+      if (runtimeMessage.type === 'export-backup') done({ __arrayBuffer: [...new Uint8Array(response)] });
+      else if (response instanceof ArrayBuffer) done({ __arrayBuffer: [...new Uint8Array(response)] });
+      else done(response);
+    }).catch((error) => done({ error: error.message }));
   }, message);
 }
 
@@ -327,6 +391,12 @@ async function tabIdForUrl(driver, fixtureUrl) {
   return driver.executeAsyncScript((url, done) => {
     browser.tabs.query({}).then((tabs) => done(tabs.find((tab) => tab.url?.startsWith(url.split('?')[0]))?.id)).catch((error) => done({ error: error.message }));
   }, fixtureUrl);
+}
+
+async function contentMessage(driver, tabId, message) {
+  return driver.executeAsyncScript((targetTabId, runtimeMessage, done) => {
+    browser.tabs.sendMessage(targetTabId, runtimeMessage).then(done).catch((error) => done({ error: error.message }));
+  }, tabId, message);
 }
 
 async function openBackgroundPopup(driver, readerTabId) {

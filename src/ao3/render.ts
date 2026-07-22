@@ -13,11 +13,11 @@ export class Ao3Renderer {
   constructor(
     private readonly story: HTMLElement,
     private readonly document: Document,
-    private readonly actions: { cancelGeneration?: () => void; showSource?: () => void; showTransformed?: () => void } = {}
+    private readonly actions: { cancelGeneration?: () => void; showSource?: () => void; showTransformed?: () => void; openWorkspace?: () => void; createIndicator?: boolean } = {}
   ) {
     this.originalNodes = [...story.childNodes].map((node) => node.cloneNode(true));
     this.images = [...story.querySelectorAll('img')].map((image) => image.cloneNode(true) as HTMLImageElement);
-    this.createIndicator();
+    if (actions.createIndicator !== false) this.createIndicator();
   }
 
   apply(html: string, state: 'Transformed' | 'Unsaved' = 'Transformed'): void {
@@ -95,7 +95,8 @@ export class Ao3Renderer {
               ? h('button', { type: 'button', onClick: this.actions.showSource }, 'Show source')
               : this.indicatorState.value === 'Source' && this.canShowTransformed.value
                 ? h('button', { type: 'button', onClick: this.actions.showTransformed }, 'Show transformed')
-                : undefined
+                : undefined,
+          this.actions.openWorkspace ? h('button', { type: 'button', onClick: this.actions.openWorkspace }, 'Chapters') : undefined
         ]);
       }
     }).mount(mount);

@@ -1,0 +1,3 @@
+# Let range jobs outlive their tabs and UI surfaces
+
+Range jobs, including one-chapter jobs, are background-owned and continue when the reader closes the popup, Range workspace, or AO3 tab; reopening a surface reattaches to current progress and a toolbar badge exposes Active or Needs review state. This refines ADR 0005 by removing the initiating tab as a lifetime boundary while retaining reconnectable progress, partial-output safety, explicit cancellation, and baseline restoration. Browser shutdown or extension restart discards only the active chapter's partial output and leaves the retained job interrupted for manual resume.

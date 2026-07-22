@@ -80,7 +80,7 @@ export function userPresetNameExists(name: string, presets: readonly UserPreset[
 }
 
 export function cloneGuardrails(guardrails: TransformationGuardrails): TransformationGuardrails {
-  return { length: { ...guardrails.length }, dialogue: guardrails.dialogue, strict: guardrails.strict };
+  return { length: { ...guardrails.length }, dialogue: guardrails.dialogue, strict: guardrails.strict, styleFidelity: guardrails.styleFidelity !== false };
 }
 
 export function sameGuardrails(left: TransformationGuardrails, right: TransformationGuardrails): boolean {
@@ -88,18 +88,20 @@ export function sameGuardrails(left: TransformationGuardrails, right: Transforma
     && left.length.minPercent === right.length.minPercent
     && left.length.maxPercent === right.length.maxPercent
     && left.dialogue === right.dialogue
-    && left.strict === right.strict;
+    && left.strict === right.strict
+    && (left.styleFidelity !== false) === (right.styleFidelity !== false);
 }
 
 export function isTransformationGuardrails(value: unknown): value is TransformationGuardrails {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['length', 'dialogue', 'strict']) || !isRecord(value.length)) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['length', 'dialogue', 'strict', 'styleFidelity']) || !isRecord(value.length)) return false;
   if (!hasOnlyKeys(value.length, ['aiChoice', 'minPercent', 'maxPercent'])) return false;
   return typeof value.length.aiChoice === 'boolean'
     && isPercent(value.length.minPercent)
     && isPercent(value.length.maxPercent)
     && value.length.minPercent <= value.length.maxPercent
     && (value.dialogue === 'preserve-meaning' || value.dialogue === 'verbatim' || value.dialogue === 'allow-rewrite')
-    && typeof value.strict === 'boolean';
+    && typeof value.strict === 'boolean'
+    && (value.styleFidelity === undefined || typeof value.styleFidelity === 'boolean');
 }
 
 function isPercent(value: unknown): value is number {

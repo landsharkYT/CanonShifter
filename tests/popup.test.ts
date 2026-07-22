@@ -129,6 +129,55 @@ describe('reader popup', () => {
     });
   });
 
+  it('exposes work controls when only chapter-scoped range results are saved', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      state: 'Transformed',
+      chapterResultsEnabled: true,
+      chapterResults: [{ workId: '12345', chapterId: '1', transformedHtml: '<p>Changed.</p>' }]
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return { ok: true };
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLInputElement>('[data-testid="show-source"]').element.disabled).toBe(false);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="transformation-enabled"]').element.checked).toBe(true);
+    expect(wrapper.text()).toContain('Delete saved transformation');
+  });
+
+  it('shows a resumable range-job summary and locks quick generation', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: 'Polish it.' };
+      if (message.type === 'get-range-job') return {
+        id: 'range-1', workId: '12345', status: 'paused', chapterStates: {
+          '1': { status: 'transformed' }, '2': { status: 'source' }
+        }
+      };
+      if (message.type === 'refresh-provider-model') return {
+        available: true, pricingKnown: false,
+        provider: { baseUrl: 'https://provider.example/v1', model: 'model', contextLimit: 100_000 }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="open-active-range"]').text()).toBe('Open job');
+    expect(wrapper.text()).toContain('paused · 1 transformed · 0 skipped · 1 remaining');
+    expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
+  });
+
   it('offers transformation presets from a separate menu and applies them as editable instructions', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
@@ -202,7 +251,7 @@ describe('reader popup', () => {
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
     const userPreset = {
       id: 'cleanup-1', name: 'Cleanup', instruction: 'Clean this.', revision: 4,
-      guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }
+      guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true, styleFidelity: true }
     };
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
@@ -359,7 +408,7 @@ describe('reader popup', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'transform',
       guardrails: {
-        length: { aiChoice: false, minPercent: 80, maxPercent: 140 }, dialogue: 'preserve-meaning', strict: true
+        length: { aiChoice: false, minPercent: 80, maxPercent: 140 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true
       }
     }));
   });

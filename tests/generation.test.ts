@@ -14,7 +14,7 @@ const generation: StoredGeneration = {
 };
 
 describe('generation session service', () => {
-  it('retains a draft with its session and clears both when its tab closes', async () => {
+  it('clears tab-scoped drafts but keeps a background-owned session when its tab closes', async () => {
     const service = createGenerationSessionService(createMemoryStore());
     await service.saveGeneration(generation, true);
 
@@ -22,7 +22,7 @@ describe('generation session service', () => {
       instruction: 'Rewrite.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     });
     await expect(service.clearTab(7)).resolves.toMatchObject({ session: { id: 'session-1' } });
-    await expect(service.generation()).resolves.toBeUndefined();
+    await expect(service.generation()).resolves.toMatchObject({ session: { id: 'session-1', status: 'active' } });
     await expect(service.draft(7, '12345')).resolves.toEqual({
       instruction: '', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     });
@@ -36,7 +36,11 @@ describe('generation session service', () => {
 
     await service.saveDraft(7, '12345', 'Add detail.', guardrails);
 
-    await expect(service.draft(7, '12345')).resolves.toEqual({ instruction: 'Add detail.', guardrails });
+    await expect(service.draft(7, '12345')).resolves.toEqual({
+      instruction: 'Add detail.',
+      guardrails: { ...guardrails, styleFidelity: true },
+      presetOrigin: undefined
+    });
   });
 
   it('retains copy-on-apply preset origin with a temporary draft', async () => {
@@ -64,7 +68,8 @@ describe('generation session service', () => {
 
     await expect(service.draft(7, '12345')).resolves.toEqual({
       instruction: 'Add detail.',
-      guardrails: { length: { aiChoice: false, minPercent: 100, maxPercent: 200 }, dialogue: 'verbatim', strict: true }
+      guardrails: { length: { aiChoice: false, minPercent: 100, maxPercent: 200 }, dialogue: 'verbatim', strict: true, styleFidelity: true },
+      presetOrigin: undefined
     });
   });
 
@@ -88,5 +93,12 @@ describe('generation session service', () => {
     await service.reconcilePage(7, '99999');
     await expect(service.presentation(7, '12345')).resolves.toBeUndefined();
     await expect(service.presentation(8, '12345')).resolves.toBe('Transformed');
+  });
+
+  it('reattaches a background-owned active generation by work on a replacement tab', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    await service.saveGeneration(generation, true);
+    await expect(service.forPage(99, '12345')).resolves.toMatchObject({ session: { id: 'session-1' } });
+    await expect(service.forPage(99, '99999')).resolves.toBeUndefined();
   });
 });

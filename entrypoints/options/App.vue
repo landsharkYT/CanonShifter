@@ -17,11 +17,36 @@ const acknowledged = ref(false);
 const models = shallowRef<ProviderModel[]>([]);
 const diagnostics = shallowRef<DiagnosticRecord[]>([]);
 const catalogVerified = ref(false);
+const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: string; bytes: number; chapters: number }> }>({ totalBytes: 0, works: [] });
 
 onMounted(async () => {
-  acknowledged.value = (await browser.runtime.sendMessage({ type: 'get-preferences' }) as { onboarded: boolean }).onboarded;
-  diagnostics.value = await browser.runtime.sendMessage({ type: 'get-diagnostics' }) as DiagnosticRecord[];
+  const [preferences, retainedDiagnostics, storage] = await Promise.all([
+    browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean }>,
+    browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
+    browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>
+  ]);
+  acknowledged.value = preferences.onboarded;
+  diagnostics.value = retainedDiagnostics;
+  storyStorage.value = storage && Array.isArray(storage.works)
+    ? storage
+    : { totalBytes: 0, works: [] };
 });
+
+async function deleteStoryWork(workId: string): Promise<void> {
+  if (!confirm(`Delete all retained transformed chapters for AO3 work ${workId}?`)) return;
+  await browser.runtime.sendMessage({ type: 'delete-story-work', workId });
+  storyStorage.value = {
+    totalBytes: storyStorage.value.totalBytes - (storyStorage.value.works.find((work) => work.workId === workId)?.bytes ?? 0),
+    works: storyStorage.value.works.filter((work) => work.workId !== workId)
+  };
+  message.value = `Deleted retained story data for work ${workId}.`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+}
 
 function provider() {
   return {
@@ -84,10 +109,10 @@ async function acknowledge(): Promise<void> {
 }
 
 async function exportBackup(): Promise<void> {
-  const raw = await browser.runtime.sendMessage({ type: 'export-backup' }) as string;
+  const raw = await browser.runtime.sendMessage({ type: 'export-backup' }) as ArrayBuffer;
   const anchor = document.createElement('a');
-  anchor.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
-  anchor.download = 'canonshifter-backup.json';
+  anchor.href = URL.createObjectURL(new Blob([raw], { type: 'application/zip' }));
+  anchor.download = 'canonshifter-backup.canonshifter';
   anchor.click();
   URL.revokeObjectURL(anchor.href);
 }
@@ -96,7 +121,7 @@ async function importBackup(event: Event): Promise<void> {
   const file = (event.target as HTMLInputElement).files?.[0];
   if (!file) return;
   try {
-    const raw = await file.text();
+    const raw = file.name.toLowerCase().endsWith('.json') ? await file.text() : await file.arrayBuffer();
     const [summary, currentPresets] = await Promise.all([
       browser.runtime.sendMessage({ type: 'inspect-backup', raw }) as Promise<BackupSummary>,
       browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[]>
@@ -149,7 +174,8 @@ async function copyDiagnostics(): Promise<void> {
 <template>
   <main>
     <h1>CanonShifter settings</h1>
-    <p>Story text is sent directly to your configured provider only after you choose Generate. Provider charges and retention policies apply. CanonShifter stores credentials locally, does not synchronize them, and sends no telemetry.</p>
+    <p>Story text is sent directly to your configured provider only after you choose Generate. For multi-chapter continuity, this can include selected chapters and causal prior chapters. Provider charges and retention policies apply.</p>
+    <p>CanonShifter stores credentials and settings locally, requests larger local extension storage for work-sized chapter results and resumable planning artifacts, does not synchronize credentials, and sends no telemetry. Extension storage is not a dedicated secrets vault.</p>
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
     <template v-if="acknowledged">
       <h2>Provider</h2>
@@ -164,8 +190,9 @@ async function copyDiagnostics(): Promise<void> {
       <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>
       <p role="status" aria-live="polite">{{ message }}</p>
       <h2>Data</h2>
+      <section aria-labelledby="story-storage-heading"><h3 id="story-storage-heading">Story storage · {{ formatBytes(storyStorage.totalBytes) }}</h3><p v-if="!storyStorage.works.length">No transformed chapter data retained.</p><ul v-else><li v-for="work in storyStorage.works" :key="work.workId"><span>Work {{ work.workId }} · {{ work.chapters }} chapter{{ work.chapters === 1 ? '' : 's' }} · {{ formatBytes(work.bytes) }}</span> <button :data-testid="`delete-story-work-${work.workId}`" @click="deleteStoryWork(work.workId)">Delete work data</button></li></ul></section>
       <button @click="exportBackup">Export credential-free backup</button>
-      <label>Restore backup <input ref="restoring" type="file" accept="application/json" @change="importBackup"></label>
+      <label>Restore backup <input ref="restoring" type="file" accept=".canonshifter,application/zip,application/json" @change="importBackup"></label>
       <button @click="clearData">Delete all CanonShifter data</button>
       <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
     </template>
@@ -174,5 +201,5 @@ async function copyDiagnostics(): Promise<void> {
 </template>
 
 <style>
-body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; }
+body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; }
 </style>

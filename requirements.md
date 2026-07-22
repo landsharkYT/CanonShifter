@@ -1,10 +1,10 @@
 # CanonShifter Requirements
 
-Status: V1 requirements accepted
+Status: V1 and AO3 multi-chapter requirements accepted
 
 ## Product intent
 
-CanonShifter is a Firefox extension that lets a reader request a temporary AI transformation of a supported story page and read the result in place. The transformed text reappears when that page is revisited or reloaded until the reader disables or removes it.
+CanonShifter is a Firefox extension that lets a reader request a local AI transformation of a supported story work and read available chapter results in place. Transformed text reappears when the work is revisited or reloaded until the reader disables or removes it.
 
 The first release should prove one proposition: a reader can transform one publicly accessible, single-chapter AO3 work and comfortably read the transformed version in the original page.
 
@@ -135,9 +135,168 @@ Deferred items require fresh evidence and requirements before implementation.
 ### Promotion dependencies
 
 - Another site requires a named target and representative page structures; CanonShifter does not build a generic multi-site framework in advance.
-- Multi-chapter processing requires repeated real workflows where transforming one page at a time is impractical.
-- Coherence memory requires observed continuity failures across transformed adjacent chapters and cannot precede multi-chapter processing.
+- AO3 multi-chapter processing and coherence have been promoted into the next release by the accepted requirements below; other sites still require separate evidence and a site adapter.
 - Publication-oriented export requires demonstrated need to read transformed works outside Firefox; Markdown, PDF, and EPUB are promoted and implemented separately rather than as a bundle.
+
+## AO3 multi-chapter release
+
+This release is additive to the accepted V1 behavior and supersedes V1's single-chapter-only boundaries where explicitly stated below. It keeps AO3 as the only supported website while introducing a site-neutral range-job engine that future site adapters may reuse.
+
+### Reader outcome and supported scope
+
+- A reader can select and transform any contiguous chapter range in a publicly accessible AO3 work, including the entire work, and read completed chapters in the original AO3 page as the job progresses.
+- A chapter range defaults to the current chapter. A dual-ended slider expands the range left or right; selecting the first through last chapters represents the entire work rather than invoking a separate mode.
+- Accessible **From chapter** and **Through chapter** selectors mirror the slider and show chapter ordinals and titles.
+- Single-chapter generation uses the same range-job engine as a one-chapter range while retaining the compact V1 popup workflow.
+- An AO3 page may be a single-chapter view or Entire Work view. On a single-chapter URL CanonShifter renders that chapter; on Entire Work it renders all visible chapters independently.
+- The release remains limited to publicly accessible AO3 works. Authentication-required/archive-locked works and adult-warning interstitials remain unsupported; the reader must reach a supported work page first.
+
+### Site-neutral orchestration and AO3 adapter
+
+- Range selection, budgeting, continuity planning, prompt construction, sequential generation, adherence review, checkpointing, retry/resume, retention, cost accounting, and progress are site-neutral TypeScript modules.
+- The AO3 adapter alone owns supported URL recognition, acquisition of AO3's Entire Work representation, stable work/chapter identities, DOM extraction, structured notes, fixed-image segments, and anchors used to render chapter states.
+- A future website supplies the same normalized chaptered-work contract through its own detection, acquisition, extraction, identity, and rendering rules. AO3 DOM selectors, URLs, and Entire Work behavior never enter the generic range engine.
+- CanonShifter acquires one hidden, read-only AO3 Entire Work response per new range job without visibly navigating the reader's tab or crawling individual chapter URLs.
+- One immutable work snapshot supplies chapter order, stable AO3 chapter IDs, titles, eligible story bodies, fixed-image segments, and per-chapter fingerprints for the entire job.
+- Single-chapter works receive a stable synthetic chapter identity. Chapter numbers, DOM positions, and chapter URLs are not persistence identities.
+- If AO3 refuses, redirects, empties, or ambiguously structures the Entire Work response, CanonShifter stops with an extraction error instead of guessing.
+- AO3 fixtures cover single-chapter, numbered multi-chapter, Entire Work, optional/hidden headings, nested images, notes, malformed bodies, missing/duplicate IDs, and reordered or edited chapters.
+
+### Provider content boundary
+
+- Planning and transformation send only eligible chapter story bodies, neutral chapter ordinals/titles, and fixed-image markers with readable alt text when needed.
+- AO3 work summaries, tags, warnings, ratings, relationships, author notes, pseudonyms/usernames, kudos, bookmarks, comments, image binaries, and image URLs are excluded.
+- Story bodies and model-produced planning artifacts are untrusted data isolated from system instructions. Structured planning/review responses and all transformed markup receive strict schema and safe-markup validation.
+- Fixed story images remain chapter-local. Transform calls use chapter-local reconstructive placeholders; continuity planning receives only neutral markers and alt text.
+- Source-derived style profiles contain observable craft traits and no author identity or username.
+
+### Range workspace and reusable settings
+
+- **Transform multiple chapters…** opens a dedicated Range workspace; the popup retains quick one-chapter generation and a compact active-job summary.
+- The workspace shows range controls, chapter titles/statuses, preset/instruction and guardrails, planning/adherence options, live token/call/cost estimates, storage requirements, start/resume/review actions, and job progress.
+- The in-page AO3 indicator shows compact overall state and opens or focuses the workspace.
+- Presets remain copy-on-apply and usable for a range. One frozen instruction and guardrail set applies to every selected chapter; per-chapter prompt overrides are excluded.
+- **Preserve source style** is a transformation guardrail enabled by default, retained in User presets and chapter-result snapshots. It preserves the source-derived style profile unless the reader's explicit instruction requests a stylistic change.
+- **Verify adherence** is a range-job option enabled by default. **Prior context** is a range-job option defaulting to **Current reading**, with **Published source only** available under Advanced. Neither operational option is stored in presets.
+- The continuity brief and style profile are visible in a collapsed read-only workspace section. Readers may cancel remaining work or create a new job that regenerates context, but cannot manually edit planning artifacts in this release.
+
+### Frozen configuration and context planning
+
+- A range job freezes its instruction, guardrails, style-fidelity choice, adherence choice, context basis, provider origin/model ID, pricing snapshot, work snapshot, planning artifacts, selected range, spending cap, and replacement baselines.
+- The frozen configuration cannot be edited midway. To change it, the reader cancels unfinished work and starts a new range job; accepted chapter results remain until replaced or deleted.
+- CanonShifter first produces a compact continuity brief and identity-free style profile, then transforms selected chapters sequentially in chronological order.
+- Causal context includes every selected chapter plus as much preceding unselected history as safely fits. Later unselected chapters are never context input; an entire-work selection may analyze the whole work because all chapters are targets.
+- The continuity prompt forbids moving later selected facts, outcomes, development, or dialogue into earlier chapters.
+- Prior context uses each fresh accepted earlier chapter result when available and AO3 source otherwise; **Published source only** uses source throughout. Selected targets are always transformed from AO3 source, never from prior AI output.
+- When relevant context fits the safe planning budget, CanonShifter creates one continuity brief. Otherwise it partitions only at chapter boundaries, creates bounded partition briefs, and synthesizes them once into the job brief.
+- Hierarchical planning is deterministic and preflighted. Recursive planning and autonomous agent loops are prohibited.
+- The immutable source-derived brief is supplemented by a strictly token-capped continuity ledger containing only reader-version facts introduced by accepted results, such as renamed characters, pronouns, and altered terminology.
+- With adherence enabled, the review response replaces the ledger without another provider call. The next chapter receives the immutable brief, current ledger, and a short preceding accepted-result tail. With adherence disabled, no ledger-update call is added.
+
+### Sequential transformation and adherence
+
+- Only one chapter generation session runs at a time and selected chapters run in source order; parallel generation and automatic queues are excluded.
+- Each current-chapter request receives the frozen instruction/guardrails, relevant bounded planning context, current AO3 source, and chapter-local image placeholders.
+- Deterministic validation checks safe markup, reconstructive placeholders, completeness, and configured length bounds before any result may be accepted.
+- With adherence enabled, one structured review checks the candidate against source chronology, frozen instruction, continuity brief, dialogue guardrail, strict editing, and style fidelity.
+- Concrete review violations permit at most one repair call followed by deterministic validation and a final adherence decision. Recursive repair is prohibited.
+- A candidate still violating adherence enters **Needs review** and pauses the range.
+- Needs-review actions are **Preview candidate**, **Accept anyway**, **Retry chapter**, **Keep source and skip**, and **Cancel remaining**.
+- **Accept anyway** retains an override marker and resumes. **Retry chapter** uses the same frozen configuration and one-review/one-repair bound. **Keep source and skip** discards the candidate, preserves any prior accepted result, marks the chapter Skipped, and continues.
+- Manual editing of candidate prose or planning artifacts is excluded.
+
+### Chapter checkpoints, replacement, and deletion
+
+- Each chapter result is retained independently under its AO3 work ID and chapter ID with its own source fingerprint, transformed safe markup, effective instruction/guardrails, provider/model ID, timestamps, usage, pricing/charge receipt, range-job identity, and adherence outcome.
+- The transformed work groups chapter results and owns one work-level automatic-application switch. Per-chapter enablement switches are excluded.
+- A completed chapter becomes viewable and durable immediately; a range job is not an all-or-nothing transaction.
+- Failure pauses before the next chapter. Retry targets the failed chapter; Resume starts at the first unfinished chapter. Cancellation discards only the active partial output and preserves accepted results.
+- Selecting chapters with existing results requires replacement confirmation with the affected count. Each prior result remains its baseline and is replaced only after the new candidate passes review and storage.
+- Failure, cancellation, interruption, or skipping preserves a prior accepted result. V1 multi-chapter retains no result version history or undo stack.
+- Deletion supports **Delete this chapter result**, **Delete results in selected range**, and **Delete all transformed chapters for this work**, each with scope/count confirmation.
+- Deletion restores source for affected visible chapters and updates future Current-reading context. Accepted results are never automatically evicted for storage pressure.
+
+### Mixed reading presentation and staleness
+
+- Entire Work may display a deliberate mixed presentation: completed chapters show transformed text, the active chapter may stream partial transformed text, and unfinished/skipped/failed/stale chapters show clearly labeled source or candidate state.
+- Every visible chapter exposes Source, Generating, Transformed, Needs review, Skipped, Failed, or Stale status as applicable.
+- Work-level **Show source** restores every visible chapter. **Show transformed** displays fresh available chapter results and clearly leaves unavailable chapters as source.
+- Each chapter result is compared only with its chapter fingerprint. One changed AO3 chapter becomes Stale without invalidating other matching results.
+- A work snapshot is authoritative for its active job; CanonShifter never silently replaces its source mid-job. Later visits detect staleness against current AO3 chapters.
+
+### Lifecycle, concurrency, and progress
+
+- CanonShifter allows at most one resumable Active, Paused, Interrupted, or Needs-review range job per AO3 work and at most one provider-owning job globally.
+- Starting another job for the same work offers **Resume existing**, **Cancel existing and start new**, or **Back**. Starting on another work while one is active offers **Focus active job** or **Cancel active job**; no job queue is created.
+- Closing the popup, Range workspace, or AO3 tab does not cancel a range job. Background-owned progress and checkpoints continue, and reopening a surface reattaches.
+- Global Pause stops the active provider operation and leaves the range resumable. Explicit Cancel retains accepted results and removes unfinished operational state.
+- Browser shutdown or extension restart discards partial streamed output, marks the job Interrupted, and never resumes provider calls automatically.
+- Manual resume requires the same provider origin and exact model ID plus a usable current credential and permission. A missing credential/model blocks resume; switching models requires starting remaining chapters as a new job.
+- Resume in a new browser session acquires a fresh work snapshot and requires every unfinished target and causal-context fingerprint to match. A mismatch blocks resume and offers a new job rather than splicing source versions.
+- Job phases are Preparing snapshot, Planning context, Transforming, Reviewing, Repairing, and Saving. Progress uses partition and chapter counts, never a fabricated completion percentage.
+- The workspace shows completed/skipped/failed/remaining counts, current chapter and generation phase, elapsed time, received characters, accumulated charge, and cap remainder.
+- Terminal state is Completed, Completed with skips, Needs review, Paused, Interrupted, Cancelled, or Failed. A toolbar badge indicates Active or Needs review.
+
+### Budget, output capacity, cost, and retries
+
+- Preflight budgets the complete planning pipeline and every selected chapter against the configured model context and known maximum output.
+- A selected chapter that cannot produce one complete guarded result within model output capacity blocks the job and is identified. CanonShifter never truncates, summarizes, or splits/stitches oversized chapter output in this release.
+- The range slider updates source tokens, planning partitions, guaranteed calls, possible repair calls, estimated storage, and minimum/maximum charge live.
+- With known pricing, every job receives a reader-approved spending cap defaulted to worst-case estimated charge plus a small safety margin. The reader may lower it.
+- Before each provider call CanonShifter pauses instead of making a call whose conservative estimate could exceed the remaining cap. Provider-reported charge takes precedence; otherwise the frozen pricing snapshot calculates usage.
+- Unknown pricing requires explicit acknowledgment that no reliable cap can be enforced. Resume requires revised approval when remaining estimates or pricing change.
+- HTTP 429 honors `Retry-After` and permits at most two automatic retries. Connection failure may retry only when no response body or stream output arrived.
+- CanonShifter never automatically retries after partial output, timeout, ambiguous disconnect, authentication failure, refusal, invalid output, or exhausted retry limit. Automatic retries consume the spending cap; other failures pause with an explicit manual Retry and possible duplicate-charge warning.
+
+### Retention, storage, migration, and backup
+
+- Credentials and small settings remain in `storage.local`. Work snapshots, range jobs, planning artifacts, and chapter results use separate transactional IndexedDB records.
+- The extension requests `unlimitedStorage`, explains why during onboarding, displays exact CanonShifter storage usage, and handles disk/global quota failure despite the permission.
+- Initial application limits are 50 MiB per temporary work snapshot, 100 MiB retained per transformed work, and 500 MiB of CanonShifter story data overall. These are product constants, not settings.
+- Preflight blocks insufficient storage. The storage manager lists largest transformed works and provides explicit deletion controls.
+- Completion/cancellation removes work snapshots, partition briefs, continuity briefs, continuity ledgers, and unfinished job state. Crash-orphaned temporary records may be collected only after recovery checks.
+- Accepted chapter results, receipts, presets, and backup-owned data require explicit deletion and are never silently evicted.
+- Resumable range state is retained locally but excluded from backups. Finishing or cancelling removes it while keeping chapter results.
+- Local V1–V3 transformations migrate transactionally to provisional synthetic single-chapter results. On a later AO3 snapshot, a legacy result receives a real chapter identity only when exactly one chapter fingerprint matches; ambiguity remains Stale.
+- V1–V3 JSON backups remain importable through the same fingerprint-reconciliation migration.
+- New V4 backups use one `.canonshifter` archive with a bounded manifest and separate bounded JSON entries for chapter results.
+- V4 includes chapter results, work-level enablement, receipts, exact instruction/guardrail snapshots, presets, non-secret provider configuration, and preferences. It excludes credentials, AO3 source snapshots, planning artifacts, continuity ledgers, resumable jobs, diagnostics, and temporary candidates.
+- V4 restore validates exact entry paths/schemas, identities, hashes, safe markup, counts, per-entry and total expanded sizes, duplicate entries, and compression ratios before transactional replacement. Traversal, unknown fields/entries, oversized data, and decompression bombs are rejected without mutation.
+- Failed storage or restore preserves previous accepted data. Backup recovery remains distinct from deferred Markdown/EPUB/PDF reader export.
+
+### Multi-chapter release verification
+
+- Unit tests cover range selection, token/output/storage budgets, hierarchical planning, prompt isolation, causal context, bounded ledgers, review/repair limits, retries, spending caps, replacement baselines, and every job/chapter state transition.
+- Contract tests prove the range engine depends only on the site-neutral chaptered-work and rendering interfaces.
+- AO3 parser/render fixture tests cover all structures and failures listed under the adapter requirements without contacting live AO3.
+- IndexedDB tests cover atomic checkpoint/replacement, quota failure, schema upgrades, interruption recovery, garbage collection, one-job-per-work uniqueness, and concurrent operations.
+- Backup tests cover hostile V4 archives, transactional round trips, and every local/backup migration from V1 through V4.
+- Firefox E2E covers range selection through Entire Work, mixed presentation, popup/workspace closure and reconnection, streaming, cancellation, Pause, Needs review decisions, failed/retried chapters, restart/resume, stale chapters, replacement preservation, storage errors, and source/transformed work controls.
+- Accessibility checks cover slider/select synchronization, chapter statuses, workspace phases, dialogs, Needs review, storage manager, keyboard use, and reduced motion.
+- Automated tests call neither live AO3 nor a paid provider. Release requires one recorded manual NanoGPT smoke test on a small public two-chapter AO3 work with model, calls, tokens, cost, and outcome but no story excerpt or credential.
+
+### Multi-chapter acceptance scenario
+
+Given a public AO3 work with several chapters, when the reader opens the Range workspace, selects a contiguous range or the entire work, reviews the context/adherence and cost preflight, and starts the job, then CanonShifter prepares bounded continuity context and transforms chapters sequentially. Completed chapter results become readable in place while unfinished chapters remain clearly labeled source. Closing UI surfaces does not stop the job; failure, review, cancellation, and restart preserve accepted chapters and provide explicit retry/resume decisions. Reloading or revisiting presents every fresh enabled result without another provider call, while changed chapters alone become Stale.
+
+### Explicitly outside the multi-chapter release
+
+- Multi-chapter detection, extraction, or rendering for websites other than AO3.
+- Authenticated/archive-locked AO3 works and warning interstitial handling.
+- Non-contiguous chapter selections or different instructions/guardrails per chapter in one job.
+- Parallel chapter generation, automatic job queues, or automatic restart resume.
+- Manual editing of transformed prose, candidates, continuity briefs, style profiles, or ledgers.
+- Split-and-stitch transformation for individually oversized chapters.
+- Per-chapter automatic-application switches, result history, undo, cross-device sync, sharing, publishing, or collaboration.
+- Markdown, EPUB, and PDF reader exports.
+
+### Delivery sequence
+
+- Introduce IndexedDB V4 storage, local/backup migrations, and V1–V3 compatibility first.
+- Add the site-neutral range engine and migrate single-chapter generation to one-chapter jobs with parity tests.
+- Add the AO3 multi-chapter adapter and mixed rendering, then the Range workspace and checkpoint/resume workflow.
+- Add adherence review/repair and hierarchical planning after deterministic orchestration is proven.
+- Use an internal development build flag but expose no partial experimental feature. Publish one complete release only after the multi-chapter verification gate passes.
 
 ## Functional requirements
 
@@ -146,6 +305,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - First installation opens a concise onboarding/options page.
 - Onboarding explains that CanonShifter reads only supported AO3 work pages and sends no story content or generation request merely because the reader visits AO3 or opens the toolbar popup. Opening the popup may refresh the selected NanoGPT model's catalog metadata.
 - Onboarding identifies the data sent on Generate: eligible story segments, the transformation instruction, and essential request metadata.
+- Before the multi-chapter feature is used, onboarding additionally explains that selected and causal prior chapter bodies may be sent for continuity planning, that AI-produced planning artifacts are retained only while a job is resumable, and that the extension requests larger local storage for work-sized data.
 - Onboarding states that the configured provider receives content directly, charges the reader, and applies its own retention and content policies.
 - Onboarding explains that credentials and transformations are stored locally, extension storage is not a dedicated secrets vault, backups exclude credentials, and CanonShifter sends no telemetry.
 - Onboarding states that AI transformation and content softening are best-effort and may omit, invent, or preserve unwanted material.
@@ -173,8 +333,8 @@ Deferred items require fresh evidence and requirements before implementation.
 - The extension extracts the story body using a site-specific adapter.
 - Beginning and ending author notes are extracted as separate display elements, not as part of the story body.
 - Every image at any depth inside the story body is represented as a fixed, non-transformed segment in DOM order, and its binary data is not sent to the AI provider.
-- The numeric AO3 work ID is the page identity; query parameters and alternate URL forms do not create different identities for the same work.
-- The extension fingerprints the normalized source segments eligible for transformation.
+- The numeric AO3 work ID is the work identity; query parameters and alternate URL forms do not create different works. Multi-chapter results additionally use stable AO3 chapter IDs.
+- The extension fingerprints each chapter's normalized source segments eligible for transformation.
 - The source text remains recoverable for the lifetime of the page without requiring a network reload.
 - If extraction is uncertain or empty, the extension stops rather than transforming unrelated page content.
 
@@ -185,6 +345,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - Length guardrails provide reader-adjustable minimum and maximum bars from 25% through 200%. Their upper bound determines reserved output capacity, and they are best-effort model instructions rather than exact counters.
 - Checking **AI’s choice** disables and visually mutes both length bars, omits the word-count contract from the prompt, and retains a 200% API output ceiling rather than authorizing an unbounded response.
 - Dialogue guardrails offer Preserve meaning, Keep verbatim, and Allow rewriting. Strict editing asks the model to change only what the instruction requires and is enabled by default.
+- Source-style fidelity is enabled by default and asks the model to preserve observable source voice unless the transformation instruction explicitly requests a stylistic change.
 - Presets select conservative guardrail defaults, after which the reader may adjust them before generation.
 - When the provider supplies pricing metadata, CanonShifter displays an estimated maximum charge; otherwise it states that cost is unknown and should be checked with the provider.
 - Token and cost estimates are labeled as estimates rather than guarantees.
@@ -219,8 +380,8 @@ Deferred items require fresh evidence and requirements before implementation.
 - At most one transformation request can be active across CanonShifter.
 - Other tabs remain readable and can toggle existing saved transformations while a request is active.
 - Starting from another eligible page is blocked with the identity of the active work and controls to wait or cancel; requests are not automatically queued.
-- Closing the toolbar popup does not cancel the active request. Closing its originating tab or navigating that tab to another work cancels it; reloading the same work reconnects and reapplies the latest safe partial snapshot.
-- Globally pausing CanonShifter cancels the active request and restores source views.
+- Closing the toolbar popup, Range workspace, originating tab, or navigating that tab does not cancel a background-owned range job. Any still-open supported page may reattach to current progress; browser or extension shutdown discards the active partial output and leaves the job Interrupted for manual resume.
+- Globally pausing CanonShifter stops the active provider operation, restores source views, and leaves the range job resumable without automatically restarting provider calls.
 - Before sending, CanonShifter conservatively estimates the complete serialized request, including transformation contract, instruction, structured story payload, and fixed-image placeholders, plus an output reserve for a full HTML rewrite with markup overhead and a tokenizer safety margin.
 - CanonShifter uses the refreshed NanoGPT model context and maximum-output limits when available; a custom provider configuration must supply the context limit when it cannot be discovered.
 - A request is blocked before provider charging when its estimated complete input, full-rewrite output reserve, and safety margin exceed the context limit, or when the reserve exceeds a known model maximum-output limit.
@@ -254,7 +415,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - The options page contains provider setup and testing, privacy disclosure, backup and restore, credential clearing, deletion of all data, and infrequent preferences.
 - The Preset library is separate from provider options and contains the larger instruction and guardrail editors needed to manage User presets.
 - An active transformation request continues if the toolbar popup closes, and reopening the popup restores its current progress and controls.
-- Transformation instructions and their guardrails are retained temporarily per tab and page identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups.
+- Pre-job transformation instruction drafts and guardrails are retained temporarily per tab and work identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups. Once a range job starts, its frozen instruction and guardrails belong to resumable job state rather than the draft.
 - Page presentation is temporary browser-session state excluded from backups; transformation enablement is retained local data included in backups.
 - Progress uses honest phases and elapsed time rather than a fabricated percentage. A compact in-page control shows phase, received characters, elapsed time, and Cancel while generation is active.
 - Cancellation and stream failure discard partial output, restore the pre-generation presentation, retain the instruction for manual retry, and never retry automatically.
@@ -265,9 +426,9 @@ Deferred items require fresh evidence and requirements before implementation.
 
 ### Local retention
 
-- Source story text is not persisted; CanonShifter retains only its source fingerprint and reads the current source from AO3 on each visit.
-- At most one transformation is saved for each AO3 work.
-- A successful new transformation replaces that work's previous saved transformation.
+- Source story text is persisted only inside a temporary work snapshot while a range job is resumable; completed chapter results retain fingerprints rather than AO3 source bodies, and finishing or cancelling removes the snapshot.
+- At most one accepted chapter result is saved for each chapter identity; a transformed work may group results for many chapters under one work-level enablement.
+- A successful new chapter result replaces only that chapter's previous saved result.
 - A successful explicit Generate saves the replacement as enabled and presents it in the initiating tab, regardless of whether the previous transformation was disabled or stale. Other open tabs retain their current presentation; future visits use the new enabled transformation.
 - The previous saved transformation remains intact while a replacement is pending and whenever the replacement fails or is cancelled.
 - Replacement failure or cancellation also preserves the previous transformation's enablement and receipt unchanged.
@@ -349,9 +510,9 @@ Deferred items require fresh evidence and requirements before implementation.
 
 ### Permissions
 
-- The only required WebExtension API permission is local storage.
+- V1 requires local storage. The multi-chapter release additionally requires `unlimitedStorage` for persistent work-sized IndexedDB data and discloses that purpose.
 - Required host access is limited to `https://archiveofourown.org/*`, and content-script matching is further limited to AO3 work-page patterns.
-- CanonShifter does not request tabs, browsing history, cookies, downloads, clipboard, notifications, or unlimited-storage permissions.
+- CanonShifter does not request tabs, browsing history, cookies, downloads, clipboard, or notifications permissions.
 - Provider origins are optional host permissions requested only as part of the reader-initiated Test connection action.
 - CanonShifter requests only the configured provider's exact origin at runtime, even when a broader optional HTTPS match pattern must be declared in the manifest.
 - Custom provider endpoints require HTTPS, except loopback HTTP endpoints for local models; loopback configurations must not require an API key.
@@ -359,6 +520,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - Provider credentials remain background-owned in local extension storage, are disclosed as non-vault storage, and never enter content-script messages, diagnostics, or backups. The options page provides a separate credential-clear action.
 - Model-produced and restored markup is reconstructed through a fixed grammar limited to paragraphs, line breaks, headings, emphasis, strong emphasis, block quotes, and horizontal rules. Elements outside that grammar contribute no attributes; executable and foreign-namespace subtrees are discarded.
 - Backup restore treats files as hostile input: backups are at most 10 MiB, contain at most 1,000 transformations and 2 MiB of markup per transformation, use the exact supported schema, contain no credentials or unknown fields, and satisfy all identifier, timestamp, length, and safe-markup constraints before replacement begins.
+- V4 archive restore applies the separate bounded-entry, total-expanded-size, hash, path, duplicate-entry, and compression-ratio rules in the multi-chapter requirements rather than the legacy all-in-one JSON limits.
 - A release is blocked by any known reachable runtime vulnerability, any unknown high- or critical-severity build advisory, an expired exception, a credential/permission review failure, or a hostile-output test failure. Build-only exceptions have an owner, documented reachability assessment, and expiry of no more than 90 days.
 - Release candidates use Node 24.18.0, npm 11.16.0, `npm ci`, a clean Git commit, paired extension/source archives, and a machine-readable report containing tool versions, audit findings, commit, and SHA-256 artifact hashes.
 - Denying a provider-origin permission leaves its settings editable but prevents testing and transformation.
@@ -388,7 +550,7 @@ Given a supported story page with no saved transformation, when the reader opens
 - No known critical or high-severity security, privacy, or data-loss defect remains.
 - The packaged extension installs and completes the primary acceptance scenario on Firefox 140 ESR.
 
-## Confirmed decisions
+## Confirmed first-release decisions
 
 - The first release supports AO3 only.
 - An eligible target is a publicly accessible, single-chapter work page.
@@ -424,7 +586,5 @@ Given a supported story page with no saved transformation, when the reader opens
 
 ## Later-feature questions, not requirements
 
-- Multi-chapter processing may require ordering, retry, cost preview, progress, partial-failure recovery, and context-window policies.
-- Coherence may require a reader-editable story memory rather than repeatedly sending an entire work.
 - Export may require document metadata, chapter ordering, formatting, image handling, and a copyright-responsibility boundary.
 - Supporting arbitrary websites may require reader-assisted story selection rather than a growing collection of fragile automatic extractors.

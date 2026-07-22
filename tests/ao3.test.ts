@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { extractAo3Work } from '../src/ao3/extract';
+import { describe, expect, it, vi } from 'vitest';
+import { acquireAo3EntireWork, extractAo3Work } from '../src/ao3/extract';
 import { Ao3Renderer } from '../src/ao3/render';
 
 function page(markup: string): Document {
@@ -42,13 +42,34 @@ describe('AO3 adapter', () => {
     expect(result.fingerprint).toHaveLength(64);
   });
 
-  it('rejects a multi-chapter work', async () => {
+  it('extracts a chaptered work with stable chapter identities and chapter-local image placeholders', async () => {
     const result = await extractAo3Work(
-      page('<div id="chapters"><div class="chapter"></div><div class="chapter"></div></div>'),
+      page(`<div id="chapters">
+        <div class="chapter" id="chapter-101"><h3 class="title">One</h3><div class="userstuff" role="article"><p>First.</p><img src="/one.png" alt="one"></div></div>
+        <div class="chapter" id="chapter-202"><h3 class="title">Two</h3><div class="userstuff" role="article"><p>Second.</p><img src="/two.png" alt="two"></div></div>
+      </div>`),
       'https://archiveofourown.org/works/12345'
     );
 
-    expect(result).toEqual({ status: 'ineligible', reason: 'multi-chapter' });
+    expect(result.status).toBe('eligible');
+    if (result.status !== 'eligible') return;
+    expect(result.chapters.map(({ chapterId, ordinal, title, modelText }) => ({ chapterId, ordinal, title, modelText }))).toEqual([
+      { chapterId: '101', ordinal: 1, title: 'One', modelText: 'First.\n[[IMAGE:0]]' },
+      { chapterId: '202', ordinal: 2, title: 'Two', modelText: 'Second.\n[[IMAGE:0]]' }
+    ]);
+    expect(result.currentChapterId).toBe('101');
+  });
+
+  it('uses the same synthetic identity for a one-chapter work opened through a chapter URL', async () => {
+    const result = await extractAo3Work(
+      page('<dl class="work meta"><dd class="chapters">1/1</dd></dl><div id="chapters"><div class="chapter" id="chapter-777"><div class="userstuff" role="article"><p>Only chapter.</p></div></div></div>'),
+      'https://archiveofourown.org/works/12345/chapters/777'
+    );
+
+    expect(result.status).toBe('eligible');
+    if (result.status !== 'eligible') return;
+    expect(result.currentChapterId).toBe('work-12345');
+    expect(result.chapters[0]?.chapterId).toBe('work-12345');
   });
 
   it('indexes images at every nesting depth in DOM order', async () => {
@@ -65,6 +86,36 @@ describe('AO3 adapter', () => {
       { kind: 'image', src: 'https://archiveofourown.org/two.png', alt: 'two' }
     ]);
     expect(result.segments.map((segment) => segment.kind)).toEqual(['html', 'image', 'html', 'image', 'html']);
+  });
+
+  it('includes fixed image identity in chapter fingerprints and range snapshots', async () => {
+    const first = await extractAo3Work(
+      page('<div id="chapters"><div class="userstuff" role="article"><p>Same.</p><img src="/first.png" alt="first"></div></div>'),
+      'https://archiveofourown.org/works/12345'
+    );
+    const second = await extractAo3Work(
+      page('<div id="chapters"><div class="userstuff" role="article"><p>Same.</p><img src="/second.png" alt="second"></div></div>'),
+      'https://archiveofourown.org/works/12345'
+    );
+    expect(first.status).toBe('eligible');
+    expect(second.status).toBe('eligible');
+    if (first.status !== 'eligible' || second.status !== 'eligible') return;
+    expect(first.fingerprint).not.toBe(second.fingerprint);
+    expect((await import('../src/ao3/extract')).toChapteredWorkSnapshot(first).chapters[0]?.images).toEqual([
+      { src: 'https://archiveofourown.org/first.png', alt: 'first' }
+    ]);
+  });
+
+  it('acquires one credential-free Entire Work response for a range snapshot', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(`
+      <div id="chapters"><div class="chapter" id="chapter-9"><div class="userstuff" role="article"><p>Chapter.</p></div></div></div>
+    `, { status: 200, headers: { 'content-type': 'text/html' } }));
+
+    const result = await acquireAo3EntireWork('12345', 'https://archiveofourown.org/works/12345/chapters/9', fetcher);
+
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(fetcher).toHaveBeenCalledWith('https://archiveofourown.org/works/12345?view_full_work=true', expect.objectContaining({ credentials: 'omit', redirect: 'error' }));
+    expect(result.status).toBe('eligible');
   });
 
   it('keeps one status indicator when a development reload starts a replacement reader', () => {

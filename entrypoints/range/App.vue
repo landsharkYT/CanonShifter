@@ -1,0 +1,343 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
+import { browser } from 'wxt/browser';
+import type { RuntimeMessage } from '../../src/messages';
+import { chapterPlanningTokens, continuityPlanningInputBudget, partitionContinuityChapters, type ChapteredWorkSnapshot, type RangeJob } from '../../src/range/service';
+import type { ProviderSettings } from '../../src/retention/service';
+import type { SavedChapterResult } from '../../src/storage/story-data';
+import { MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES } from '../../src/storage/story-data';
+import {
+  DEFAULT_TRANSFORMATION_GUARDRAILS,
+  MAX_LENGTH_PERCENT,
+  MIN_LENGTH_PERCENT,
+  estimateTransformationBudget,
+  type DialogueGuardrail,
+  type TransformationGuardrails
+} from '../../src/transformation/service';
+import { TRANSFORMATION_PRESETS, type UserPreset } from '../../src/presets';
+
+interface WorkspaceState {
+  snapshot: ChapteredWorkSnapshot;
+  currentChapterId: string;
+  sourceTabId: number;
+  job?: RangeJob;
+  results: SavedChapterResult[];
+  provider?: Omit<ProviderSettings, 'apiKey'>;
+  storage?: { totalBytes: number; works: Array<{ workId: string; bytes: number }> };
+}
+
+const workspace = shallowRef<WorkspaceState>();
+const job = shallowRef<RangeJob>();
+const userPresets = shallowRef<UserPreset[]>([]);
+const startIndex = ref(0);
+const endIndex = ref(0);
+const instruction = ref('');
+const verifyAdherence = ref(true);
+const contextBasis = ref<'current-reading' | 'published-source'>('current-reading');
+const aiChoice = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.aiChoice);
+const minPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent);
+const maxPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
+const dialogue = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
+const strict = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
+const styleFidelity = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.styleFidelity !== false);
+const busy = ref(false);
+const error = ref('');
+const spendingCapUsd = ref<number>();
+const unknownPricingAcknowledged = ref(false);
+const now = ref(Date.now());
+let clock: ReturnType<typeof setInterval> | undefined;
+
+const chapters = computed(() => workspace.value?.snapshot.chapters ?? []);
+const selected = computed(() => chapters.value.slice(startIndex.value, endIndex.value + 1));
+const existingCount = computed(() => {
+  const ids = new Set(selected.value.map(({ chapterId }) => chapterId));
+  return workspace.value?.results.filter(({ chapterId }) => ids.has(chapterId)).length ?? 0;
+});
+const guardrails = computed<TransformationGuardrails>(() => ({
+  length: { aiChoice: aiChoice.value, minPercent: minPercent.value, maxPercent: maxPercent.value },
+  dialogue: dialogue.value,
+  strict: strict.value,
+  styleFidelity: styleFidelity.value
+}));
+const budgets = computed(() => {
+  const provider = workspace.value?.provider;
+  if (!provider) return [];
+  return selected.value.map((chapter) => estimateTransformationBudget({
+    instruction: instruction.value,
+    sourceText: chapter.modelText,
+    model: provider.model,
+    contextLimit: provider.contextLimit,
+    maximumOutputTokens: provider.maxOutputTokens,
+    guardrails: guardrails.value
+  }));
+});
+const sourceTokens = computed(() => selected.value.reduce((total, chapter) => total + Math.ceil(chapter.modelText.length / 4), 0));
+const reservedOutput = computed(() => budgets.value.reduce((total, budget) => total + budget.reservedOutputTokens, 0));
+const planningPartitions = computed(() => {
+  const snapshot = workspace.value?.snapshot;
+  const provider = workspace.value?.provider;
+  if (!snapshot || !provider || selected.value.length <= 1) return 0;
+  const planningBudget = continuityPlanningInputBudget(provider.contextLimit);
+  return partitionContinuityChapters(snapshot, chapters.value[startIndex.value]!.chapterId, chapters.value[endIndex.value]!.chapterId, planningBudget).length;
+});
+const planningCalls = computed(() => planningPartitions.value <= 1 ? planningPartitions.value : planningPartitions.value + 1);
+const planningOversized = computed(() => {
+  const provider = workspace.value?.provider;
+  if (!provider || selected.value.length <= 1) return false;
+  const budget = continuityPlanningInputBudget(provider.contextLimit);
+  return chapters.value.slice(0, endIndex.value + 1).some((chapter) => chapterPlanningTokens(chapter) > budget);
+});
+const guaranteedCalls = computed(() => selected.value.length * (verifyAdherence.value ? 2 : 1) + planningCalls.value);
+const possibleCalls = computed(() => guaranteedCalls.value + (verifyAdherence.value ? selected.value.length : 0));
+const chargeRange = computed(() => {
+  const pricing = workspace.value?.provider?.pricing;
+  if (!pricing) return undefined;
+  const transformInput = budgets.value.reduce((total, budget) => total + budget.inputTokens, 0);
+  const planningInput = planningCalls.value ? Math.ceil(sourceTokens.value * 1.1) + planningCalls.value * 2_000 : 0;
+  const planningOutput = planningPartitions.value <= 1 ? planningCalls.value * 8_192 : planningPartitions.value * 4_096 + 8_192;
+  const reviewInput = verifyAdherence.value
+    ? budgets.value.reduce((total, budget) => total + budget.inputTokens + budget.reservedOutputTokens + 20_000, 0)
+    : 0;
+  const minimumInput = transformInput + planningInput + reviewInput;
+  const minimumOutput = reservedOutput.value + planningOutput + (verifyAdherence.value ? selected.value.length * 2_048 : 0);
+  const repairInput = verifyAdherence.value ? reviewInput : 0;
+  const repairOutput = verifyAdherence.value ? reservedOutput.value : 0;
+  const cost = (input: number, output: number) => (input * pricing.inputPerMillion + output * pricing.outputPerMillion) / 1_000_000;
+  return { minimum: cost(minimumInput, minimumOutput), maximum: cost(minimumInput + repairInput, minimumOutput + repairOutput) };
+});
+const maximumCharge = computed(() => chargeRange.value?.maximum);
+const snapshotBytes = computed(() => new TextEncoder().encode(JSON.stringify(workspace.value?.snapshot ?? {})).byteLength);
+const estimatedStorageBytes = computed(() => reservedOutput.value * 4 + selected.value.length * 4_096);
+const storageBlocked = computed(() => {
+  const storage = workspace.value?.storage;
+  if (!storage) return snapshotBytes.value > MAX_WORK_SNAPSHOT_BYTES;
+  const existingSelectedBytes = workspace.value?.results
+    .filter((result) => selected.value.some(({ chapterId }) => chapterId === result.chapterId))
+    .reduce((total, result) => total + new TextEncoder().encode(JSON.stringify(result)).byteLength, 0) ?? 0;
+  const currentWorkBytes = storage.works.find(({ workId }) => workId === workspace.value?.snapshot.workId)?.bytes ?? 0;
+  return snapshotBytes.value > MAX_WORK_SNAPSHOT_BYTES
+    || currentWorkBytes - existingSelectedBytes + snapshotBytes.value + estimatedStorageBytes.value > MAX_RETAINED_WORK_BYTES
+    || storage.totalBytes - existingSelectedBytes + snapshotBytes.value + estimatedStorageBytes.value > MAX_STORY_DATA_BYTES;
+});
+const blocked = computed(() => budgets.value.some((budget) => !budget.fits || (
+  verifyAdherence.value
+  && Math.ceil((budget.inputTokens + budget.reservedOutputTokens * 2 + 20_000) * 1.1) > (workspace.value?.provider?.contextLimit ?? 0)
+)));
+const active = computed(() => job.value && ['preparing', 'planning', 'active'].includes(job.value.status));
+const frozen = computed(() => Boolean(job.value && !['completed', 'cancelled'].includes(job.value.status)));
+const needsReview = computed(() => {
+  if (!job.value) return undefined;
+  return chapters.value.map((chapter) => ({ chapter, state: job.value!.chapterStates[chapter.chapterId] }))
+    .find((entry) => entry.state?.status === 'needs-review') as { chapter: typeof chapters.value[number]; state: Extract<RangeJob['chapterStates'][string], { status: 'needs-review' }> } | undefined;
+});
+const progress = computed(() => {
+  if (!job.value) return '';
+  const states = Object.values(job.value.chapterStates);
+  const complete = states.filter(({ status }) => status === 'transformed').length;
+  const skipped = states.filter(({ status }) => status === 'skipped').length;
+  const failed = states.filter(({ status }) => status === 'failed').length;
+  const remaining = selected.value.length - complete - skipped;
+  const current = chapters.value.find(({ chapterId }) => job.value?.chapterStates[chapterId]?.status === 'generating');
+  const phase = ({
+    'preparing-snapshot': 'Preparing snapshot', 'planning-context': 'Planning context', transforming: 'Transforming',
+    reviewing: 'Reviewing', repairing: 'Repairing', saving: 'Saving'
+  })[job.value.phase];
+  const elapsed = Math.max(0, Math.floor((now.value - Date.parse(job.value.createdAt)) / 1000));
+  const cap = job.value.spendingCapUsd;
+  const spent = job.value.accumulatedChargeUsd ?? 0;
+  return `${phase}${current ? ` chapter ${current.ordinal}/${chapters.value.length}` : ''} · ${complete} transformed · ${skipped} skipped · ${failed} failed · ${remaining} remaining · ${job.value.receivedCharacters ?? 0} received characters · ${elapsed}s · ${formatUsd(spent)} spent${cap === undefined ? '' : ` · ${formatUsd(Math.max(0, cap - spent))} cap remaining`}`;
+});
+
+onMounted(async () => {
+  const [state, presets] = await Promise.all([
+    browser.runtime.sendMessage({ type: 'get-range-workspace-state' }) as Promise<WorkspaceState | undefined>,
+    browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>
+  ]);
+  if (!state) { error.value = 'No AO3 range is prepared. Open this workspace from an AO3 work.'; return; }
+  workspace.value = state;
+  job.value = state.job;
+  userPresets.value = presets ?? [];
+  const current = Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.currentChapterId));
+  startIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.startChapterId)) : current;
+  endIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.endChapterId)) : current;
+  if (state.job) {
+    instruction.value = state.job.instruction;
+    verifyAdherence.value = state.job.verifyAdherence;
+    contextBasis.value = state.job.contextBasis;
+    const retained = state.job.guardrails ?? DEFAULT_TRANSFORMATION_GUARDRAILS;
+    aiChoice.value = retained.length.aiChoice; minPercent.value = retained.length.minPercent; maxPercent.value = retained.length.maxPercent;
+    dialogue.value = retained.dialogue; strict.value = retained.strict; styleFidelity.value = retained.styleFidelity !== false;
+    spendingCapUsd.value = state.job.spendingCapUsd;
+  } else if (state.provider?.pricing) spendingCapUsd.value = maximumCharge.value === undefined ? 0 : maximumCharge.value * 1.05;
+  browser.runtime.onMessage.addListener(onMessage);
+  clock = setInterval(() => { now.value = Date.now(); }, 1_000);
+});
+
+onUnmounted(() => { browser.runtime.onMessage.removeListener(onMessage); if (clock) clearInterval(clock); });
+
+function onMessage(message: RuntimeMessage): void {
+  if (message.type === 'range-job-updated' && message.job.workId === workspace.value?.snapshot.workId) job.value = message.job;
+}
+
+function keepRangeOrdered(changed: 'start' | 'end'): void {
+  if (startIndex.value <= endIndex.value) return;
+  if (changed === 'start') endIndex.value = startIndex.value;
+  else startIndex.value = endIndex.value;
+}
+
+function applyPreset(event: Event): void {
+  const value = (event.target as HTMLSelectElement).value;
+  const preset = value.startsWith('user:')
+    ? userPresets.value.find(({ id }) => id === value.slice(5))
+    : TRANSFORMATION_PRESETS.find(({ id }) => id === value.replace(/^builtin:/u, ''));
+  if (!preset) return;
+  instruction.value = preset.instruction;
+  aiChoice.value = preset.guardrails.length.aiChoice;
+  minPercent.value = preset.guardrails.length.minPercent;
+  maxPercent.value = preset.guardrails.length.maxPercent;
+  dialogue.value = preset.guardrails.dialogue;
+  strict.value = preset.guardrails.strict;
+  styleFidelity.value = preset.guardrails.styleFidelity !== false;
+}
+
+async function start(): Promise<void> {
+  if (!workspace.value || !instruction.value.trim() || active.value) return;
+  if (existingCount.value && !confirm(`Replace ${existingCount.value} existing chapter result${existingCount.value === 1 ? '' : 's'} only after each replacement passes validation?`)) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    const startChapterId = chapters.value[startIndex.value]!.chapterId;
+    const endChapterId = chapters.value[endIndex.value]!.chapterId;
+    const snapshot = await acquireFreshSnapshot();
+    if (!snapshot.chapters.some(({ chapterId }) => chapterId === startChapterId)
+      || !snapshot.chapters.some(({ chapterId }) => chapterId === endChapterId)) {
+      throw new Error('The selected AO3 chapter range changed. Review the fresh chapter list and try again.');
+    }
+    const response = await browser.runtime.sendMessage({
+      type: 'start-range-job', snapshot,
+      startChapterId,
+      endChapterId,
+      instruction: instruction.value.trim(), guardrails: guardrails.value,
+      verifyAdherence: verifyAdherence.value, contextBasis: contextBasis.value
+      , spendingCapUsd: workspace.value.provider?.pricing ? spendingCapUsd.value : undefined,
+      unknownPricingAcknowledged: workspace.value.provider?.pricing ? undefined : unknownPricingAcknowledged.value
+    }) as { ok: boolean; error?: string; job?: RangeJob };
+    if (!response?.ok || !response.job) throw new Error(response?.error ?? 'The range job did not start.');
+    job.value = response.job;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'The range job did not start.';
+  } finally { busy.value = false; }
+}
+
+async function cancel(): Promise<void> {
+  if (!workspace.value || !confirm('Cancel remaining chapters? Completed chapter results will be kept.')) return;
+  await browser.runtime.sendMessage({ type: 'cancel-range-job', workId: workspace.value.snapshot.workId });
+  job.value = undefined;
+}
+
+async function resume(): Promise<void> {
+  if (!workspace.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    const snapshot = await acquireFreshSnapshot();
+    const response = await browser.runtime.sendMessage({
+      type: 'resume-range-job', workId: workspace.value.snapshot.workId, snapshot,
+      spendingCapUsd: workspace.value.provider?.pricing ? spendingCapUsd.value : undefined,
+      unknownPricingAcknowledged: workspace.value.provider?.pricing ? undefined : unknownPricingAcknowledged.value
+    }) as { ok: boolean; error?: string; job?: RangeJob };
+    if (!response.ok || !response.job) throw new Error(response.error ?? 'The range job could not resume.');
+    job.value = response.job;
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'The range job could not resume.'; }
+  finally { busy.value = false; }
+}
+
+async function acquireFreshSnapshot(): Promise<ChapteredWorkSnapshot> {
+  if (!workspace.value) throw new Error('No AO3 work is attached to this workspace.');
+  try {
+    const prepared = await browser.tabs.sendMessage(workspace.value.sourceTabId, { type: 'prepare-range-snapshot' }) as {
+      snapshot?: ChapteredWorkSnapshot;
+    } | undefined;
+    if (!prepared?.snapshot || prepared.snapshot.workId !== workspace.value.snapshot.workId) throw new Error('AO3 returned a different work.');
+    workspace.value = { ...workspace.value, snapshot: prepared.snapshot };
+    return prepared.snapshot;
+  } catch {
+    throw new Error('Reopen the AO3 work and launch the range workspace again to acquire a fresh Entire Work snapshot.');
+  }
+}
+
+async function resolveReview(action: 'accept' | 'retry' | 'skip' | 'cancel'): Promise<void> {
+  if (!workspace.value || !needsReview.value) return;
+  if ((action === 'accept' || action === 'skip' || action === 'cancel') && !confirm({ accept: 'Accept this candidate despite the listed adherence violations?', skip: 'Discard this candidate, keep source, and continue?', cancel: 'Cancel remaining chapters and keep completed results?', retry: '' }[action])) return;
+  const response = await browser.runtime.sendMessage({
+    type: 'resolve-range-review', workId: workspace.value.snapshot.workId,
+    chapterId: needsReview.value.chapter.chapterId, action
+  }) as { ok: boolean; error?: string; job?: RangeJob };
+  if (!response.ok) error.value = response.error ?? 'The review decision could not be applied.';
+  else job.value = response.job;
+}
+
+async function deleteChapterResult(chapterId: string): Promise<void> {
+  if (!workspace.value || !confirm('Delete this transformed chapter and restore its source text?')) return;
+  await browser.runtime.sendMessage({ type: 'delete-chapter-results', workId: workspace.value.snapshot.workId, chapterIds: [chapterId] });
+  workspace.value = { ...workspace.value, results: workspace.value.results.filter((result) => result.chapterId !== chapterId) };
+}
+
+async function deleteSelectedResults(): Promise<void> {
+  if (!workspace.value) return;
+  const retained = new Set(workspace.value.results.map(({ chapterId }) => chapterId));
+  const chapterIds = selected.value.map(({ chapterId }) => chapterId).filter((chapterId) => retained.has(chapterId));
+  if (!chapterIds.length || !confirm(`Delete ${chapterIds.length} transformed chapter result${chapterIds.length === 1 ? '' : 's'} in the selected range?`)) return;
+  await browser.runtime.sendMessage({ type: 'delete-chapter-results', workId: workspace.value.snapshot.workId, chapterIds });
+  workspace.value = { ...workspace.value, results: workspace.value.results.filter((result) => !chapterIds.includes(result.chapterId)) };
+}
+
+function formatUsd(value: number): string { return value < .01 ? `$${value.toFixed(6)}` : `$${value.toFixed(2)}`; }
+function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / (1024 * 1024)).toFixed(2)} MiB`; }
+</script>
+
+<template>
+  <main>
+    <header><div><h1>Transform multiple chapters</h1><p v-if="workspace">AO3 work {{ workspace.snapshot.workId }} · {{ chapters.length }} chapters</p></div><a href="/popup.html">Quick controls</a></header>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <template v-if="workspace">
+      <section aria-labelledby="range-heading">
+        <h2 id="range-heading">Chapter range</h2>
+        <div class="selects">
+          <label>From chapter<select v-model.number="startIndex" :disabled="frozen" @change="keepRangeOrdered('start')"><option v-for="(chapter, index) in chapters" :key="chapter.chapterId" :value="index">{{ chapter.ordinal }}. {{ chapter.title }}</option></select></label>
+          <label>Through chapter<select v-model.number="endIndex" :disabled="frozen" @change="keepRangeOrdered('end')"><option v-for="(chapter, index) in chapters" :key="chapter.chapterId" :value="index">{{ chapter.ordinal }}. {{ chapter.title }}</option></select></label>
+        </div>
+        <div class="sliders" aria-label="Chapter range sliders">
+          <input v-model.number="startIndex" type="range" min="0" :max="chapters.length - 1" :disabled="frozen" aria-label="From chapter" @input="keepRangeOrdered('start')">
+          <input v-model.number="endIndex" type="range" min="0" :max="chapters.length - 1" :disabled="frozen" aria-label="Through chapter" @input="keepRangeOrdered('end')">
+        </div>
+        <p>{{ selected.length }} selected<span v-if="startIndex === 0 && endIndex === chapters.length - 1"> · Entire work</span><span v-if="existingCount"> · {{ existingCount }} replacements</span></p><button v-if="existingCount" :disabled="frozen" @click="deleteSelectedResults">Delete transformed results in selected range</button>
+      </section>
+      <section aria-labelledby="instruction-heading">
+        <h2 id="instruction-heading">Transformation</h2>
+        <label>Preset<select :disabled="frozen" @change="applyPreset"><option value="">Choose a preset…</option><optgroup label="Built-in"><option v-for="preset in TRANSFORMATION_PRESETS" :key="preset.id" :value="`builtin:${preset.id}`">{{ preset.label }}</option></optgroup><optgroup v-if="userPresets.length" label="Yours"><option v-for="preset in userPresets" :key="preset.id" :value="`user:${preset.id}`">{{ preset.name }}</option></optgroup></select></label>
+        <label>Instruction<textarea v-model="instruction" rows="7" :disabled="frozen" placeholder="Describe the change you want"></textarea></label>
+        <fieldset :disabled="frozen">
+          <legend>Guardrails</legend>
+          <label><input v-model="aiChoice" type="checkbox"> AI’s choice for length</label>
+          <div class="selects" :class="{ muted: aiChoice }"><label>Minimum {{ minPercent }}%<input v-model.number="minPercent" type="range" :min="MIN_LENGTH_PERCENT" :max="MAX_LENGTH_PERCENT" step="5" :disabled="aiChoice"></label><label>Maximum {{ maxPercent }}%<input v-model.number="maxPercent" type="range" :min="MIN_LENGTH_PERCENT" :max="MAX_LENGTH_PERCENT" step="5" :disabled="aiChoice"></label></div>
+          <label>Dialogue<select v-model="dialogue"><option value="preserve-meaning">Preserve meaning</option><option value="verbatim">Keep verbatim</option><option value="allow-rewrite">Allow rewriting</option></select></label>
+          <label><input v-model="strict" type="checkbox"> Change only what the instruction requires</label>
+          <label><input v-model="styleFidelity" type="checkbox"> Preserve source writing style</label>
+        </fieldset>
+        <fieldset :disabled="frozen">
+          <legend>Context and adherence</legend><label><input v-model="verifyAdherence" type="checkbox"> Verify adherence (up to one repair)</label><label>Prior context<select v-model="contextBasis"><option value="current-reading">Current reading</option><option value="published-source">Published source only</option></select></label>
+        </fieldset>
+      </section>
+      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ sourceTokens.toLocaleString() }} estimated source tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} new retained results</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">At least one selected chapter exceeds the configured model capacity.</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
+      <section v-if="job" aria-labelledby="progress-heading"><h2 id="progress-heading">Job</h2><p role="status" aria-live="polite">{{ job.status }} · {{ progress }}</p><details v-if="job.continuityBrief || job.styleProfile"><summary>Continuity and style plan</summary><h3>Continuity brief</h3><pre>{{ job.continuityBrief }}</pre><h3>Style profile</h3><pre>{{ job.styleProfile }}</pre></details></section>
+      <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate</summary><iframe class="preview" sandbox="" title="Candidate chapter preview" :srcdoc="needsReview.state.candidateHtml"></iframe></details><div class="review-actions"><button @click="resolveReview('accept')">Accept anyway</button><button @click="resolveReview('retry')">Retry chapter</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
+      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || !instruction.trim() || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
+      <ol class="chapters"><li v-for="chapter in chapters" :key="chapter.chapterId"><span>{{ chapter.ordinal }}. {{ chapter.title }}</span><span class="chapter-actions"><strong>{{ job?.chapterStates[chapter.chapterId]?.status ?? (workspace.results.some(result => result.chapterId === chapter.chapterId) ? 'transformed' : 'source') }}</strong><button v-if="workspace.results.some(result => result.chapterId === chapter.chapterId)" :data-testid="`delete-chapter-${chapter.chapterId}`" :disabled="frozen" @click="deleteChapterResult(chapter.chapterId)">Delete</button></span></li></ol>
+    </template>
+  </main>
+</template>
+
+<style>
+:global(body) { margin: 0; font: 16px/1.45 system-ui; color: #281f1a; background: #fffaf3; } main { max-width: 860px; margin: auto; padding: 1.5rem; display: grid; gap: 1rem; } header, .actions, .chapters li, .chapter-actions { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } h1, h2, h3, p { margin: 0; } h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-bottom: .65rem; } section { border: 1px solid #c9bdb2; border-radius: .45rem; padding: 1rem; display: grid; gap: .7rem; background: #fff; } label { display: grid; gap: .25rem; } textarea, select, button, input { font: inherit; } textarea, select { box-sizing: border-box; width: 100%; } fieldset { display: grid; gap: .65rem; margin: 0; } fieldset > label:has(input[type=checkbox]) { display: flex; align-items: center; gap: .45rem; } .selects { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .sliders { display: grid; gap: .25rem; } .sliders input { width: 100%; } .muted { opacity: .45; } .primary, .danger { border: 0; border-radius: .35rem; color: white; padding: .65rem 1rem; cursor: pointer; } .primary { background: #7a263a; margin-left: auto; } .danger { background: #571a28; } button:disabled { opacity: .55; cursor: not-allowed; } .error { color: #9b2415; } pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; } .preview { box-sizing: border-box; border: 1px solid #ddd; width: 100%; min-height: 24rem; } .review-actions { display: flex; flex-wrap: wrap; gap: .5rem; } .chapters { margin: 0; padding: 0; list-style: none; border: 1px solid #c9bdb2; } .chapters li { padding: .55rem .75rem; border-bottom: 1px solid #ddd; } .chapters li:last-child { border-bottom: 0; } .chapters strong { text-transform: capitalize; } @media (max-width: 620px) { .selects { grid-template-columns: 1fr; } }
+</style>

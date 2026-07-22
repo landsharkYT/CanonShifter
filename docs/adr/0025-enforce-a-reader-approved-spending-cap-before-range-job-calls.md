@@ -1,0 +1,3 @@
+# Enforce a reader-approved spending cap before range-job calls
+
+Multi-chapter preflight will disclose selected source tokens, planning partitions, guaranteed calls, possible repair calls, and estimated minimum and worst-case charge. With known pricing, each range job receives a reader-approved spending cap defaulted from the worst case plus a small safety margin, and CanonShifter pauses before any call whose conservative estimate could exceed the remaining cap. Provider-reported charges supersede calculated snapshots when available. When pricing is unknown, CanonShifter cannot enforce a reliable cap and requires explicit acknowledgment before starting or resuming.

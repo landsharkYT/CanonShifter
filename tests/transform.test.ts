@@ -60,6 +60,7 @@ describe('transformation service', () => {
     expect(request.messages[0].content).toContain('Preserve every [[IMAGE:n]] placeholder');
     expect(request.messages[0].content).toContain('Apply only the requested transformation');
     expect(request.messages[0].content).toContain('Do not summarize unless');
+    expect(request.messages[0].content).toContain('imitate the observable style');
   });
 
   it('budgets the complete serialized request and blocks inadequate output capacity', () => {

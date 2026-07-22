@@ -14,12 +14,14 @@ import {
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
 import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, type UserPreset } from '../../src/presets';
+import type { RangeJob } from '../../src/range/service';
 
 const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
 const instruction = ref('');
 const error = ref('');
 const session = ref<GenerationSession>();
+const rangeJob = shallowRef<RangeJob>();
 const otherActive = ref<GenerationSession>();
 const now = ref(Date.now());
 const paused = ref(false);
@@ -33,6 +35,7 @@ const minLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent
 const maxLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
 const dialogueGuardrail = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
 const strictGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
+const styleFidelityGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.styleFidelity !== false);
 const userPresets = shallowRef<UserPreset[]>([]);
 const presetOrigin = shallowRef<PresetDraftOrigin>();
 
@@ -40,7 +43,8 @@ function selectedGuardrails(): TransformationGuardrails {
   return normalizeTransformationGuardrails({
     length: { aiChoice: aiChoosesLength.value, minPercent: minLengthPercent.value, maxPercent: maxLengthPercent.value },
     dialogue: dialogueGuardrail.value,
-    strict: strictGuardrail.value
+    strict: strictGuardrail.value,
+    styleFidelity: styleFidelityGuardrail.value
   });
 }
 
@@ -77,8 +81,18 @@ const providerOrigin = computed(() => {
   try { return new globalThis.URL(baseUrl).origin; } catch { return 'Invalid provider'; }
 });
 const sourceVisible = computed(() => page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
+const hasSavedWork = computed(() => Boolean(page.value?.saved || page.value?.chapterResults?.length));
+const savedWorkEnabled = computed(() => page.value?.saved?.enabled ?? page.value?.chapterResultsEnabled ?? true);
 const generating = computed(() => session.value?.status === 'active');
-const controlsLocked = computed(() => generating.value || startingGeneration.value || !draftReady.value);
+const rangeJobOpen = computed(() => Boolean(isRangeJob(rangeJob.value) && !['completed', 'cancelled'].includes(rangeJob.value.status)));
+const controlsLocked = computed(() => generating.value || rangeJobOpen.value || startingGeneration.value || !draftReady.value);
+const rangeProgress = computed(() => {
+  if (!isRangeJob(rangeJob.value)) return '';
+  const states = Object.values(rangeJob.value.chapterStates);
+  const transformed = states.filter(({ status }) => status === 'transformed').length;
+  const skipped = states.filter(({ status }) => status === 'skipped').length;
+  return `${rangeJob.value.status} · ${transformed} transformed · ${skipped} skipped · ${states.length - transformed - skipped} remaining`;
+});
 const presetValue = computed(() => presetOrigin.value ? `${presetOrigin.value.kind}:${presetOrigin.value.id}` : '');
 const presetModified = computed(() => Boolean(presetOrigin.value) && (
   instruction.value !== presetOrigin.value?.instruction
@@ -139,7 +153,7 @@ onUnmounted(() => {
   void persistDraft();
 });
 
-watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail], () => {
+watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail, styleFidelityGuardrail], () => {
   if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
@@ -233,6 +247,8 @@ async function refreshGeneration(): Promise<void> {
   }) as { session: GenerationSession } | undefined;
   const previousStatus = session.value?.status;
   session.value = response?.session;
+  const retainedRangeJob = await browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId });
+  rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
   if (session.value?.status === 'completed' && previousStatus !== 'completed') {
     instruction.value = '';
     presetOrigin.value = undefined;
@@ -246,13 +262,15 @@ async function focusActiveTab(): Promise<void> {
 
 async function initializeEligiblePage(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
-  const [generation, draft, retainedPresets] = await Promise.all([
+  const [generation, draft, retainedPresets, retainedRangeJob] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ session: GenerationSession } | undefined>,
     browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin }>,
-    browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>
+    browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>,
+    browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId }) as Promise<RangeJob | undefined>
   ]);
   userPresets.value = retainedPresets ?? [];
   session.value = generation?.session;
+  rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
   presetOrigin.value = generation?.session?.presetOrigin ?? draft?.presetOrigin;
   if (presetOrigin.value?.kind === 'user' && !userPresets.value.some(({ id }) => id === presetOrigin.value?.id)) {
@@ -264,6 +282,7 @@ async function initializeEligiblePage(): Promise<void> {
   minLengthPercent.value = restoredGuardrails.length.minPercent;
   dialogueGuardrail.value = restoredGuardrails.dialogue;
   strictGuardrail.value = restoredGuardrails.strict;
+  styleFidelityGuardrail.value = restoredGuardrails.styleFidelity !== false;
   draftReady.value = true;
   if (!pollTimer) pollTimer = setInterval(() => { void refreshGeneration(); }, 500);
 }
@@ -302,9 +321,9 @@ async function showTransformed(): Promise<void> {
 }
 
 async function toggleEnabled(event: Event): Promise<void> {
-  if (!tabId.value || !page.value?.saved) return;
+  if (!tabId.value || !extracted.value || !hasSavedWork.value) return;
   const enabled = (event.target as HTMLInputElement).checked;
-  await browser.runtime.sendMessage({ type: 'set-transformation-enabled', tabId: tabId.value, workId: page.value.saved.workId, enabled });
+  await browser.runtime.sendMessage({ type: 'set-transformation-enabled', tabId: tabId.value, workId: extracted.value.workId, enabled });
   await refreshPage();
 }
 
@@ -343,6 +362,7 @@ function applyPreset(event: Event): void {
   minLengthPercent.value = preset.guardrails.length.minPercent;
   dialogueGuardrail.value = preset.guardrails.dialogue;
   strictGuardrail.value = preset.guardrails.strict;
+  styleFidelityGuardrail.value = preset.guardrails.styleFidelity !== false;
   presetOrigin.value = {
     kind, id: preset.id, name: kind === 'builtin' ? (preset as typeof TRANSFORMATION_PRESETS[number]).label : (preset as UserPreset).name,
     revision: kind === 'user' ? (preset as UserPreset).revision : undefined,
@@ -369,16 +389,40 @@ async function openPresetLibrary(mode: 'manage' | 'create' | 'update'): Promise<
 }
 
 async function deleteTransformation(): Promise<void> {
-  if (!page.value?.saved || !confirm('Delete the saved transformation for this work?')) return;
-  await browser.runtime.sendMessage({ type: 'delete-transformation', workId: page.value.saved.workId });
+  if (!extracted.value || !hasSavedWork.value || !confirm('Delete all saved chapter transformations for this work?')) return;
+  await browser.runtime.sendMessage({ type: 'delete-transformation', workId: extracted.value.workId });
   await showSource();
   await refreshPage();
+}
+
+async function openRangeWorkspace(): Promise<void> {
+  if (!tabId.value || !extracted.value) return;
+  error.value = '';
+  try {
+    const prepared = await browser.tabs.sendMessage(tabId.value, { type: 'prepare-range-snapshot' }) as {
+      snapshot: import('../../src/range/service').ChapteredWorkSnapshot;
+      currentChapterId: string;
+    };
+    await browser.runtime.sendMessage({
+      type: 'open-range-workspace', snapshot: prepared.snapshot,
+      currentChapterId: prepared.currentChapterId, sourceTabId: tabId.value
+    });
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not prepare AO3 Entire Work view.';
+  }
 }
 
 function formatElapsed(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
   return minutes ? `${minutes}m ${remainder}s` : `${remainder}s`;
+}
+
+function isRangeJob(value: unknown): value is RangeJob {
+  return Boolean(value && typeof value === 'object'
+    && typeof (value as { status?: unknown }).status === 'string'
+    && (value as { chapterStates?: unknown }).chapterStates
+    && typeof (value as { chapterStates?: unknown }).chapterStates === 'object');
 }
 
 function formatUsd(value: number): string {
@@ -407,9 +451,10 @@ function usageText(usage: TokenUsage): string {
     <template v-else-if="eligible">
       <p class="status">{{ page?.state }}</p>
       <p v-if="session" class="progress" role="status" aria-live="polite"><span v-if="generating" class="spinner" aria-hidden="true"></span>{{ progressText }}</p>
-      <label><input data-testid="show-source" type="checkbox" :checked="sourceVisible" :disabled="controlsLocked || paused || !page?.saved || !page.saved.enabled || page.state === 'Stale'" @change="toggleSource"> Show source</label>
-      <label v-if="page?.saved"><input data-testid="transformation-enabled" type="checkbox" :checked="page.saved.enabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
-      <button v-if="page?.saved" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
+      <div v-if="rangeJobOpen" class="range-summary" role="status" aria-live="polite"><p>Multi-chapter job · {{ rangeProgress }}</p><button data-testid="open-active-range" @click="openRangeWorkspace">Open job</button></div>
+      <label><input data-testid="show-source" type="checkbox" :checked="sourceVisible" :disabled="controlsLocked || paused || !hasSavedWork || !savedWorkEnabled || (page?.state === 'Stale' && !page?.chapterResults?.length)" @change="toggleSource"> Show source</label>
+      <label v-if="hasSavedWork"><input data-testid="transformation-enabled" type="checkbox" :checked="savedWorkEnabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
+      <button v-if="hasSavedWork" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
       <label class="presets" for="transformation-preset">Preset
         <select id="transformation-preset" data-testid="transformation-preset" :value="presetValue" :disabled="controlsLocked" @change="applyPreset">
@@ -444,6 +489,7 @@ function usageText(usage: TokenUsage): string {
           </select>
         </label>
         <label><input v-model="strictGuardrail" data-testid="strict-guardrail" type="checkbox"> Change only what the instruction requires</label>
+        <label><input v-model="styleFidelityGuardrail" data-testid="style-fidelity-guardrail" type="checkbox"> Preserve source writing style</label>
       </fieldset>
       <div v-if="page?.saved?.receipt && !instruction.trim()" class="estimate receipt" aria-label="Saved transformation receipt">
         <p>Saved receipt · {{ page.saved.provider }} · {{ page.saved.model }}</p>
@@ -460,7 +506,8 @@ function usageText(usage: TokenUsage): string {
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || startingGeneration || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
@@ -471,6 +518,8 @@ function usageText(usage: TokenUsage): string {
 <style>
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
+.range-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .5rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
+.range-summary p { margin: 0; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .preset-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; color: #63584e; font-size: .85rem; } .preset-actions { display: flex; flex-wrap: wrap; gap: .35rem; } .preset-actions button { padding: .25rem .4rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>
