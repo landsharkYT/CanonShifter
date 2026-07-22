@@ -40,6 +40,7 @@ const savedTransformation = {
 describe('reader popup', () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
 
@@ -136,6 +137,10 @@ describe('reader popup', () => {
       if (message.type === 'get-generation-session') return undefined;
       if (message.type === 'get-instruction-draft') return { instruction: '' };
       if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      if (message.type === 'list-user-presets') return [{
+        id: 'my-cleanup', name: 'My cleanup', instruction: 'Clean this up.', revision: 1,
+        guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }
+      }];
       return undefined;
     });
 
@@ -145,7 +150,7 @@ describe('reader popup', () => {
     const menu = wrapper.get<HTMLSelectElement>('[data-testid="transformation-preset"]');
     const labels = menu.findAll('option').map((option) => option.text());
     expect(labels).toEqual([
-      'Choose a preset…',
+      'Custom',
       'Remove author intrusions',
       'Soften selected content',
       'Character × Reader adapter',
@@ -153,11 +158,12 @@ describe('reader popup', () => {
       'Wall of text breaker',
       'Tense synchronizer',
       'Low-stakes pacing balancer',
-      'Sensory dilation'
+      'Sensory dilation',
+      'My cleanup'
     ]);
-    expect(wrapper.findAll('.presets button')).toHaveLength(0);
+    expect(menu.findAll('optgroup').map((group) => group.attributes('label'))).toEqual(['Built-in', 'Yours']);
 
-    await menu.setValue('character-reader');
+    await menu.setValue('builtin:character-reader');
     const instruction = wrapper.get<HTMLTextAreaElement>('#instruction').element.value;
     expect(instruction).toContain('John');
     expect(instruction).toContain('he/him');
@@ -167,13 +173,13 @@ describe('reader popup', () => {
     expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('110');
     expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('preserve-meaning');
 
-    await menu.setValue('low-stakes-pacing-balancer');
+    await menu.setValue('builtin:low-stakes-pacing-balancer');
     expect(wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]').element.value).toBe('60');
     expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('90');
     expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('verbatim');
     expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(true);
 
-    await menu.setValue('sensory-dilation');
+    await menu.setValue('builtin:sensory-dilation');
     const minLength = wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]');
     const maxLength = wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]');
     expect(minLength.element.value).toBe('150');
@@ -185,6 +191,63 @@ describe('reader popup', () => {
     await wrapper.get<HTMLInputElement>('[data-testid="ai-length-choice"]').setValue(true);
     expect(minLength.element.disabled).toBe(true);
     expect(maxLength.element.disabled).toBe(true);
+
+    expect(wrapper.text()).toContain('Modified');
+    expect(wrapper.find('[data-testid="update-preset"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="save-as-preset"]').exists()).toBe(true);
+  });
+
+  it('opens the Preset library with a copied draft or an explicit User preset update', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    const userPreset = {
+      id: 'cleanup-1', name: 'Cleanup', instruction: 'Clean this.', revision: 4,
+      guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }
+    };
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'list-user-presets') return [userPreset];
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    await wrapper.get<HTMLSelectElement>('[data-testid="transformation-preset"]').setValue('user:cleanup-1');
+    await wrapper.get<HTMLTextAreaElement>('#instruction').setValue('Clean this carefully.');
+    expect(wrapper.text()).toContain('Modified');
+    await wrapper.get('[data-testid="update-preset"]').trigger('click');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'open-preset-library', mode: 'update', presetId: 'cleanup-1', expectedRevision: 4,
+      input: { name: 'Cleanup', instruction: 'Clean this carefully.', guardrails: userPreset.guardrails }
+    });
+
+    await wrapper.get('[data-testid="save-as-preset"]').trigger('click');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'open-preset-library', mode: 'create',
+      input: { name: '', instruction: 'Clean this carefully.', guardrails: userPreset.guardrails }
+    });
+  });
+
+  it('asks before replacing a modified draft with another preset', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => false));
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: 'My custom direction.' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return undefined;
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    const menu = wrapper.get<HTMLSelectElement>('[data-testid="transformation-preset"]');
+    await menu.setValue('builtin:epithet-eradicator');
+
+    expect(confirm).toHaveBeenCalled();
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('My custom direction.');
   });
 
   it('blocks Generate when provider metadata cannot be loaded', async () => {

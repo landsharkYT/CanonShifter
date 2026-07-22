@@ -1,10 +1,22 @@
 import { sanitizeTransformedHtml } from '../transformation/service';
+import { normalizeTransformationGuardrails, type TransformationGuardrails } from '../transformation/service';
+import {
+  MAX_USER_PRESETS,
+  isTransformationGuardrails,
+  isUserPreset,
+  sortUserPresets,
+  userPresetNameExists,
+  validateUserPresetInput,
+  type UserPreset,
+  type UserPresetInput
+} from '../presets';
 
 export interface SavedTransformation {
   workId: string;
   sourceFingerprint: string;
   transformedHtml: string;
   instruction: string;
+  guardrails: TransformationGuardrails;
   provider: string;
   model: string;
   createdAt: string;
@@ -59,20 +71,37 @@ interface PersistedState {
   notesHidden: boolean;
   onboarded: boolean;
   diagnostics: DiagnosticRecord[];
+  userPresets: Record<string, UserPreset>;
 }
 
-interface BackupPayloadV2 {
-  version: 2;
+interface BackupPayloadV3 {
+  version: 3;
   transformations: SavedTransformation[];
+  userPresets: UserPreset[];
   provider?: Omit<ProviderSettings, 'apiKey'>;
   paused: boolean;
   notesHidden: boolean;
   onboarded: boolean;
 }
 
+type LegacySavedTransformationV2 = Omit<SavedTransformation, 'guardrails'>;
+
+interface BackupPayloadV2 extends Omit<BackupPayloadV3, 'version' | 'transformations' | 'userPresets'> {
+  version: 2;
+  transformations: LegacySavedTransformationV2[];
+}
+
 interface BackupPayloadV1 extends Omit<BackupPayloadV2, 'version' | 'transformations'> {
   version: 1;
-  transformations: Array<Omit<SavedTransformation, 'enabled' | 'receipt'>>;
+  transformations: Array<Omit<LegacySavedTransformationV2, 'enabled' | 'receipt'>>;
+}
+
+type SupportedBackup = BackupPayloadV1 | BackupPayloadV2 | BackupPayloadV3;
+
+export interface BackupSummary {
+  version: 1 | 2 | 3;
+  transformations: number;
+  userPresets: number;
 }
 
 export interface KeyValueStore {
@@ -95,6 +124,8 @@ export function createMemoryStore(): KeyValueStore {
 }
 
 export function createRetentionService(store: KeyValueStore) {
+  let stateMutation: Promise<unknown> = Promise.resolve();
+
   async function state(): Promise<PersistedState> {
     const stored = await store.get<PersistedState>(STATE_KEY);
     if (stored) return migratePersistedState(stored);
@@ -103,7 +134,8 @@ export function createRetentionService(store: KeyValueStore) {
       paused: false,
       notesHidden: false,
       onboarded: false,
-      diagnostics: []
+      diagnostics: [],
+      userPresets: {}
     };
   }
 
@@ -111,10 +143,18 @@ export function createRetentionService(store: KeyValueStore) {
     await store.set(STATE_KEY, next);
   }
 
+  function serializeStateMutation<T>(operation: () => Promise<T>): Promise<T> {
+    const result = stateMutation.then(operation, operation);
+    stateMutation = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   return {
     async save(record: SavedTransformation): Promise<void> {
-      const current = await state();
-      await persist({ ...current, transformations: { ...current.transformations, [record.workId]: record } });
+      await serializeStateMutation(async () => {
+        const current = await state();
+        await persist({ ...current, transformations: { ...current.transformations, [record.workId]: record } });
+      });
     },
 
     async forSource(workId: string, fingerprint: string): Promise<
@@ -126,24 +166,30 @@ export function createRetentionService(store: KeyValueStore) {
     },
 
     async remove(workId: string): Promise<void> {
-      const current = await state();
-      const transformations = { ...current.transformations };
-      delete transformations[workId];
-      await persist({ ...current, transformations });
+      await serializeStateMutation(async () => {
+        const current = await state();
+        const transformations = { ...current.transformations };
+        delete transformations[workId];
+        await persist({ ...current, transformations });
+      });
     },
 
     async setTransformationEnabled(workId: string, enabled: boolean): Promise<SavedTransformation | undefined> {
-      const current = await state();
-      const record = current.transformations[workId];
-      if (!record) return undefined;
-      const updated = { ...record, enabled };
-      await persist({ ...current, transformations: { ...current.transformations, [workId]: updated } });
-      return updated;
+      return serializeStateMutation(async () => {
+        const current = await state();
+        const record = current.transformations[workId];
+        if (!record) return undefined;
+        const updated = { ...record, enabled };
+        await persist({ ...current, transformations: { ...current.transformations, [workId]: updated } });
+        return updated;
+      });
     },
 
     async saveProvider(provider: ProviderSettings): Promise<void> {
-      const current = await state();
-      await persist({ ...current, provider });
+      await serializeStateMutation(async () => {
+        const current = await state();
+        await persist({ ...current, provider });
+      });
     },
 
     async provider(): Promise<ProviderSettings | undefined> {
@@ -151,13 +197,15 @@ export function createRetentionService(store: KeyValueStore) {
     },
 
     async clearProviderCredential(): Promise<void> {
-      const current = await state();
-      if (!current.provider) return;
-      await persist({ ...current, provider: { ...current.provider, apiKey: '' } });
+      await serializeStateMutation(async () => {
+        const current = await state();
+        if (!current.provider) return;
+        await persist({ ...current, provider: { ...current.provider, apiKey: '' } });
+      });
     },
 
     async setPaused(paused: boolean): Promise<void> {
-      await persist({ ...(await state()), paused });
+      await serializeStateMutation(async () => persist({ ...(await state()), paused }));
     },
 
     async preferences(): Promise<Pick<PersistedState, 'paused' | 'notesHidden' | 'onboarded'>> {
@@ -166,20 +214,72 @@ export function createRetentionService(store: KeyValueStore) {
     },
 
     async setNotesHidden(notesHidden: boolean): Promise<void> {
-      await persist({ ...(await state()), notesHidden });
+      await serializeStateMutation(async () => persist({ ...(await state()), notesHidden }));
     },
 
     async setOnboarded(onboarded: boolean): Promise<void> {
-      await persist({ ...(await state()), onboarded });
+      await serializeStateMutation(async () => persist({ ...(await state()), onboarded }));
     },
 
     async recordDiagnostic(record: Omit<DiagnosticRecord, 'at'>): Promise<void> {
-      const current = await state();
-      await persist({ ...current, diagnostics: [...current.diagnostics, { ...record, at: new Date().toISOString() }].slice(-50) });
+      await serializeStateMutation(async () => {
+        const current = await state();
+        await persist({ ...current, diagnostics: [...current.diagnostics, { ...record, at: new Date().toISOString() }].slice(-50) });
+      });
     },
 
     async diagnostics(): Promise<DiagnosticRecord[]> {
       return (await state()).diagnostics;
+    },
+
+    async userPresets(): Promise<UserPreset[]> {
+      return sortUserPresets(Object.values((await state()).userPresets));
+    },
+
+    async createUserPreset(input: UserPresetInput): Promise<UserPreset> {
+      return serializeStateMutation(async () => {
+        const validated = validateUserPresetInput(input);
+        if (!validated.ok) throw presetValidationError(validated);
+        const current = await state();
+        const presets = Object.values(current.userPresets);
+        if (presets.length >= MAX_USER_PRESETS) throw new Error(`CanonShifter supports at most ${MAX_USER_PRESETS} User presets.`);
+        if (userPresetNameExists(validated.value.name, presets)) throw new Error('A User preset with that name already exists.');
+        const preset: UserPreset = {
+          id: createPresetId(),
+          ...validated.value,
+          revision: 1
+        };
+        await persist({ ...current, userPresets: { ...current.userPresets, [preset.id]: preset } });
+        return preset;
+      });
+    },
+
+    async updateUserPreset(id: string, expectedRevision: number, input: UserPresetInput): Promise<UserPreset> {
+      return serializeStateMutation(async () => {
+        const validated = validateUserPresetInput(input);
+        if (!validated.ok) throw presetValidationError(validated);
+        const current = await state();
+        const existing = current.userPresets[id];
+        if (!existing) throw new Error('That User preset no longer exists.');
+        if (existing.revision !== expectedRevision) throw new Error('This preset changed in another Preset library. Reload it or save your draft as a new preset.');
+        if (userPresetNameExists(validated.value.name, Object.values(current.userPresets), id)) {
+          throw new Error('A User preset with that name already exists.');
+        }
+        const preset: UserPreset = { id, ...validated.value, revision: existing.revision + 1 };
+        await persist({ ...current, userPresets: { ...current.userPresets, [id]: preset } });
+        return preset;
+      });
+    },
+
+    async deleteUserPreset(id: string): Promise<boolean> {
+      return serializeStateMutation(async () => {
+        const current = await state();
+        if (!current.userPresets[id]) return false;
+        const userPresets = { ...current.userPresets };
+        delete userPresets[id];
+        await persist({ ...current, userPresets });
+        return true;
+      });
     },
 
     async exportBackup(): Promise<string> {
@@ -194,9 +294,10 @@ export function createRetentionService(store: KeyValueStore) {
             pricing: current.provider.pricing
           }
         : undefined;
-      const backup: BackupPayloadV2 = {
-        version: 2,
+      const backup: BackupPayloadV3 = {
+        version: 3,
         transformations: Object.values(current.transformations),
+        userPresets: sortUserPresets(Object.values(current.userPresets)),
         provider,
         paused: current.paused,
         notesHidden: current.notesHidden,
@@ -205,40 +306,79 @@ export function createRetentionService(store: KeyValueStore) {
       return JSON.stringify(backup, null, 2);
     },
 
-    async restore(raw: string, beforePersist?: (provider: ProviderSettings | undefined) => Promise<void>): Promise<void> {
-      if (new TextEncoder().encode(raw).byteLength > MAX_BACKUP_BYTES) throw new Error('Backup exceeds 10 MiB limit');
-      let parsed: unknown;
-      try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid backup JSON'); }
-      if (!isBackupV1(parsed) && !isBackupV2(parsed)) throw new Error('Unsupported backup');
-      const current = await state();
-      const migrated = parsed.version === 1
-        ? parsed.transformations.map((record) => ({ ...record, enabled: true, receipt: undefined }))
-        : parsed.transformations;
+    async inspectBackup(raw: string): Promise<BackupSummary> {
+      const parsed = parseBackup(raw);
+      return {
+        version: parsed.version,
+        transformations: parsed.transformations.length,
+        userPresets: parsed.version === 3 ? parsed.userPresets.length : 0
+      };
+    },
+
+    async restore(raw: string, afterPersist?: (provider: ProviderSettings | undefined, previousProvider: ProviderSettings | undefined) => Promise<void>): Promise<void> {
+      const parsed = parseBackup(raw);
+      const migrated: SavedTransformation[] = parsed.version === 1
+        ? parsed.transformations.map((record) => ({ ...record, enabled: true, receipt: undefined, guardrails: normalizeTransformationGuardrails(undefined) }))
+        : parsed.version === 2
+          ? parsed.transformations.map((record) => ({ ...record, guardrails: normalizeTransformationGuardrails(undefined) }))
+          : parsed.transformations;
       const transformations = Object.fromEntries(migrated.map((record) => [record.workId, record]));
-      const provider = parsed.provider
-        ? {
-            ...parsed.provider,
-            apiKey: current.provider && providerOrigin(current.provider.baseUrl) === providerOrigin(parsed.provider.baseUrl)
-              ? current.provider.apiKey
-              : ''
-          }
-        : undefined;
-      await beforePersist?.(provider);
-      await persist({
-        transformations,
-        // Credentials are deliberately never part of a backup. Preserve the
-        // local credential when there is one; otherwise retain the imported
-        // provider configuration and require the user to enter a key later.
-        provider,
-        paused: parsed.paused,
-        notesHidden: parsed.notesHidden,
-        onboarded: parsed.onboarded,
-        diagnostics: []
+      const userPresets = parsed.version === 3
+        ? Object.fromEntries(parsed.userPresets.map((preset) => [preset.id, preset]))
+        : {};
+      await serializeStateMutation(async () => {
+        const current = await state();
+        const provider = parsed.provider
+          ? {
+              ...parsed.provider,
+              apiKey: current.provider && providerOrigin(current.provider.baseUrl) === providerOrigin(parsed.provider.baseUrl)
+                ? current.provider.apiKey
+                : ''
+            }
+          : undefined;
+        const next: PersistedState = {
+          transformations,
+          // Credentials are deliberately never part of a backup. Preserve the
+          // local credential when there is one; otherwise retain the imported
+          // provider configuration and require the user to enter a key later.
+          provider,
+          paused: parsed.paused,
+          notesHidden: parsed.notesHidden,
+          onboarded: parsed.onboarded,
+          diagnostics: [],
+          userPresets
+        };
+        await persist(next);
+        try {
+          await afterPersist?.(provider, current.provider);
+        } catch (error) {
+          await persist(current);
+          throw error;
+        }
       });
     },
 
-    async clearAll(): Promise<void> { await store.remove(STATE_KEY); }
+    async clearAll(): Promise<void> {
+      await serializeStateMutation(async () => store.remove(STATE_KEY));
+    }
   };
+}
+
+function parseBackup(raw: string): SupportedBackup {
+  if (new TextEncoder().encode(raw).byteLength > MAX_BACKUP_BYTES) throw new Error('Backup exceeds 10 MiB limit');
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid backup JSON'); }
+  if (!isBackupV1(parsed) && !isBackupV2(parsed) && !isBackupV3(parsed)) throw new Error('Unsupported backup');
+  return parsed;
+}
+
+function isBackupV3(value: unknown): value is BackupPayloadV3 {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['version', 'transformations', 'userPresets', 'provider', 'paused', 'notesHidden', 'onboarded'])) return false;
+  const backup = value as Partial<BackupPayloadV3>;
+  return backup.version === 3
+    && isTransformationCollection(backup.transformations, isSavedTransformation)
+    && isUserPresetCollection(backup.userPresets)
+    && hasValidBackupSettings(backup);
 }
 
 function isBackupV2(value: unknown): value is BackupPayloadV2 {
@@ -248,11 +388,29 @@ function isBackupV2(value: unknown): value is BackupPayloadV2 {
     && Array.isArray(backup.transformations)
     && backup.transformations.length <= 1000
     && new Set(backup.transformations.map((record) => isRecord(record) ? record.workId : undefined)).size === backup.transformations.length
-    && backup.transformations.every(isSavedTransformation)
-    && (backup.provider === undefined || isBackupProvider(backup.provider))
-    && typeof backup.paused === 'boolean'
-    && typeof backup.notesHidden === 'boolean'
-    && typeof backup.onboarded === 'boolean';
+    && backup.transformations.every(isV2SavedTransformation)
+    && hasValidBackupSettings(backup);
+}
+
+function isTransformationCollection<T>(value: unknown, validate: (record: unknown) => record is T): value is T[] {
+  return Array.isArray(value)
+    && value.length <= 1000
+    && new Set(value.map((record) => isRecord(record) ? record.workId : undefined)).size === value.length
+    && value.every(validate);
+}
+
+function isUserPresetCollection(value: unknown): value is UserPreset[] {
+  if (!Array.isArray(value) || value.length > MAX_USER_PRESETS || !value.every(isUserPreset)) return false;
+  const ids = new Set(value.map(({ id }) => id));
+  const names = new Set(value.map(({ name }) => name.toLocaleLowerCase()));
+  return ids.size === value.length && names.size === value.length;
+}
+
+function hasValidBackupSettings(value: Partial<BackupPayloadV3 | BackupPayloadV2 | BackupPayloadV1>): boolean {
+  return (value.provider === undefined || isBackupProvider(value.provider))
+    && typeof value.paused === 'boolean'
+    && typeof value.notesHidden === 'boolean'
+    && typeof value.onboarded === 'boolean';
 }
 
 function isBackupV1(value: unknown): value is BackupPayloadV1 {
@@ -270,13 +428,22 @@ function isBackupV1(value: unknown): value is BackupPayloadV1 {
 }
 
 function isSavedTransformation(value: unknown): value is SavedTransformation {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt', 'enabled', 'receipt'])) return false;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'enabled', 'receipt'])) return false;
   return isSavedTransformationBase(value)
+    && isTransformationGuardrails(value.guardrails)
     && typeof value.enabled === 'boolean'
     && (value.receipt === undefined || isReceipt(value.receipt));
 }
 
-function isV1SavedTransformation(value: unknown): value is Omit<SavedTransformation, 'enabled' | 'receipt'> {
+function isV2SavedTransformation(value: unknown): value is LegacySavedTransformationV2 {
+  return isRecord(value)
+    && hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt', 'enabled', 'receipt'])
+    && isSavedTransformationBase(value)
+    && typeof value.enabled === 'boolean'
+    && (value.receipt === undefined || isReceipt(value.receipt));
+}
+
+function isV1SavedTransformation(value: unknown): value is Omit<LegacySavedTransformationV2, 'enabled' | 'receipt'> {
   return isRecord(value)
     && hasOnlyKeys(value, ['workId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'provider', 'model', 'createdAt'])
     && isSavedTransformationBase(value);
@@ -361,14 +528,32 @@ function isPositiveInteger(value: unknown): value is number {
 }
 
 function migratePersistedState(stored: PersistedState): PersistedState {
+  const userPresets = stored.userPresets ?? {};
+  const presetEntries = Object.entries(userPresets);
+  if (!isUserPresetCollection(presetEntries.map(([, preset]) => preset))
+    || presetEntries.some(([key, preset]) => key !== preset.id)) {
+    throw new Error('Stored User presets are invalid. Restore a valid backup or clear CanonShifter data.');
+  }
   return {
     ...stored,
     transformations: Object.fromEntries(Object.entries(stored.transformations ?? {}).map(([workId, record]) => [
       workId,
-      { ...record, enabled: typeof record.enabled === 'boolean' ? record.enabled : true }
+      { ...record, enabled: typeof record.enabled === 'boolean' ? record.enabled : true, guardrails: normalizeTransformationGuardrails(record.guardrails) }
     ])),
-    diagnostics: stored.diagnostics ?? []
+    diagnostics: stored.diagnostics ?? [],
+    userPresets
   };
+}
+
+function presetValidationError(validation: Exclude<ReturnType<typeof validateUserPresetInput>, { ok: true }>): Error {
+  if (validation.reason === 'placeholder') return new Error('Remove the {{text}} placeholder; CanonShifter supplies story text separately.');
+  if (validation.reason === 'required') return new Error(`${validation.field === 'name' ? 'Preset name' : 'Preset instruction'} is required.`);
+  if (validation.reason === 'too-long') return new Error(`${validation.field === 'name' ? 'Preset name' : 'Preset instruction'} is too long.`);
+  return new Error('Preset guardrails are invalid.');
+}
+
+function createPresetId(): string {
+  return globalThis.crypto?.randomUUID?.() ?? `preset-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

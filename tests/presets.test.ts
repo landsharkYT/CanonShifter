@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { TRANSFORMATION_PRESETS } from '../src/presets';
+import {
+  TRANSFORMATION_PRESETS,
+  isUserPreset,
+  nextUserPresetCopyName,
+  sortUserPresets,
+  validateUserPresetInput,
+  type UserPreset
+} from '../src/presets';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
 describe('transformation presets', () => {
   it('uses unique IDs and instruction-only templates', () => {
@@ -37,4 +45,44 @@ describe('transformation presets', () => {
     expect(preset?.instruction).toContain('Do not add new dialogue');
     expect(preset?.instruction).toContain('somatic');
   });
+
+  it('validates direction-only User preset data', () => {
+    expect(validateUserPresetInput({
+      name: '  My cleanup  ', instruction: 'Keep the plot intact.\n\nImprove the prose.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).toEqual({
+      ok: true,
+      value: { name: 'My cleanup', instruction: 'Keep the plot intact.\n\nImprove the prose.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS }
+    });
+    expect(validateUserPresetInput({
+      name: 'Template', instruction: 'Rewrite this: {{text}}', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).toEqual({ ok: false, field: 'instruction', reason: 'placeholder' });
+    expect(validateUserPresetInput({ name: 'Blank', instruction: '   ', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS })).toEqual({
+      ok: false, field: 'instruction', reason: 'required'
+    });
+  });
+
+  it('sorts User presets and derives collision-free copy names', () => {
+    const presets = [
+      userPreset('2', 'zebra'), userPreset('1', 'Alpha'), userPreset('3', 'alpha Copy')
+    ];
+    expect(sortUserPresets(presets).map(({ name }) => name)).toEqual(['Alpha', 'alpha Copy', 'zebra']);
+    expect(nextUserPresetCopyName('Alpha', presets.map(({ name }) => name))).toBe('Alpha Copy 2');
+  });
+
+  it('keeps deterministic copy names within the User preset name limit', () => {
+    const longName = 'A'.repeat(80);
+    const first = `${'A'.repeat(75)} Copy`;
+    expect(nextUserPresetCopyName(longName, [])).toBe(first);
+    expect(nextUserPresetCopyName(longName, [first])).toBe(`${'A'.repeat(73)} Copy 2`);
+  });
+
+  it('requires canonical trimmed names in retained User preset records', () => {
+    expect(isUserPreset(userPreset('1', 'Cleanup'))).toBe(true);
+    expect(isUserPreset(userPreset('1', ' Cleanup '))).toBe(false);
+  });
 });
+
+function userPreset(id: string, name: string): UserPreset {
+  return { id, name, instruction: 'Change it.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS, revision: 1 };
+}

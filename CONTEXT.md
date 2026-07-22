@@ -12,6 +12,22 @@ _Avoid_: Original, canonical text
 The reader-selected direction describing how source text should be changed.
 _Avoid_: Command, query
 
+**Preset**:
+A named reusable transformation instruction with guardrail defaults that are copied into the current instruction draft when selected.
+_Avoid_: Prompt, transformation engine
+
+**Built-in preset**:
+A read-only preset shipped with CanonShifter that may be copied into a new User preset but cannot be edited or deleted.
+_Avoid_: Default User preset, locked prompt
+
+**User preset**:
+A reader-created preset with a stable internal identity containing a name, transformation instruction, and guardrail defaults. It is retained locally and included in backups. It never owns provider, presentation, pause, or site/work state. Editing a draft created from it does not change the preset without an explicit update action.
+_Avoid_: Manual preset, saved prompt, custom setting
+
+**Preset library**:
+The extension surface where readers create and manage User presets while built-in and User presets remain selectable from the reader popup.
+_Avoid_: Preset popup, provider settings, prompt manager
+
 **Transformation**:
 A locally retained relationship between source text, a transformation instruction, and the resulting transformed text.
 _Avoid_: Edit, revision

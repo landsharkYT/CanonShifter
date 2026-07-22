@@ -65,6 +65,7 @@ describe('AO3 reader messaging', () => {
       type: 'apply', html: '<p>Saved.</p>',
       saved: {
         workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Saved.</p>', instruction: 'Rewrite.',
+        guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
         provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: true
       }
     });
@@ -172,6 +173,7 @@ describe('AO3 reader messaging', () => {
       type: 'apply', html: '<p>Late transformed text.</p>',
       saved: {
         workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Late transformed text.</p>', instruction: 'Rewrite.',
+        guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
         provider: 'Test', model: 'model', createdAt: '2026-07-20T00:00:00.000Z', enabled: true
       }
     });

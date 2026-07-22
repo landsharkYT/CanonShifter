@@ -39,6 +39,19 @@ describe('generation session service', () => {
     await expect(service.draft(7, '12345')).resolves.toEqual({ instruction: 'Add detail.', guardrails });
   });
 
+  it('retains copy-on-apply preset origin with a temporary draft', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    const origin = {
+      kind: 'user' as const, id: 'cleanup-1', name: 'Cleanup', revision: 3, instruction: 'Clean this.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    };
+    await service.saveDraft(7, '12345', 'Clean this carefully.', DEFAULT_TRANSFORMATION_GUARDRAILS, origin);
+
+    await expect(service.draft(7, '12345')).resolves.toEqual({
+      instruction: 'Clean this carefully.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS, presetOrigin: origin
+    });
+  });
+
   it('migrates a draft saved with the previous fixed length modes', async () => {
     const store = createMemoryStore();
     await store.set('canonshifter-generation-session-v1', {

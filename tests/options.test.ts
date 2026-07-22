@@ -1,5 +1,5 @@
 import { flushPromises, mount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../entrypoints/options/App.vue';
 
 const browserMock = vi.hoisted(() => ({
@@ -18,6 +18,8 @@ describe('settings security controls', () => {
       return { ok: true };
     });
   });
+
+  afterEach(() => vi.unstubAllGlobals());
 
   it('clears the provider credential without deleting other data', async () => {
     const wrapper = mount(App);
@@ -76,5 +78,47 @@ describe('settings security controls', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('Provider verified and saved locally.');
+  });
+
+  it('previews a validated older backup and warns before replacing User presets', async () => {
+    const confirmRestore = vi.fn<(message: string) => boolean>(() => true);
+    vi.stubGlobal('confirm', confirmRestore);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'inspect-backup') return { version: 2, transformations: 3, userPresets: 0 };
+      if (message.type === 'list-user-presets') return [{ id: 'one' }];
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]');
+    const file = new File(['{"version":2}'], 'backup.json', { type: 'application/json' });
+    Object.defineProperty(file, 'text', { value: async () => '{"version":2}' });
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] });
+    await input.trigger('change');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'inspect-backup', raw: '{"version":2}' });
+    expect(confirmRestore.mock.calls[0]?.[0]).toContain('Schema V2 · 3 transformations · 0 User presets');
+    expect(confirmRestore.mock.calls[0]?.[0]).toContain('will remove your 1 current User preset');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'restore-backup', raw: '{"version":2}' });
+  });
+
+  it('shows why all-data deletion is blocked during generation', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => true));
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'clear-data') throw new Error('Data deletion is locked while a transformation is active.');
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Delete all CanonShifter data')?.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Data deletion is locked while a transformation is active.');
   });
 });

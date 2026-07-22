@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import background from '../entrypoints/background';
 import type { RuntimeMessage } from '../src/messages';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
 const browserMock = vi.hoisted(() => {
   const values = new Map<string, unknown>();
   return {
     values,
-    runtime: { onMessage: { addListener: vi.fn() }, onInstalled: { addListener: vi.fn() }, openOptionsPage: vi.fn() },
+    runtime: { onMessage: { addListener: vi.fn() }, onInstalled: { addListener: vi.fn() }, openOptionsPage: vi.fn(), getURL: vi.fn((path: string) => `moz-extension://fixture${path}`) },
     storage: {
       local: {
         get: vi.fn(async (key: string) => ({ [key]: values.get(key) })),
@@ -23,6 +24,7 @@ const browserMock = vi.hoisted(() => {
     tabs: {
       query: vi.fn().mockResolvedValue([]),
       sendMessage: vi.fn(),
+      create: vi.fn(),
       update: vi.fn(),
       onRemoved: { addListener: vi.fn() },
       onUpdated: { addListener: vi.fn() }
@@ -63,6 +65,61 @@ describe('background provider access', () => {
 
     await listener?.({ type: 'clear-provider-credential' });
     expect(browserMock.permissions.remove).toHaveBeenCalledWith({ origins: ['https://new.example/*'] });
+  });
+
+  it('owns User preset persistence and consumes popup handoffs only once', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    const input = { name: 'Cleanup', instruction: 'Clean this.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS };
+    const created = await listener?.({ type: 'create-user-preset', input }) as { id: string };
+    await expect(listener?.({ type: 'list-user-presets' })).resolves.toMatchObject([{ id: created.id, name: 'Cleanup', revision: 1 }]);
+
+    await listener?.({ type: 'open-preset-library', mode: 'create', input });
+    const openedUrl = browserMock.tabs.create.mock.calls[0]?.[0]?.url as string;
+    expect(openedUrl).toMatch(/^moz-extension:\/\/fixture\/presets\.html\?handoff=/u);
+    const token = new URL(openedUrl).searchParams.get('handoff') ?? undefined;
+    await expect(listener?.({ type: 'consume-preset-library-handoff', token })).resolves.toEqual({ mode: 'create', input });
+    await expect(listener?.({ type: 'consume-preset-library-handoff', token })).resolves.toBeUndefined();
+  });
+
+  it('locks preset mutations while a generation start is awaiting provider permission', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000 }
+    });
+    let releasePermission: ((allowed: boolean) => void) | undefined;
+    let markPermissionCheck: (() => void) | undefined;
+    const permissionCheckStarted = new Promise<void>((resolve) => { markPermissionCheck = resolve; });
+    browserMock.permissions.contains.mockImplementationOnce(() => {
+      markPermissionCheck?.();
+      return new Promise<boolean>((resolve) => { releasePermission = resolve; });
+    });
+
+    const generation = listener?.({
+      type: 'transform', tabId: 7,
+      extraction: {
+        status: 'eligible', workId: '12345', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+      },
+      instruction: 'Rewrite it.', baselineState: 'Source'
+    });
+    await permissionCheckStarted;
+    await expect(listener?.({
+      type: 'create-user-preset',
+      input: { name: 'Too late', instruction: 'Do not overlap.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS }
+    })).rejects.toThrow('locked while a transformation is active');
+    await expect(listener?.({ type: 'clear-data' })).rejects.toThrow('Data deletion is locked while a transformation is active');
+    await expect(listener?.({
+      type: 'restore-backup',
+      raw: JSON.stringify({ version: 1, transformations: [], paused: false, notesHidden: false, onboarded: true })
+    })).rejects.toThrow('Backup restore is locked while a transformation is active');
+    await expect(listener?.({ type: 'get-preset-library-status' })).resolves.toEqual({ locked: true });
+    releasePermission?.(true);
+    await expect(generation).resolves.toMatchObject({ ok: true });
+    await listener?.({ type: 'cancel-transformation', tabId: 7 });
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-preset-library-status' })).resolves.toEqual({ locked: false }));
   });
 
   it('revokes the previous provider origin when a backup changes provider origin', async () => {
@@ -242,6 +299,7 @@ describe('background provider access', () => {
     });
     const prior = {
       workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Prior.</p>', instruction: 'Prior.',
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning' as const, strict: true },
       provider: 'Test', model: 'old-model', createdAt: '2026-07-19T00:00:00.000Z', enabled: false,
       receipt: { usage: { totalTokens: 17 } }
     };
@@ -271,8 +329,9 @@ describe('background provider access', () => {
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
     await saveStarted;
-    await listener?.({ type: 'set-paused', paused: true });
+    const pause = listener?.({ type: 'set-paused', paused: true });
     releaseSave?.();
+    await pause;
 
     await vi.waitFor(async () => expect(listener?.({
       type: 'get-generation-session', tabId: 7, workId: '12345'
@@ -293,6 +352,7 @@ describe('background provider access', () => {
     });
     const prior = {
       workId: '12345', sourceFingerprint: 'a'.repeat(64), transformedHtml: '<p>Prior.</p>', instruction: 'Prior.',
+      guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning' as const, strict: true },
       provider: 'Test', model: 'old-model', createdAt: '2026-07-19T00:00:00.000Z', enabled: true,
       receipt: { usage: { totalTokens: 17 } }
     };
@@ -320,8 +380,9 @@ describe('background provider access', () => {
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
     await applyStarted;
-    await listener?.({ type: 'set-paused', paused: true });
+    const pause = listener?.({ type: 'set-paused', paused: true });
     releaseApply?.();
+    await pause;
 
     await vi.waitFor(async () => expect(listener?.({
       type: 'get-generation-session', tabId: 7, workId: '12345'

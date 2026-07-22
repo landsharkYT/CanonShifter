@@ -92,7 +92,38 @@ try {
   await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Provider verified'), 10_000);
   await assertAccessible(driver, 'options page');
 
+  const presetInput = {
+    name: 'E2E cleanup', instruction: 'Clean up the prose without changing the plot.',
+    guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }
+  };
+  const createdPreset = await extensionMessage(driver, { type: 'create-user-preset', input: presetInput });
+  assert.equal(createdPreset.name, 'E2E cleanup');
+  const backup = await extensionMessage(driver, { type: 'export-backup' });
+  assert.equal(JSON.parse(backup).version, 3);
+  assert.equal(JSON.parse(backup).userPresets.length, 1);
+  await extensionMessage(driver, { type: 'delete-user-preset', id: createdPreset.id });
+  assert.equal((await extensionMessage(driver, { type: 'list-user-presets' })).length, 0);
+  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 3, transformations: 0, userPresets: 1 });
+  await extensionMessage(driver, { type: 'restore-backup', raw: backup });
+  assert.equal((await extensionMessage(driver, { type: 'list-user-presets' }))[0].name, 'E2E cleanup');
+  const invalidBackup = JSON.stringify({ ...JSON.parse(backup), userPresets: [{ ...createdPreset, instruction: '{{text}}' }] });
+  assert.match((await extensionMessage(driver, { type: 'restore-backup', raw: invalidBackup })).error, /Unsupported backup/u);
+  assert.equal((await extensionMessage(driver, { type: 'list-user-presets' }))[0].name, 'E2E cleanup');
+
   const optionsHandle = await driver.getWindowHandle();
+  const beforeLibrary = new Set(await driver.getAllWindowHandles());
+  await extensionMessage(driver, { type: 'open-preset-library', mode: 'create', input: { ...presetInput, name: 'E2E copied preset' } });
+  await driver.wait(async () => (await driver.getAllWindowHandles()).some((handle) => !beforeLibrary.has(handle)), 10_000);
+  const libraryHandle = (await driver.getAllWindowHandles()).find((handle) => !beforeLibrary.has(handle));
+  assert.ok(libraryHandle, 'Preset library did not open');
+  await driver.switchTo().window(libraryHandle);
+  await driver.wait(until.elementLocated(By.xpath("//h1[normalize-space()='Preset library']")), 10_000);
+  assert.equal(await driver.findElement(By.css('[data-testid="preset-name"]')).getAttribute('value'), 'E2E copied preset');
+  assert.equal(await driver.findElement(By.css('[data-testid="preset-instruction"]')).getAttribute('value'), presetInput.instruction);
+  await assertAccessible(driver, 'Preset library');
+  await driver.close();
+  await driver.switchTo().window(optionsHandle);
+
   await driver.switchTo().newWindow('tab');
   const readerHandle = await driver.getWindowHandle();
   await driver.get(fixtureUrl);
@@ -101,9 +132,51 @@ try {
 
   await driver.switchTo().window(optionsHandle);
   const readerTabId = await tabIdForUrl(driver, fixtureUrl);
+  const popupPrefillInstruction = 'Prefill this exact direction from the reader popup.';
+  const prefillPopup = await openBackgroundPopup(driver, readerTabId);
+  await driver.switchTo().window(prefillPopup);
+  const prefillInstruction = await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
+  await driver.wait(until.elementIsEnabled(prefillInstruction), 10_000);
+  await prefillInstruction.sendKeys(popupPrefillInstruction);
+  const beforePrefillLibrary = new Set(await driver.getAllWindowHandles());
+  await driver.findElement(By.css('[data-testid="save-as-preset"]')).click();
+  await driver.wait(async () => (await driver.getAllWindowHandles()).some((handle) => !beforePrefillLibrary.has(handle)), 10_000);
+  const prefillLibrary = (await driver.getAllWindowHandles()).find((handle) => !beforePrefillLibrary.has(handle));
+  assert.ok(prefillLibrary, 'Save as preset did not open the Preset library');
+  await driver.switchTo().window(prefillLibrary);
+  await driver.wait(until.elementLocated(By.xpath("//h1[normalize-space()='Preset library']")), 10_000);
+  assert.equal(await driver.findElement(By.css('[data-testid="preset-name"]')).getAttribute('value'), '');
+  assert.equal(await driver.findElement(By.css('[data-testid="preset-instruction"]')).getAttribute('value'), popupPrefillInstruction);
+  await driver.findElement(By.css('[data-testid="preset-name"]')).sendKeys('Popup handoff');
+  await driver.findElement(By.css('[data-testid="save-preset"]')).click();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'saved'), 10_000);
+  await driver.close();
+  await driver.switchTo().window(prefillPopup);
+  await driver.close();
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, { type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: '' });
+
+  await extensionMessage(driver, {
+    type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: 'Keep this copied draft.',
+    guardrails: presetInput.guardrails,
+    presetOrigin: { kind: 'user', id: createdPreset.id, name: createdPreset.name, revision: createdPreset.revision, instruction: createdPreset.instruction, guardrails: createdPreset.guardrails }
+  });
+  await extensionMessage(driver, { type: 'delete-user-preset', id: createdPreset.id });
+  const deletedOriginPopup = await openBackgroundPopup(driver, readerTabId);
+  await driver.switchTo().window(deletedOriginPopup);
+  await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
+  assert.equal(await driver.findElement(By.css('#instruction')).getAttribute('value'), 'Keep this copied draft.');
+  assert.equal(await driver.findElement(By.css('[data-testid="transformation-preset"]')).getAttribute('value'), '');
+  assert.equal((await driver.findElements(By.css('[data-testid="update-preset"]'))).length, 0);
+  await driver.close();
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, { type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: '' });
+  await extensionMessage(driver, { type: 'restore-backup', raw: backup });
   const firstPopup = await openBackgroundPopup(driver, readerTabId);
   await driver.switchTo().window(firstPopup);
-  await driver.wait(until.elementLocated(By.css('#instruction')), 10_000).sendKeys('Rewrite the story.');
+  const firstInstruction = await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
+  await driver.wait(until.elementIsEnabled(firstInstruction), 10_000);
+  await firstInstruction.sendKeys('Rewrite the story.');
   await driver.findElement(By.xpath("//button[normalize-space()='Generate']")).click();
   await driver.wait(until.elementLocated(By.xpath("//button[contains(normalize-space(), 'Cancel generation')]")), 10_000);
   await assertAccessible(driver, 'active toolbar popup');
@@ -121,7 +194,10 @@ try {
   await driver.navigate().refresh();
   await driver.wait(until.elementLocated(By.css('#canonshifter-indicator')), 10_000);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Transformed ending.'), 10_000);
-  assert.equal(await driver.findElement(By.css('#chapters .userstuff img')).getAttribute('alt'), 'Map');
+  await driver.wait(async () => {
+    try { return await driver.findElement(By.css('#chapters .userstuff img')).getAttribute('alt') === 'Map'; }
+    catch { return false; }
+  }, 10_000);
   assert.equal((await driver.findElements(By.css('#chapters .userstuff script, #chapters .userstuff svg, #chapters .userstuff [onclick]'))).length, 0);
   assert.equal((await driver.findElement(By.css('#chapters .userstuff')).getText()).includes('steal()'), false);
   await assertAccessible(driver, 'completed transformed reader');
@@ -222,6 +298,9 @@ try {
     console.error('Firefox reader E2E: failure URL', await driver.getCurrentUrl().catch(() => 'unavailable'));
     const statuses = await driver.findElements(By.css('[role="status"]')).catch(() => []);
     console.error('Firefox reader E2E: status text', await Promise.all(statuses.map((status) => status.getText())).catch(() => []));
+    console.error('Firefox reader E2E: page text', await driver.findElement(By.css('body')).getText().catch(() => 'unavailable'));
+    const buttons = await driver.findElements(By.css('button')).catch(() => []);
+    console.error('Firefox reader E2E: buttons', await Promise.all(buttons.map(async (button) => ({ text: await button.getText(), disabled: await button.getAttribute('disabled') }))).catch(() => []));
   }
   process.exitCode = 1;
 } finally {

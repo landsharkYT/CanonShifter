@@ -1,4 +1,4 @@
-import type { GenerationSession } from '../messages';
+import type { GenerationSession, PresetDraftOrigin } from '../messages';
 import type { KeyValueStore } from '../retention/service';
 import { DEFAULT_TRANSFORMATION_GUARDRAILS, normalizeTransformationGuardrails, type TransformationGuardrails } from '../transformation/service';
 
@@ -15,9 +15,10 @@ interface SessionState {
   presentations: Record<string, 'Source' | 'Transformed'>;
 }
 
-interface TransformationDraft {
+export interface TransformationDraft {
   instruction: string;
   guardrails: TransformationGuardrails;
+  presetOrigin?: PresetDraftOrigin;
 }
 
 const STATE_KEY = 'canonshifter-generation-session-v1';
@@ -54,7 +55,8 @@ export function createGenerationSessionService(store: KeyValueStore) {
         current.generation = generation;
         if (retainInstruction) current.drafts[draftKey(generation.session.tabId, generation.session.workId)] = {
           instruction: generation.session.instruction,
-          guardrails: normalizeTransformationGuardrails(generation.session.guardrails)
+          guardrails: normalizeTransformationGuardrails(generation.session.guardrails),
+          presetOrigin: generation.session.presetOrigin
         };
       });
     },
@@ -69,14 +71,14 @@ export function createGenerationSessionService(store: KeyValueStore) {
       const stored = (await state()).drafts[draftKey(tabId, workId)];
       if (typeof stored === 'string') return { instruction: stored, guardrails: normalizeTransformationGuardrails(undefined) };
       return stored
-        ? { instruction: stored.instruction, guardrails: normalizeTransformationGuardrails(stored.guardrails) }
+        ? { instruction: stored.instruction, guardrails: normalizeTransformationGuardrails(stored.guardrails), presetOrigin: stored.presetOrigin }
         : { instruction: '', guardrails: normalizeTransformationGuardrails(undefined) };
     },
 
-    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }): Promise<void> {
+    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }, presetOrigin?: PresetDraftOrigin): Promise<void> {
       await update((current) => {
         const key = draftKey(tabId, workId);
-        if (instruction) current.drafts[key] = { instruction, guardrails: normalizeTransformationGuardrails(guardrails) };
+        if (instruction) current.drafts[key] = { instruction, guardrails: normalizeTransformationGuardrails(guardrails), presetOrigin };
         else delete current.drafts[key];
       });
     },

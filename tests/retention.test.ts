@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMemoryStore, createRetentionService, type SavedTransformation } from '../src/retention/service';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
 const record: SavedTransformation = {
   workId: '12345',
   sourceFingerprint: 'a'.repeat(64),
   transformedHtml: '<p>Changed.</p>',
   instruction: 'Change it',
+  guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
   provider: 'NanoGPT',
   model: 'test-model',
   createdAt: '2026-07-20T00:00:00.000Z',
@@ -28,7 +30,7 @@ describe('retention service', () => {
 
     const backup = await service.exportBackup();
     expect(backup).not.toContain('secret');
-    expect(JSON.parse(backup)).toMatchObject({ version: 2, transformations: [{ enabled: true }] });
+    expect(JSON.parse(backup)).toMatchObject({ version: 3, transformations: [{ enabled: true }], userPresets: [] });
     await expect(service.restore('{"version":999}')).rejects.toThrow('Unsupported backup');
   });
 
@@ -36,6 +38,7 @@ describe('retention service', () => {
     const service = createRetentionService(createMemoryStore());
     const v1Record = { ...record } as Partial<SavedTransformation>;
     delete v1Record.enabled;
+    delete v1Record.guardrails;
 
     await service.restore(JSON.stringify({
       version: 1,
@@ -50,7 +53,7 @@ describe('retention service', () => {
     });
   });
 
-  it('retains enablement and a provider usage receipt in a V2 backup', async () => {
+  it('retains enablement and a provider usage receipt in a V3 backup', async () => {
     const service = createRetentionService(createMemoryStore());
     await service.save({
       ...record,
@@ -69,6 +72,99 @@ describe('retention service', () => {
     await expect(target.forSource(record.workId, record.sourceFingerprint)).resolves.toMatchObject({
       status: 'saved', record: { enabled: false, receipt: { usage: { totalTokens: 150 }, calculatedTokenCostUsd: 0.0002 } }
     });
+  });
+
+  it('does not apply User preset placeholder rules to saved transformation instructions', async () => {
+    const source = createRetentionService(createMemoryStore());
+    await source.save({ ...record, instruction: 'Explain the literal token {{text}}.' });
+    const target = createRetentionService(createMemoryStore());
+
+    await target.restore(await source.exportBackup());
+
+    await expect(target.forSource(record.workId, record.sourceFingerprint)).resolves.toMatchObject({
+      status: 'saved', record: { instruction: 'Explain the literal token {{text}}.' }
+    });
+  });
+
+  it('creates, sorts, updates, and deletes User presets with revision checks', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const zebra = await service.createUserPreset({ name: 'Zebra', instruction: 'Change it.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS });
+    const alpha = await service.createUserPreset({ name: 'alpha', instruction: 'Fix it.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS });
+
+    expect((await service.userPresets()).map(({ name }) => name)).toEqual(['alpha', 'Zebra']);
+    const updated = await service.updateUserPreset(zebra.id, zebra.revision, {
+      name: 'Beta', instruction: 'Change it carefully.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
+    expect(updated.revision).toBe(2);
+    await expect(service.updateUserPreset(zebra.id, zebra.revision, {
+      name: 'Stale', instruction: 'Overwrite it.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).rejects.toThrow('changed in another Preset library');
+    await expect(service.createUserPreset({
+      name: 'ALPHA', instruction: 'Duplicate.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).rejects.toThrow('already exists');
+
+    await service.deleteUserPreset(alpha.id);
+    expect((await service.userPresets()).map(({ name }) => name)).toEqual(['Beta']);
+  });
+
+  it('serializes User preset and preference writes without losing either update', async () => {
+    const memory = createMemoryStore();
+    const store = {
+      get: memory.get,
+      remove: memory.remove,
+      async set<T>(key: string, value: T) {
+        await Promise.resolve();
+        await memory.set(key, value);
+      }
+    };
+    const service = createRetentionService(store);
+
+    await Promise.all([
+      service.createUserPreset({ name: 'Concurrent', instruction: 'Keep both writes.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS }),
+      service.setPaused(true)
+    ]);
+
+    expect((await service.userPresets()).map(({ name }) => name)).toEqual(['Concurrent']);
+    expect(await service.preferences()).toMatchObject({ paused: true });
+  });
+
+  it('rejects retained User presets whose map key does not match their stable ID', async () => {
+    const memory = createMemoryStore();
+    const source = createRetentionService(memory);
+    const preset = await source.createUserPreset({ name: 'Mapped', instruction: 'Keep the identity canonical.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS });
+    const stored = await memory.get<Record<string, unknown>>('canonshifter-state-v1');
+    await memory.set('canonshifter-state-v1', { ...stored, userPresets: { 'wrong-map-key': preset } });
+
+    await expect(source.userPresets()).rejects.toThrow('Stored User presets are invalid');
+  });
+
+  it('backs up User presets in V3 and treats V2 as an empty preset collection', async () => {
+    const service = createRetentionService(createMemoryStore());
+    await service.createUserPreset({ name: 'Cleanup', instruction: 'Clean it.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS });
+    const exported = JSON.parse(await service.exportBackup());
+    expect(exported).toMatchObject({ version: 3, userPresets: [{ name: 'Cleanup', revision: 1 }] });
+
+    const v2 = { ...exported, version: 2 };
+    delete v2.userPresets;
+    await service.restore(JSON.stringify(v2));
+    expect(await service.userPresets()).toEqual([]);
+  });
+
+  it('rejects an invalid User preset without replacing current data', async () => {
+    const service = createRetentionService(createMemoryStore());
+    await service.createUserPreset({ name: 'Keep me', instruction: 'Keep it.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS });
+    const backup = JSON.parse(await service.exportBackup());
+    backup.userPresets = [{ ...backup.userPresets[0], instruction: '{{text}}' }];
+
+    await expect(service.restore(JSON.stringify(backup))).rejects.toThrow('Unsupported backup');
+    expect((await service.userPresets()).map(({ name }) => name)).toEqual(['Keep me']);
+  });
+
+  it('previews a valid backup before replacement', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const backup = JSON.parse(await service.exportBackup());
+    backup.userPresets = [];
+    expect(await service.inspectBackup(JSON.stringify(backup))).toEqual({ version: 3, transformations: 0, userPresets: 0 });
   });
 
   it('changes enablement without deleting the saved transformation', async () => {
@@ -155,6 +251,36 @@ describe('retention service', () => {
     await service.restore(backup);
 
     await expect(service.provider()).resolves.toMatchObject({ baseUrl: 'https://new.example/v1', apiKey: '' });
+  });
+
+  it('does not run restore side effects when replacement storage fails', async () => {
+    const memory = createMemoryStore();
+    let rejectWrites = false;
+    const store = {
+      get: memory.get,
+      remove: memory.remove,
+      async set<T>(key: string, value: T) {
+        if (rejectWrites) throw new Error('quota exceeded');
+        await memory.set(key, value);
+      }
+    };
+    const service = createRetentionService(store);
+    await service.saveProvider({ baseUrl: 'https://old.example/v1', apiKey: 'secret', model: 'old', contextLimit: 8000 });
+    const sideEffect = vi.fn(async () => undefined);
+    rejectWrites = true;
+
+    await expect(service.restore(JSON.stringify({
+      version: 1,
+      transformations: [],
+      provider: { baseUrl: 'https://new.example/v1', model: 'new', contextLimit: 8000 },
+      paused: false,
+      notesHidden: false,
+      onboarded: true
+    }), sideEffect)).rejects.toThrow('quota exceeded');
+
+    expect(sideEffect).not.toHaveBeenCalled();
+    rejectWrites = false;
+    await expect(service.provider()).resolves.toMatchObject({ baseUrl: 'https://old.example/v1', apiKey: 'secret' });
   });
 
   it('removes existing provider configuration when the restored backup omits it', async () => {

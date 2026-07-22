@@ -63,9 +63,59 @@ The first release should prove one proposition: a reader can transform one publi
 
 AI presets are ordinary transformation instructions, not separate transformation engines. Their exact prompt wording may be refined during implementation only to satisfy the behaviors above.
 
+### User presets
+
+- The reader can retain a named User preset containing only its name, transformation instruction, and transformation guardrail defaults.
+- A User preset does not contain provider or model configuration, credentials, source/transformed presentation, author-note visibility, pause state, or site/work identity.
+- Each User preset has a stable opaque internal ID and a required display name trimmed to at most 80 characters.
+- Each User preset has a revision value used to detect concurrent edits.
+- User preset names are unique among User presets under case-insensitive comparison. They may match a built-in preset name because the popup and Preset library visually group the two kinds.
+- Duplicating a preset chooses the first available predictable name using **Copy**, **Copy 2**, and subsequent numeric suffixes.
+- CanonShifter retains at most 200 User presets. Each instruction is limited to 10,000 characters and every preset must contain a valid transformation-guardrail object.
+- A User preset can be saved only when its name and instruction contain non-whitespace text and all guardrails validate. Names are trimmed; intentional whitespace and paragraph formatting inside instructions are preserved.
+- Preset instructions contain transformation directions only. CanonShifter never substitutes story text into `{{text}}` or any other preset placeholder; story content remains in the separate security-delimited story payload.
+- If a User preset draft contains `{{text}}`, the editor blocks saving, explains that the story is supplied separately, and offers a one-click **Remove placeholder** correction that preserves the rest of the instruction.
+- The same preset limits and validation apply during editing, retained-state loading, and backup restore. Any invalid preset or collection causes the entire restore to be rejected without changing local data.
+- Preset selectors and the Preset library show built-in presets first in a fixed curated order, followed by User presets sorted alphabetically by display name.
+- Applying any preset copies its instruction and guardrails into the current instruction draft; later draft edits affect only that generation.
+- Selecting a preset immediately replaces a blank or unchanged instruction draft. If the instruction or guardrails have been manually changed, CanonShifter requires **Replace draft** confirmation or allows **Cancel** before applying the preset.
+- A draft copied from a preset continues to identify that preset and shows a **Modified** marker after its instruction or guardrails diverge. A manually authored draft is identified as **Custom**.
+- Modified User preset drafts expose **Update preset…** and **Save as preset…**; modified built-in drafts expose only **Save as preset…**.
+- CanonShifter does not remember a last-used preset as a global default. A new work starts as **Custom** with a blank instruction and default guardrails, while an existing tab may restore its own temporary session draft.
+- Changing a retained User preset requires an explicit update action rather than occurring as a side effect of editing or generating from a draft.
+- A completed transformation snapshots the exact effective instruction and guardrails used for generation. It has no live behavioral dependency on a preset ID or name, so later preset edits, renames, or deletion cannot change saved transformations.
+- User presets are local retained data included in credential-free backup export and restored from supported backups.
+- The reader popup groups built-in and User presets in its selector and provides compact **Save as preset…**, contextual **Update preset…**, and **Manage presets…** actions without embedding preset editing controls.
+- **Save as preset…** opens the Preset library with the current instruction and transformation guardrails prefilled; the reader must provide a valid name and explicitly save the new User preset.
+- While the current draft retains the identity of the User preset from which it was copied, **Update preset…** opens the Preset library with the modified draft prefilled, identifies the preset that would be overwritten, and requires explicit confirmation. Generation never updates a preset.
+- If that originating User preset is deleted while no generation is active, the copied popup draft remains unchanged, its origin reference is cleared, **Update preset…** disappears, and **Save as preset…** remains available. Completed transformations are unaffected.
+- While a generation session is active or starting, preset create/update/delete, backup restore, and all-data deletion are locked so the captured generation snapshot and retained state have one writer. The Preset library remains readable and reflects the lock until generation ends.
+- **Manage presets…** opens a dedicated Preset library extension page without discarding the current instruction draft.
+- **New preset** in the Preset library starts with a blank instruction and the default transformation guardrails.
+- A blank new-preset draft is valid editing state, but **Save** remains disabled until all required fields validate.
+- On desktop, the Preset library uses a two-pane layout with the grouped preset list on the left and the selected preset editor on the right. Narrow windows stack the list above the editor.
+- Built-in preset details are read-only and expose **Duplicate as User preset**. User preset details expose **Save**, **Duplicate**, and **Delete**.
+- The Preset library supports creating, renaming, editing, duplicating, and deleting User presets, with an explicit save action and deletion confirmation.
+- Deleting a User preset requires a confirmation that names the preset, but not a typed-name challenge. V1 does not retain deletion tombstones or offer Undo.
+- Preset library edits remain an unsaved draft until **Save** succeeds; V1 does not autosave User presets.
+- Switching presets, starting another preset, or navigating within the Preset library with a dirty draft prompts the reader to **Save**, **Discard**, or **Cancel**. Closing the tab/window uses Firefox's native **Leave/Stay** confirmation because browsers do not permit a custom three-choice `beforeunload` dialog.
+- Validation errors appear inline and preserve the draft. A successful save shows a brief status confirmation.
+- A save may update an existing User preset only when its stored revision matches the revision loaded by that editor. On conflict, CanonShifter preserves the local draft and offers **Reload latest** or **Save as new preset** rather than overwriting newer data.
+- Built-in presets are readable but cannot be renamed, edited, or deleted.
+- Customizing a built-in preset uses **Duplicate as User preset**; the resulting User preset is independent from later built-in changes.
+
+#### User preset acceptance tests
+
+- Unit tests cover preset validation, case-insensitive name uniqueness, deterministic duplicate naming, sorting, revision conflicts, effective-generation snapshots, and V1/V2-to-V3 migration.
+- Component tests cover Preset library creation and editing, dirty-draft prompts, deletion confirmation, conflict recovery, and popup save/update/manage actions.
+- Firefox integration tests cover local persistence, popup-to-library prefill handoff, behavior after preset deletion, and transactional backup export and restore.
+- Preset and generation tests never call a live provider. They use a deterministic mocked streaming provider and verify the exact effective instruction and guardrail snapshot passed into generation.
+
 ### Explicitly deferred
 
 - Multiple websites.
+- Preset favorites, recent-preset ordering, folders, tags, and reader-controlled drag ordering.
+- Preset-library search, bulk actions, and multi-selection.
 - Automatic multi-page or whole-work transformation.
 - Cross-chapter coherence or story memory.
 - PDF, Markdown, or EPUB export.
@@ -202,6 +252,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - Before generation, the provider origin, model, token reservation, and available cost estimate remain visibly adjacent to Generate without another disclosure click. After completion, that area shows the saved transformation receipt and restores it whenever the popup is reopened for the work.
 - A compact persistent control near the AO3 work heading indicates Source, Generating, Transformed, or Stale and provides only the source/transformed presentation toggle; it does not change transformation enablement.
 - The options page contains provider setup and testing, privacy disclosure, backup and restore, credential clearing, deletion of all data, and infrequent preferences.
+- The Preset library is separate from provider options and contains the larger instruction and guardrail editors needed to manage User presets.
 - An active transformation request continues if the toolbar popup closes, and reopening the popup restores its current progress and controls.
 - Transformation instructions and their guardrails are retained temporarily per tab and page identity for the browser session, but are cleared after success, tab closure, navigation to another work, or browser restart and are excluded from backups.
 - Page presentation is temporary browser-session state excluded from backups; transformation enablement is retained local data included in backups.
@@ -221,7 +272,7 @@ Deferred items require fresh evidence and requirements before implementation.
 - The previous saved transformation remains intact while a replacement is pending and whenever the replacement fails or is cancelled.
 - Replacement failure or cancellation also preserves the previous transformation's enablement and receipt unchanged.
 - The first release has no transformation history, branching, or chaining.
-- A saved transformation contains the transformed text, transformation instruction or preset parameters, AO3 work ID, source fingerprint, provider/model identifier, creation time, whether it is enabled, and an optional transformation receipt.
+- A saved transformation contains the transformed text, exact effective transformation instruction and guardrails, AO3 work ID, source fingerprint, provider/model identifier, creation time, whether it is enabled, and an optional transformation receipt.
 - Saved transformations do not expire automatically in the first release.
 - Reloading or revisiting the same page reapplies the saved transformation while that transformation is enabled.
 - The reader can disable a saved transformation without deleting it.
@@ -242,11 +293,15 @@ Deferred items require fresh evidence and requirements before implementation.
 
 ### Data portability
 
-- The first release provides a manual export of one versioned JSON backup containing transformations, their enablement and transformation receipts, instructions and preset parameters, non-secret provider configuration, and extension preferences.
+- The first release provides a manual export of one versioned JSON backup containing transformations, their enablement and transformation receipts, exact effective instructions and guardrails, User presets, non-secret provider configuration, and extension preferences.
 - API keys and other credentials are never included in a backup.
 - Restore validates the entire file and supported schema version before changing local data.
-- New backups use schema V2, including transformation enablement and optional receipts. V1 backups remain importable by defaulting each transformation to enabled with no receipt; unknown versions and malformed data are rejected without partial import.
-- Existing local V1 state is migrated with the same defaults before use, without deleting transformations or credentials.
+- New backups use schema V3, including transformation enablement, optional receipts, and a `userPresets` collection.
+- V1 and V2 backups remain importable. V1 defaults each transformation to enabled with no receipt; V1 and V2 default User presets to an empty collection. Unknown versions and malformed data are rejected without partial import.
+- Restore is transactional and replaces all backup-owned state, including User presets, only after the complete backup validates successfully. It does not merge presets or support preset-only import files in V1.
+- After validation and before mutation, restore shows the backup schema version plus transformation and User preset counts and states that current backup-owned data will be replaced. The reader must choose **Restore and replace** to proceed.
+- When a V1 or V2 backup is selected while current User presets exist, the confirmation explicitly warns that the older backup contains no User presets and continuing will remove the current ones.
+- Existing local V1 and V2 state is migrated with the same version-specific defaults before use, without deleting transformations or credentials.
 - Pricing is accepted only when model metadata explicitly declares USD per million tokens and supplies finite non-negative prompt and completion prices. The selected model metadata is refreshed when the popup opens; refresh failure makes cost unknown without blocking generation.
 - Accepted pricing snapshots record their retrieval time. V1 has no manual price entry and no provider-specific pricing interpretation outside NanoGPT's documented contract.
 - A valid restore replaces all existing non-credential CanonShifter data only after explicit reader confirmation; the first release does not merge or partially import backups.

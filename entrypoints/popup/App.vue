@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { browser } from 'wxt/browser';
-import type { GenerationSession, PageInfo } from '../../src/messages';
+import type { GenerationSession, PageInfo, PresetDraftOrigin } from '../../src/messages';
 import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
 import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
@@ -13,7 +13,7 @@ import {
   type TransformationGuardrails
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
-import { TRANSFORMATION_PRESETS } from '../../src/presets';
+import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, type UserPreset } from '../../src/presets';
 
 const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
@@ -33,6 +33,8 @@ const minLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent
 const maxLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
 const dialogueGuardrail = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
 const strictGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
+const userPresets = shallowRef<UserPreset[]>([]);
+const presetOrigin = shallowRef<PresetDraftOrigin>();
 
 function selectedGuardrails(): TransformationGuardrails {
   return normalizeTransformationGuardrails({
@@ -76,7 +78,15 @@ const providerOrigin = computed(() => {
 });
 const sourceVisible = computed(() => page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
 const generating = computed(() => session.value?.status === 'active');
-const controlsLocked = computed(() => generating.value || startingGeneration.value);
+const controlsLocked = computed(() => generating.value || startingGeneration.value || !draftReady.value);
+const presetValue = computed(() => presetOrigin.value ? `${presetOrigin.value.kind}:${presetOrigin.value.id}` : '');
+const presetModified = computed(() => Boolean(presetOrigin.value) && (
+  instruction.value !== presetOrigin.value?.instruction
+  || !sameGuardrails(selectedGuardrails(), presetOrigin.value.guardrails)
+));
+const draftHasManualChanges = computed(() => presetOrigin.value
+  ? presetModified.value
+  : Boolean(instruction.value.trim()) || !sameGuardrails(selectedGuardrails(), DEFAULT_TRANSFORMATION_GUARDRAILS));
 const elapsed = computed(() => session.value ? Math.max(0, Math.floor((now.value - session.value.startedAt) / 1000)) : 0);
 const progressText = computed(() => {
   if (!session.value) return '';
@@ -92,7 +102,7 @@ const progressText = computed(() => {
 });
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let draftTimer: ReturnType<typeof setTimeout> | undefined;
-let draftReady = false;
+const draftReady = ref(false);
 
 onMounted(async () => {
   const tab = await activeReaderTab();
@@ -130,12 +140,12 @@ onUnmounted(() => {
 });
 
 watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail], () => {
-  if (!draftReady || !tabId.value || !extracted.value || generating.value) return;
+  if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
     void browser.runtime.sendMessage({
       type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value?.workId,
-      instruction: instruction.value, guardrails: selectedGuardrails()
+      instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value
     });
   }, 300);
 });
@@ -190,6 +200,7 @@ async function generate(): Promise<void> {
       extraction: page.value.extraction,
       instruction: instruction.value.trim(),
       guardrails: selectedGuardrails(),
+      presetOrigin: presetOrigin.value,
       baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
       baselineHtml: page.value.displayHtml
     }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession } | undefined;
@@ -224,6 +235,7 @@ async function refreshGeneration(): Promise<void> {
   session.value = response?.session;
   if (session.value?.status === 'completed' && previousStatus !== 'completed') {
     instruction.value = '';
+    presetOrigin.value = undefined;
     await refreshPage().catch(() => undefined);
   }
 }
@@ -234,27 +246,33 @@ async function focusActiveTab(): Promise<void> {
 
 async function initializeEligiblePage(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
-  const [generation, draft] = await Promise.all([
+  const [generation, draft, retainedPresets] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ session: GenerationSession } | undefined>,
-    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails }>
+    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin }>,
+    browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>
   ]);
+  userPresets.value = retainedPresets ?? [];
   session.value = generation?.session;
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
+  presetOrigin.value = generation?.session?.presetOrigin ?? draft?.presetOrigin;
+  if (presetOrigin.value?.kind === 'user' && !userPresets.value.some(({ id }) => id === presetOrigin.value?.id)) {
+    presetOrigin.value = undefined;
+  }
   const restoredGuardrails = normalizeTransformationGuardrails(generation?.session?.guardrails ?? draft?.guardrails);
   aiChoosesLength.value = restoredGuardrails.length.aiChoice;
   maxLengthPercent.value = restoredGuardrails.length.maxPercent;
   minLengthPercent.value = restoredGuardrails.length.minPercent;
   dialogueGuardrail.value = restoredGuardrails.dialogue;
   strictGuardrail.value = restoredGuardrails.strict;
-  draftReady = true;
+  draftReady.value = true;
   if (!pollTimer) pollTimer = setInterval(() => { void refreshGeneration(); }, 500);
 }
 
 async function persistDraft(): Promise<void> {
-  if (!draftReady || !tabId.value || !extracted.value || generating.value) return;
+  if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   await browser.runtime.sendMessage({
     type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value.workId,
-    instruction: instruction.value, guardrails: selectedGuardrails()
+    instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value
   });
 }
 
@@ -310,16 +328,44 @@ async function toggleSource(event: Event): Promise<void> {
 
 function applyPreset(event: Event): void {
   const select = event.target as HTMLSelectElement;
-  const preset = TRANSFORMATION_PRESETS.find((candidate) => candidate.id === select.value);
-  if (preset) {
-    instruction.value = preset.instruction;
-    aiChoosesLength.value = preset.guardrails.length.aiChoice;
-    maxLengthPercent.value = preset.guardrails.length.maxPercent;
-    minLengthPercent.value = preset.guardrails.length.minPercent;
-    dialogueGuardrail.value = preset.guardrails.dialogue;
-    strictGuardrail.value = preset.guardrails.strict;
+  const [kind, id] = select.value.split(':') as ['builtin' | 'user', string];
+  const preset = kind === 'builtin'
+    ? TRANSFORMATION_PRESETS.find((candidate) => candidate.id === id)
+    : userPresets.value.find((candidate) => candidate.id === id);
+  if (!preset) { select.value = presetValue.value; return; }
+  if (draftHasManualChanges.value && !globalThis.confirm('Replace the modified instruction draft and guardrails with this preset?')) {
+    select.value = presetValue.value;
+    return;
   }
-  select.value = '';
+  instruction.value = preset.instruction;
+  aiChoosesLength.value = preset.guardrails.length.aiChoice;
+  maxLengthPercent.value = preset.guardrails.length.maxPercent;
+  minLengthPercent.value = preset.guardrails.length.minPercent;
+  dialogueGuardrail.value = preset.guardrails.dialogue;
+  strictGuardrail.value = preset.guardrails.strict;
+  presetOrigin.value = {
+    kind, id: preset.id, name: kind === 'builtin' ? (preset as typeof TRANSFORMATION_PRESETS[number]).label : (preset as UserPreset).name,
+    revision: kind === 'user' ? (preset as UserPreset).revision : undefined,
+    instruction: preset.instruction, guardrails: cloneGuardrails(preset.guardrails)
+  };
+}
+
+async function openPresetLibrary(mode: 'manage' | 'create' | 'update'): Promise<void> {
+  await persistDraft();
+  if (mode === 'manage') {
+    await browser.runtime.sendMessage({ type: 'open-preset-library', mode });
+    return;
+  }
+  const origin = presetOrigin.value;
+  await browser.runtime.sendMessage({
+    type: 'open-preset-library', mode,
+    ...(mode === 'update' && origin?.kind === 'user' ? { presetId: origin.id, expectedRevision: origin.revision } : {}),
+    input: {
+      name: mode === 'update' && origin?.kind === 'user' ? origin.name : '',
+      instruction: instruction.value,
+      guardrails: cloneGuardrails(selectedGuardrails())
+    }
+  });
 }
 
 async function deleteTransformation(): Promise<void> {
@@ -366,11 +412,17 @@ function usageText(usage: TokenUsage): string {
       <button v-if="page?.saved" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
       <label class="presets" for="transformation-preset">Preset
-        <select id="transformation-preset" data-testid="transformation-preset" :disabled="controlsLocked" @change="applyPreset">
-          <option value="">Choose a preset…</option>
-          <option v-for="preset in TRANSFORMATION_PRESETS" :key="preset.id" :value="preset.id">{{ preset.label }}</option>
+        <select id="transformation-preset" data-testid="transformation-preset" :value="presetValue" :disabled="controlsLocked" @change="applyPreset">
+          <option value="">Custom</option>
+          <optgroup label="Built-in">
+            <option v-for="preset in TRANSFORMATION_PRESETS" :key="preset.id" :value="`builtin:${preset.id}`">{{ preset.label }}</option>
+          </optgroup>
+          <optgroup v-if="userPresets.length" label="Yours">
+            <option v-for="preset in userPresets" :key="preset.id" :value="`user:${preset.id}`">{{ preset.name }}</option>
+          </optgroup>
         </select>
       </label>
+      <div class="preset-meta"><span>{{ presetOrigin?.name || 'Custom' }}<span v-if="presetModified"> · Modified</span></span><span class="preset-actions"><button v-if="instruction.trim()" data-testid="save-as-preset" :disabled="controlsLocked" @click="openPresetLibrary('create')">Save as preset…</button><button v-if="presetOrigin?.kind === 'user' && presetModified" data-testid="update-preset" :disabled="controlsLocked" @click="openPresetLibrary('update')">Update preset…</button><button data-testid="manage-presets" :disabled="controlsLocked" @click="openPresetLibrary('manage')">Manage presets…</button></span></div>
       <label for="instruction">Transformation instruction</label>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <fieldset class="guardrails" :disabled="controlsLocked">
@@ -420,5 +472,5 @@ function usageText(usage: TokenUsage): string {
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .preset-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; color: #63584e; font-size: .85rem; } .preset-actions { display: flex; flex-wrap: wrap; gap: .35rem; } .preset-actions button { padding: .25rem .4rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>

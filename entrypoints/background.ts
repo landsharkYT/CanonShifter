@@ -5,10 +5,11 @@ import { createGenerationSessionService, type StoredGeneration } from '../src/ge
 import { createBrowserSessionStore, createBrowserStore } from '../src/platform/browser-store';
 import { isNanoGptEndpoint, OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
 import { createRetentionService } from '../src/retention/service';
-import { buildTransformationRequest, estimateTransformationBudget, validatePartialTransformation, validateTransformation } from '../src/transformation/service';
+import { buildTransformationRequest, estimateTransformationBudget, normalizeTransformationGuardrails, validatePartialTransformation, validateTransformation } from '../src/transformation/service';
 
 const retention = createRetentionService(createBrowserStore());
 const generationSessions = createGenerationSessionService(createBrowserSessionStore());
+const sessionStore = createBrowserSessionStore();
 const HARD_LIMIT_MS = 30 * 60 * 1000;
 const SNAPSHOT_INTERVAL_MS = 250;
 const PAUSE_ABORT_MESSAGE = 'Transformation stopped because CanonShifter was paused.';
@@ -17,6 +18,8 @@ let active: { controller: AbortController; generation: StoredGeneration } | unde
 let startup: Promise<void> = Promise.resolve();
 const discardedSessions = new Set<string>();
 let selectedModelAvailable = true;
+let presetMutationInFlight = 0;
+let generationStarting = false;
 
 export default defineBackground(() => {
   startup = recoverInterruptedGeneration();
@@ -51,6 +54,13 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     }
     case 'get-preferences': return retention.preferences();
     case 'get-diagnostics': return retention.diagnostics();
+    case 'list-user-presets': return retention.userPresets();
+    case 'get-preset-library-status': return { locked: Boolean(active) || generationStarting };
+    case 'create-user-preset': return withPresetMutation(() => retention.createUserPreset(message.input));
+    case 'update-user-preset': return withPresetMutation(() => retention.updateUserPreset(message.id, message.expectedRevision, message.input));
+    case 'delete-user-preset': return { deleted: await withPresetMutation(() => retention.deleteUserPreset(message.id)) };
+    case 'open-preset-library': return openPresetLibrary(message);
+    case 'consume-preset-library-handoff': return consumePresetLibraryHandoff(message.token);
     case 'acknowledge-onboarding': await retention.setOnboarded(true); return { ok: true };
     case 'verify-and-save-provider': return verifyAndSaveProvider(message.provider);
     case 'clear-provider-credential': {
@@ -91,21 +101,21 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       return { ok: true, record: updated };
     }
     case 'export-backup': return retention.exportBackup();
-    case 'restore-backup': {
-      const previous = await retention.provider();
-      await retention.restore(message.raw, async (restored) => {
+    case 'inspect-backup': return retention.inspectBackup(message.raw);
+    case 'restore-backup': return withPresetMutation(async () => {
+      await retention.restore(message.raw, async (restored, previous) => {
         if (previous && (!restored || providerOriginPattern(previous.baseUrl) !== providerOriginPattern(restored.baseUrl))) {
           await revokeProviderOrigin(previous.baseUrl);
         }
       });
       return { ok: true };
-    }
-    case 'clear-data': {
+    }, 'Backup restore is locked while a transformation is active.');
+    case 'clear-data': return withPresetMutation(async () => {
       const provider = await retention.provider();
       if (provider) await revokeProviderOrigin(provider.baseUrl);
       await retention.clearAll();
       return { ok: true };
-    }
+    }, 'Data deletion is locked while a transformation is active.');
     case 'set-paused': return setPaused(message.paused);
     case 'transform': return startTransformation(message);
     case 'cancel-transformation':
@@ -114,7 +124,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-generation-session': return generationFor(message.tabId, message.workId);
     case 'get-instruction-draft': return generationSessions.draft(message.tabId, message.workId);
     case 'save-instruction-draft':
-      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails);
+      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin);
       return { ok: true };
     case 'focus-generation-tab':
       if (active) await browser.tabs.update(active.generation.session.tabId, { active: true });
@@ -126,6 +136,17 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
 
 async function startTransformation(message: Extract<RuntimeMessage, { type: 'transform' }>): Promise<{ ok: true; session: GenerationSession } | { ok: false; error: string; active?: GenerationSession }> {
   if (active) return { ok: false, error: `A transformation is already active for work ${active.generation.session.workId}.`, active: active.generation.session };
+  if (generationStarting) return { ok: false, error: 'A transformation is already starting.' };
+  if (presetMutationInFlight) return { ok: false, error: 'A preset change is still being saved. Retry generation in a moment.' };
+  generationStarting = true;
+  try {
+    return await beginTransformation(message);
+  } finally {
+    generationStarting = false;
+  }
+}
+
+async function beginTransformation(message: Extract<RuntimeMessage, { type: 'transform' }>): Promise<{ ok: true; session: GenerationSession } | { ok: false; error: string }> {
   const providerSettings = await retention.provider();
   if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
   if (!selectedModelAvailable) return { ok: false, error: 'The selected model is unavailable. Reselect and test a model first.' };
@@ -157,6 +178,7 @@ async function startTransformation(message: Extract<RuntimeMessage, { type: 'tra
     workId: message.extraction.workId,
     instruction: message.instruction,
     guardrails: message.guardrails,
+    presetOrigin: message.presetOrigin,
     phase: 'sending',
     status: 'active',
     startedAt: now,
@@ -180,6 +202,38 @@ async function startTransformation(message: Extract<RuntimeMessage, { type: 'tra
   }
   void runTransformation(message, providerSettings, maxOutputTokens, controller, generation);
   return { ok: true, session };
+}
+
+async function withPresetMutation<T>(operation: () => Promise<T>, lockedMessage = 'Presets are locked while a transformation is active.'): Promise<T> {
+  if (active || generationStarting) throw new Error(lockedMessage);
+  presetMutationInFlight += 1;
+  try {
+    return await operation();
+  } finally {
+    presetMutationInFlight -= 1;
+  }
+}
+
+async function openPresetLibrary(message: Extract<RuntimeMessage, { type: 'open-preset-library' }>): Promise<{ ok: true }> {
+  let url = (browser.runtime as unknown as { getURL(path: string): string }).getURL('/presets.html');
+  if (message.mode !== 'manage') {
+    if (!message.input) throw new Error('Preset draft data is required.');
+    const token = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+    await sessionStore.set(`canonshifter-preset-handoff:${token}`, {
+      mode: message.mode, input: message.input, presetId: message.presetId, expectedRevision: message.expectedRevision
+    });
+    url += `?handoff=${encodeURIComponent(token)}`;
+  }
+  await browser.tabs.create({ url });
+  return { ok: true };
+}
+
+async function consumePresetLibraryHandoff(token?: string): Promise<unknown> {
+  if (!token || !/^[a-zA-Z0-9._-]{1,128}$/u.test(token)) return undefined;
+  const key = `canonshifter-preset-handoff:${token}`;
+  const handoff = await sessionStore.get<unknown>(key);
+  await sessionStore.remove(key);
+  return handoff;
 }
 
 async function runTransformation(
@@ -244,6 +298,7 @@ async function runTransformation(
       sourceFingerprint: message.extraction.fingerprint,
       transformedHtml: validated.html,
       instruction: message.instruction,
+      guardrails: normalizeTransformationGuardrails(message.guardrails),
       provider: providerSettings.providerName ?? 'Custom OpenAI-compatible provider',
       model: providerSettings.model,
       createdAt: new Date().toISOString(),

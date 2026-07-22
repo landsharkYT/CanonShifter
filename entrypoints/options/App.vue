@@ -2,7 +2,8 @@
 import { onMounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
 import { isNanoGptEndpoint, providerOriginPattern, type ProviderModel } from '../../src/provider/client';
-import type { DiagnosticRecord } from '../../src/retention/service';
+import type { BackupSummary, DiagnosticRecord } from '../../src/retention/service';
+import type { UserPreset } from '../../src/presets';
 
 const baseUrl = ref('https://nano-gpt.com/api/v1');
 const apiKey = ref('');
@@ -93,15 +94,43 @@ async function exportBackup(): Promise<void> {
 
 async function importBackup(event: Event): Promise<void> {
   const file = (event.target as HTMLInputElement).files?.[0];
-  if (!file || !confirm('Restore will replace existing non-credential CanonShifter data. Continue?')) return;
-  try { await browser.runtime.sendMessage({ type: 'restore-backup', raw: await file.text() }); message.value = 'Backup restored.'; }
-  catch (error) { message.value = error instanceof Error ? error.message : 'Restore failed.'; }
+  if (!file) return;
+  try {
+    const raw = await file.text();
+    const [summary, currentPresets] = await Promise.all([
+      browser.runtime.sendMessage({ type: 'inspect-backup', raw }) as Promise<BackupSummary>,
+      browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[]>
+    ]);
+    const warning = summary.version < 3 && currentPresets.length
+      ? `\n\nThis older backup contains no User presets and will remove your ${currentPresets.length} current User preset${currentPresets.length === 1 ? '' : 's'}.`
+      : '';
+    const confirmed = confirm([
+      `Schema V${summary.version} · ${summary.transformations} transformations · ${summary.userPresets} User presets`,
+      '',
+      'Restore will replace all current non-credential CanonShifter data.',
+      warning,
+      '',
+      'Choose OK to Restore and replace.'
+    ].join('\n'));
+    if (!confirmed) return;
+    await browser.runtime.sendMessage({ type: 'restore-backup', raw });
+    message.value = 'Backup restored.';
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : 'Restore failed.';
+  } finally {
+    if (restoring.value) restoring.value.value = '';
+  }
 }
 
 async function clearData(): Promise<void> {
   if (!confirm('Delete all CanonShifter data, including the saved provider credential?')) return;
-  await browser.runtime.sendMessage({ type: 'clear-data' });
-  apiKey.value = ''; message.value = 'All CanonShifter data was deleted.';
+  try {
+    await browser.runtime.sendMessage({ type: 'clear-data' });
+    apiKey.value = '';
+    message.value = 'All CanonShifter data was deleted.';
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : 'Data deletion failed.';
+  }
 }
 
 async function clearApiKey(): Promise<void> {
