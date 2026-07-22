@@ -22,8 +22,12 @@ export function evidencePolicyErrors(report) {
   if (report.tools?.node !== '24.18.0' || report.tools?.npm !== '11.16.0') errors.push('A passed report requires Node 24.18.0 and npm 11.16.0.');
   const artifacts = Array.isArray(report.artifacts) ? report.artifacts : [];
   if (artifacts.some((artifact) => /^0{64}$/u.test(artifact?.sha256 ?? ''))) errors.push('A passed report requires real artifact hashes.');
-  const artifactKinds = artifacts.map((artifact) => artifact?.path?.match(/^\.output\/canonshifter-[a-z\d.-]+-(firefox|sources)\.zip$/u)?.[1]);
-  if (artifacts.length !== 2 || !artifactKinds.includes('firefox') || !artifactKinds.includes('sources')) errors.push('A passed report requires the paired CanonShifter Firefox and source archives.');
+  const hasCandidate = artifacts.some((artifact) => /^\.output\/canonshifter-[a-z\d.-]+-firefox\.zip$/u.test(artifact?.path ?? ''));
+  const hasSources = artifacts.some((artifact) => /^\.output\/canonshifter-[a-z\d.-]+-sources\.zip$/u.test(artifact?.path ?? ''));
+  const hasLab = artifacts.some((artifact) => /^\.output\/evidence-lab\/canonshifter-[a-z\d.-]+-firefox\.zip$/u.test(artifact?.path ?? ''));
+  const hasLabSources = artifacts.some((artifact) => /^\.output\/evidence-lab\/canonshifter-[a-z\d.-]+-sources\.zip$/u.test(artifact?.path ?? ''));
+  const hasFixtures = artifacts.some((artifact) => artifact?.path === '.evidence/stories/manifest.json');
+  if (!hasCandidate || !hasSources || !hasLab || !hasLabSources || !hasFixtures) errors.push('A passed report requires the publish candidate, paired sources, Evidence Lab, paired Lab sources, and synthetic fixture artifacts.');
   const firefox = Array.isArray(report.firefox) ? report.firefox : [];
   const esr = firefox.find((entry) => entry?.channel === '140-esr' && entry.status === 'passed');
   const stable = firefox.find((entry) => entry?.channel === 'stable' && entry.status === 'passed');
@@ -38,6 +42,11 @@ export function evidencePolicyErrors(report) {
   }
   const works = live.works ?? [];
   const presetChecks = live.presetChecks ?? [];
+  const publicSmoke = live.publicAo3Smoke;
+  if (publicSmoke?.outcome !== 'passed' || !(publicSmoke?.chapterCount >= 2)
+    || !(publicSmoke?.promptTokens > 0) || !(publicSmoke?.completionTokens > 0) || !(publicSmoke?.chargeUsd > 0)) {
+    errors.push('The exact publish candidate requires one paid public AO3 smoke test covering at least two chapters.');
+  }
   if (new Set(works.map((check) => check?.workId)).size < 5) errors.push('The live matrix requires five distinct work IDs.');
   for (const check of [...works, ...presetChecks]) {
     if (check?.outcome !== 'passed') errors.push(`Live check for work ${check?.workId ?? 'unknown'} did not pass.`);
@@ -82,7 +91,7 @@ export function evidencePolicyErrors(report) {
       errors.push(`${example?.scenario ?? 'Sectioned example'} has an invalid ordered saved call sequence.`);
     }
   }
-  const recordedCharge = [...works, ...presetChecks, ...examples].reduce((total, check) => total + (check?.chargeUsd ?? 0), 0);
+  const recordedCharge = [...works, ...presetChecks, ...examples, publicSmoke].reduce((total, check) => total + (check?.chargeUsd ?? 0), 0);
   if (Math.abs(recordedCharge - live.aggregateChargeUsd) > .000001) errors.push('The aggregate provider charge does not equal the recorded paid-run charges.');
   if ((report.acceptedCosmeticDefects ?? []).some((defect) => !defect?.nonMisleading || !defect?.workaround)) errors.push('Every cosmetic defect requires a workaround and non-misleading determination.');
   return [...new Set(errors)];

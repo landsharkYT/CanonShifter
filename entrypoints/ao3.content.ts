@@ -8,17 +8,19 @@ import type { SavedTransformation } from '../src/retention/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../src/storage/story-data';
 
 declare const __CANONSHIFTER_E2E__: boolean;
+declare const __CANONSHIFTER_EVIDENCE_FIXTURES__: boolean;
+const localFixturesEnabled = __CANONSHIFTER_E2E__ || __CANONSHIFTER_EVIDENCE_FIXTURES__;
 
 export default defineContentScript({
   matches: [
     'https://archiveofourown.org/works/*',
-    ...(__CANONSHIFTER_E2E__ ? ['http://127.0.0.1/works/*'] : [])
+    ...(localFixturesEnabled ? ['http://127.0.0.1/works/*'] : [])
   ],
   main: async (ctx) => {
     const extraction = await extractAo3Work(
       document,
       location.href,
-      __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
+      localFixturesEnabled ? ['archiveofourown.org', '127.0.0.1'] : undefined
     );
     if (extraction.status !== 'eligible') {
       const listener = (message: RuntimeMessage) => message.type === 'page-info'
@@ -340,7 +342,7 @@ export default defineContentScript({
     async function prepareRangeSnapshot(): Promise<{ snapshot: import('../src/range/service').ChapteredWorkSnapshot; currentChapterId: string }> {
       const entire = await acquireAo3EntireWork(
         workId, location.href, globalThis.fetch.bind(globalThis),
-        __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
+        localFixturesEnabled ? ['archiveofourown.org', '127.0.0.1'] : undefined
       );
       if (entire.status !== 'eligible') throw new Error('CanonShifter could not read AO3 Entire Work view.');
       return { snapshot: toChapteredWorkSnapshot(entire), currentChapterId };
@@ -349,7 +351,7 @@ export default defineContentScript({
     async function prepareExportSnapshot(): Promise<{ snapshot: import('../src/export/reading').ExportSnapshot; currentChapterId: string }> {
       const entire = await acquireAo3EntireWork(
         workId, location.href, globalThis.fetch.bind(globalThis),
-        __CANONSHIFTER_E2E__ ? ['archiveofourown.org', '127.0.0.1'] : undefined
+        localFixturesEnabled ? ['archiveofourown.org', '127.0.0.1'] : undefined
       );
       if (entire.status !== 'eligible' || !entire.exportSnapshot) throw new Error('CanonShifter could not prepare this work for export.');
       return { snapshot: entire.exportSnapshot, currentChapterId };

@@ -30,6 +30,8 @@ import {
 } from '../src/export/reading';
 
 declare const __CANONSHIFTER_E2E__: boolean;
+declare const __CANONSHIFTER_EVIDENCE_FIXTURES__: boolean;
+const localFixturesEnabled = __CANONSHIFTER_E2E__ || __CANONSHIFTER_EVIDENCE_FIXTURES__;
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
 const retention = createRetentionService(createBrowserStore());
@@ -1106,7 +1108,7 @@ async function recoverInterruptedGeneration(): Promise<void> {
 
 async function notifyAo3Tabs(message: RuntimeMessage, excludeTabId?: number): Promise<void> {
   const tabs = await browser.tabs.query({
-    url: __CANONSHIFTER_E2E__ ? ['https://archiveofourown.org/*', 'http://127.0.0.1/*'] : 'https://archiveofourown.org/*'
+    url: localFixturesEnabled ? ['https://archiveofourown.org/*', 'http://127.0.0.1/*'] : 'https://archiveofourown.org/*'
   });
   await Promise.all(tabs.flatMap((tab) => tab.id && tab.id !== excludeTabId ? [browser.tabs.sendMessage(tab.id, message).catch(() => undefined)] : []));
 }

@@ -7,7 +7,9 @@
   "tools": { "node": "unknown", "npm": "unknown", "typescript": "unknown", "wxt": "unknown", "webExt": "unknown" },
   "artifacts": [
     { "path": ".output/canonshifter-0.1.0-firefox.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
-    { "path": ".output/canonshifter-0.1.0-sources.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
+    { "path": ".output/canonshifter-0.1.0-sources.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+    { "path": ".output/evidence-lab/canonshifter-0.1.0-firefox.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" },
+    { "path": ".output/evidence-lab/canonshifter-0.1.0-sources.zip", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
   ],
   "automated": [
     { "name": "npm run verify", "status": "not-run" },
@@ -24,6 +26,7 @@
     "providerRoute": "NanoGPT MiMo route",
     "model": "replace-with-exact-model-id",
     "aggregateChargeUsd": 0,
+    "publicAo3Smoke": { "workId": "1", "chapterCount": 2, "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
     "works": [
       { "workId": "1", "preset": "replace", "includeTags": false, "scope": "current-chapter", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },
       { "workId": "2", "preset": "replace", "includeTags": false, "scope": "range", "outcome": "provider-failure", "promptTokens": 0, "completionTokens": 0, "chargeUsd": 0 },

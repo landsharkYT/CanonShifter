@@ -4,10 +4,12 @@ import { execFileSync } from 'node:child_process';
 
 const isE2eBuild = process.env.CANONSHIFTER_E2E === '1';
 const sectionedGenerationEnabled = process.env.CANONSHIFTER_SECTIONED_GENERATION === '1';
+const evidenceFixturesEnabled = process.env.CANONSHIFTER_EVIDENCE_FIXTURES === '1';
+const localFixturesEnabled = isE2eBuild || evidenceFixturesEnabled;
 const buildCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 
 export default defineConfig({
-  outDir: isE2eBuild ? '.output/e2e' : '.output',
+  outDir: isE2eBuild ? '.output/e2e' : evidenceFixturesEnabled ? '.output/evidence-lab' : '.output',
   manifestVersion: 3,
   modules: ['@wxt-dev/module-vue'],
   manifest: {
@@ -16,7 +18,7 @@ export default defineConfig({
     permissions: ['storage', 'unlimitedStorage'],
     host_permissions: [
       'https://archiveofourown.org/*',
-      ...(isE2eBuild ? ['http://127.0.0.1/*'] : [])
+      ...(localFixturesEnabled ? ['http://127.0.0.1/*'] : [])
     ],
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     incognito: 'not_allowed',
@@ -36,6 +38,7 @@ export default defineConfig({
   vite: () => ({
     define: {
       __CANONSHIFTER_E2E__: JSON.stringify(isE2eBuild),
+      __CANONSHIFTER_EVIDENCE_FIXTURES__: JSON.stringify(evidenceFixturesEnabled),
       __CANONSHIFTER_SECTIONED_GENERATION__: JSON.stringify(sectionedGenerationEnabled)
     },
     plugins: [bundleInventory()]
@@ -65,7 +68,7 @@ function bundleInventory(): Plugin {
       this.emitFile({
         type: 'asset',
         fileName: 'canonshifter-build.json',
-        source: `${JSON.stringify({ schemaVersion: 1, sectionedGenerationEnabled, buildCommit }, null, 2)}\n`
+        source: `${JSON.stringify({ schemaVersion: 1, sectionedGenerationEnabled, evidenceFixturesEnabled, buildCommit }, null, 2)}\n`
       });
     }
   };

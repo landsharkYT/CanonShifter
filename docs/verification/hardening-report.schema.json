@@ -45,13 +45,23 @@
     },
     "live": {
       "type": "object", "additionalProperties": false,
-      "required": ["approvedBudgetUsd", "providerRoute", "model", "aggregateChargeUsd", "works", "presetChecks", "sectionedExamples"],
+      "required": ["approvedBudgetUsd", "providerRoute", "model", "aggregateChargeUsd", "works", "presetChecks", "sectionedExamples", "publicAo3Smoke"],
       "properties": {
         "approvedBudgetUsd": { "const": 10 }, "providerRoute": { "type": "string", "minLength": 1 }, "model": { "type": "string", "minLength": 1 },
         "aggregateChargeUsd": { "type": "number", "minimum": 0, "maximum": 10 },
         "works": { "type": "array", "minItems": 5, "items": { "$ref": "#/$defs/liveCheck" } },
         "presetChecks": { "type": "array", "minItems": 22, "items": { "$ref": "#/$defs/liveCheck" } },
-        "sectionedExamples": { "type": "array", "minItems": 3, "items": { "$ref": "#/$defs/sectionedCheck" } }
+        "sectionedExamples": { "type": "array", "minItems": 3, "items": { "$ref": "#/$defs/sectionedCheck" } },
+        "publicAo3Smoke": {
+          "type": "object", "additionalProperties": false,
+          "required": ["workId", "chapterCount", "outcome", "promptTokens", "completionTokens", "chargeUsd"],
+          "properties": {
+            "workId": { "type": "string", "pattern": "^\\d{1,32}$" }, "chapterCount": { "type": "integer", "minimum": 2 },
+            "outcome": { "enum": ["passed", "continuity-damage", "output-format-violation", "prompt-artifact", "provider-failure"] },
+            "promptTokens": { "type": "integer", "minimum": 0 }, "completionTokens": { "type": "integer", "minimum": 0 },
+            "chargeUsd": { "type": "number", "minimum": 0 }
+          }
+        }
       }
     },
     "acceptedCosmeticDefects": {

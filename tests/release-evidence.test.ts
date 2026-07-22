@@ -15,7 +15,10 @@ function report() {
     tools: { node: '24.18.0', npm: '11.16.0', typescript: '5.8.3', wxt: '0.20.27', webExt: '10.5.0' },
     artifacts: [
       { path: '.output/canonshifter-0.1.0-firefox.zip', sha256: 'b'.repeat(64) },
-      { path: '.output/canonshifter-0.1.0-sources.zip', sha256: 'c'.repeat(64) }
+      { path: '.output/canonshifter-0.1.0-sources.zip', sha256: 'c'.repeat(64) },
+      { path: '.output/evidence-lab/canonshifter-0.1.0-firefox.zip', sha256: 'd'.repeat(64) },
+      { path: '.output/evidence-lab/canonshifter-0.1.0-sources.zip', sha256: 'f'.repeat(64) },
+      { path: '.evidence/stories/manifest.json', sha256: 'e'.repeat(64) }
     ],
     firefox: [
       { channel: '140-esr', version: '140.0.4esr', status: 'passed' },
@@ -24,7 +27,8 @@ function report() {
     automated: [{ name: 'full verification', status: 'passed' }],
     live: {
       approvedBudgetUsd: 10,
-      aggregateChargeUsd: 3.3,
+      aggregateChargeUsd: 3.4,
+      publicAo3Smoke: { workId: '999', chapterCount: 2, outcome: 'passed', promptTokens: 100, completionTokens: 50, chargeUsd: .1 },
       works: Array.from({ length: 5 }, (_, index) => ({ workId: String(index + 1), outcome: 'passed', promptTokens: 100, completionTokens: 50, chargeUsd: .1 })),
       presetChecks: presets.flatMap((preset) => [false, true].map((includeTags, index) => ({ workId: String(index + 1), preset, includeTags, outcome: 'passed', promptTokens: 100, completionTokens: 50, chargeUsd: .1 }))),
       sectionedExamples: ['restart-resume', 'targeted-seam-repair', 'smaller-section-retry'].map((scenario, index) => ({
