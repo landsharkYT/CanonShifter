@@ -33,7 +33,7 @@
     "@vue/test-utils": "^2.4.6",
     "@wxt-dev/module-vue": "^1.0.0",
     "axe-core": "^4.12.1",
-    "eslint": "^9.39.5",
+    "eslint": "^10.7.0",
     "eslint-plugin-vue": "^10.10.0",
     "jsdom": "^26.0.0",
     "selenium-webdriver": "^4.46.0",
