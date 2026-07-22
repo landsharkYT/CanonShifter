@@ -18,6 +18,7 @@ const eligiblePage = {
     status: 'eligible',
     workId: '12345',
     currentChapterId: 'work-12345',
+    tagContext: { groups: [{ label: 'Relationships', values: ['Found Family'] }, { label: 'Characters', values: ['Alice'] }] },
     sourceText: 'Story text.',
     modelText: 'Story text.',
     fingerprint: 'a'.repeat(64),
@@ -220,6 +221,9 @@ describe('reader popup', () => {
       'Tense synchronizer',
       'Low-stakes pacing balancer',
       'Sensory dilation',
+      'Strengthen a tag',
+      'Add a tag',
+      'Remove a tag',
       'My cleanup'
     ]);
     expect(menu.findAll('optgroup').map((group) => group.attributes('label'))).toEqual(['Built-in', 'Yours']);
@@ -257,6 +261,40 @@ describe('reader popup', () => {
     expect(wrapper.text()).toContain('Modified');
     expect(wrapper.find('[data-testid="update-preset"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="save-as-preset"]').exists()).toBe(true);
+  });
+
+  it('shows supported Tag context, restores the explicit draft choice, and sends it with the request', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: 'Polish.', includeTagContext: true };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false, provider: { baseUrl: 'https://provider.example/v1', model: 'model', contextLimit: 100_000 } };
+      if (message.type === 'transform') return { ok: true, session: { id: 's', tabId: 7, workId: '12345', instruction: 'Polish.', phase: 'sending', status: 'active', startedAt: 1, updatedAt: 1, characterCount: 0, includeTagContext: true } };
+      return undefined;
+    });
+    const wrapper = mount(App); await flushPromises();
+    const checkbox = wrapper.get<HTMLInputElement>('[data-testid="include-tag-context"]');
+    expect(checkbox.element.checked).toBe(true);
+    expect(checkbox.element.disabled).toBe(false);
+    expect(wrapper.text()).toContain('2 tags included');
+    expect(wrapper.text()).toContain('The work’s tags will be sent to your AI provider along with the chapter.');
+    await wrapper.get('.primary').trigger('click'); await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'transform', includeTagContext: true }));
+  });
+
+  it('disables Tag context with distinct unsupported and empty-work explanations', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://example.test/works/12345' }]);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => message.type === 'get-preferences' ? { paused: false, notesHidden: false } : message.type === 'get-instruction-draft' ? { instruction: '' } : undefined);
+    browserMock.tabs.sendMessage.mockResolvedValue({ ...eligiblePage, extraction: { ...eligiblePage.extraction, tagContext: undefined } });
+    const unsupported = mount(App); await flushPromises();
+    expect(unsupported.get('[data-testid="tag-context-control"]').attributes('title')).toBe('This site does not provide supported tags for transformation context.');
+    unsupported.unmount();
+
+    browserMock.tabs.sendMessage.mockResolvedValue({ ...eligiblePage, extraction: { ...eligiblePage.extraction, tagContext: { groups: [] } } });
+    const empty = mount(App); await flushPromises();
+    expect(empty.get('[data-testid="tag-context-control"]').attributes('title')).toBe('No supported tags are available for this work.');
   });
 
   it('requires a content category before running the softening preset', async () => {

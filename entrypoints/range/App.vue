@@ -6,6 +6,7 @@ import { chapterPlanningTokens, continuityPlanningInputBudget, partitionContinui
 import type { ProviderSettings } from '../../src/retention/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../../src/storage/story-data';
 import { MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES } from '../../src/storage/story-data';
+import { tagCount } from '../../src/tag-context';
 import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
   MAX_LENGTH_PERCENT,
@@ -36,6 +37,7 @@ const endIndex = ref(0);
 const instruction = ref('');
 const verifyAdherence = ref(true);
 const contextBasis = ref<'current-reading' | 'published-source'>('current-reading');
+const includeTagContext = ref(false);
 const aiChoice = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.aiChoice);
 const minPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent);
 const maxPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
@@ -48,7 +50,7 @@ const spendingCapUsd = ref<number>();
 const unknownPricingAcknowledged = ref(false);
 const now = ref(Date.now());
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
-const instructionValidationError = computed(() => instructionIssue.value === 'softening-category-required'
+const instructionValidationError = computed(() => instructionIssue.value
   ? transformationInstructionError(instruction.value)
   : undefined);
 let clock: ReturnType<typeof setInterval> | undefined;
@@ -61,6 +63,15 @@ const workLabel = computed(() => {
   return `AO3 work ${snapshot.workId}${title} * ${snapshot.chapters.length} chapters`;
 });
 const selected = computed(() => chapters.value.slice(startIndex.value, endIndex.value + 1));
+const displayedTagContext = computed(() => job.value?.tagContext ?? workspace.value?.snapshot.tagContext);
+const availableTagCount = computed(() => tagCount(displayedTagContext.value));
+const tagContextSupported = computed(() => displayedTagContext.value !== undefined);
+const tagContextAvailable = computed(() => tagContextSupported.value && availableTagCount.value > 0);
+const tagContextTooltip = computed(() => !tagContextSupported.value
+  ? 'This site does not provide supported tags for transformation context.'
+  : availableTagCount.value === 0
+    ? 'No supported tags are available for this work.'
+    : 'The work’s tags will be sent to your AI provider along with the chapter.');
 const historyAvailable = computed(() => {
   const counts = new Map<string, number>();
   for (const version of workspace.value?.versions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
@@ -94,7 +105,8 @@ const budgets = computed(() => {
     model: provider.model,
     contextLimit: provider.contextLimit,
     maximumOutputTokens: provider.maxOutputTokens,
-    guardrails: guardrails.value
+    guardrails: guardrails.value,
+    tagContext: includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined
   }));
 });
 const sourceTokens = computed(() => selected.value.reduce((total, chapter) => total + Math.ceil(transformationBase(chapter).length / 4), 0));
@@ -132,7 +144,14 @@ const chargeRange = computed(() => {
   return { minimum: cost(minimumInput, minimumOutput), maximum: cost(minimumInput + repairInput, minimumOutput + repairOutput) };
 });
 const maximumCharge = computed(() => chargeRange.value?.maximum);
-const snapshotBytes = computed(() => new TextEncoder().encode(JSON.stringify(workspace.value?.snapshot ?? {})).byteLength);
+const snapshotBytes = computed(() => {
+  const snapshot = workspace.value?.snapshot;
+  if (!snapshot) return 0;
+  const retainedSnapshot = includeTagContext.value
+    ? snapshot
+    : { workId: snapshot.workId, workTitle: snapshot.workTitle, acquiredAt: snapshot.acquiredAt, chapters: snapshot.chapters };
+  return new TextEncoder().encode(JSON.stringify(retainedSnapshot)).byteLength;
+});
 const estimatedStorageBytes = computed(() => reservedOutput.value * 4 + selected.value.length * 4_096);
 const storageBlocked = computed(() => {
   const storage = workspace.value?.storage;
@@ -184,6 +203,7 @@ onMounted(async () => {
   startIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.startChapterId)) : current;
   endIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.endChapterId)) : current;
   if (state.job) {
+    includeTagContext.value = Boolean(state.job.tagContext);
     instruction.value = state.job.instruction;
     verifyAdherence.value = state.job.verifyAdherence;
     contextBasis.value = state.job.contextBasis;
@@ -235,6 +255,7 @@ async function start(): Promise<void> {
     const startChapterId = chapters.value[startIndex.value]!.chapterId;
     const endChapterId = chapters.value[endIndex.value]!.chapterId;
     const snapshot = await acquireFreshSnapshot();
+    if (tagCount(snapshot.tagContext) === 0) includeTagContext.value = false;
     if (!snapshot.chapters.some(({ chapterId }) => chapterId === startChapterId)
       || !snapshot.chapters.some(({ chapterId }) => chapterId === endChapterId)) {
       throw new Error('The selected AO3 chapter range changed. Review the fresh chapter list and try again.');
@@ -244,8 +265,9 @@ async function start(): Promise<void> {
       startChapterId,
       endChapterId,
       instruction: instruction.value.trim(), guardrails: guardrails.value,
-      verifyAdherence: verifyAdherence.value, contextBasis: contextBasis.value
-      , spendingCapUsd: workspace.value.provider?.pricing ? spendingCapUsd.value : undefined,
+      verifyAdherence: verifyAdherence.value, contextBasis: contextBasis.value,
+      includeTagContext: includeTagContext.value,
+      spendingCapUsd: workspace.value.provider?.pricing ? spendingCapUsd.value : undefined,
       unknownPricingAcknowledged: workspace.value.provider?.pricing ? undefined : unknownPricingAcknowledged.value
     }) as { ok: boolean; error?: string; job?: RangeJob };
     if (!response?.ok || !response.job) throw new Error(response?.error ?? 'The range job did not start.');
@@ -371,9 +393,10 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
         </fieldset>
         <fieldset :disabled="frozen">
           <legend>Context and adherence</legend><label><input v-model="verifyAdherence" type="checkbox"> Verify adherence (up to one repair)</label><label>Prior context<select v-model="contextBasis"><option value="current-reading">Current reading</option><option value="published-source">Published source only</option></select></label>
+          <span :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="frozen || !tagContextAvailable"> Include tags in context</label><small v-if="tagContextAvailable">{{ availableTagCount }} tags {{ includeTagContext ? 'included' : 'available' }} · {{ tagContextTooltip }}</small></span>
         </fieldset>
       </section>
-      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} additional retained history</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">At least one selected chapter exceeds the configured model capacity.</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
+      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} additional retained history</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">{{ includeTagContext ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.' : 'At least one selected chapter exceeds the configured model capacity.' }}</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
       <section v-if="job" aria-labelledby="progress-heading"><h2 id="progress-heading">Job</h2><p role="status" aria-live="polite">{{ job.status }} · {{ progress }}</p><details v-if="job.continuityBrief || job.styleProfile"><summary>Continuity and style plan</summary><h3>Continuity brief</h3><pre>{{ job.continuityBrief }}</pre><h3>Style profile</h3><pre>{{ job.styleProfile }}</pre></details></section>
       <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate</summary><iframe class="preview" sandbox="" title="Candidate chapter preview" :srcdoc="needsReview.state.candidateHtml"></iframe></details><div class="review-actions"><button @click="resolveReview('accept')">Accept anyway</button><button @click="resolveReview('retry')">Retry chapter</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
       <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>

@@ -2,6 +2,7 @@ import type { ChatMessage, TransformationGuardrails, TransformationRequest } fro
 import { buildTransformationRequest } from '../transformation/service';
 import type { PricingSnapshot } from '../retention/service';
 import type { TransformationReceipt } from '../retention/service';
+import type { TagContext } from '../tag-context';
 
 export interface ChapterSnapshot {
   chapterId: string;
@@ -18,6 +19,7 @@ export interface ChapteredWorkSnapshot {
   workId: string;
   workTitle?: string;
   acquiredAt: string;
+  tagContext?: TagContext;
   chapters: ChapterSnapshot[];
 }
 
@@ -47,6 +49,7 @@ export interface RangeJob {
   id: string;
   workId: string;
   snapshot: ChapteredWorkSnapshot;
+  tagContext?: TagContext;
   startChapterId: string;
   endChapterId: string;
   instruction: string;
@@ -175,6 +178,7 @@ export function buildChapterTransformationRequest(input: {
   styleProfile?: string;
   continuityLedger?: string;
   priorTail?: string;
+  tagContext?: TagContext;
 }): TransformationRequest {
   const reference = {
     ...(input.continuityBrief ? { continuityBrief: input.continuityBrief } : {}),
@@ -187,6 +191,7 @@ export function buildChapterTransformationRequest(input: {
     sourceText: input.baseText ?? input.chapter.modelText,
     maxOutputTokens: input.maxOutputTokens,
     guardrails: input.guardrails,
+    tagContext: input.tagContext,
     referenceData: Object.keys(reference).length ? reference : undefined
   });
 }
@@ -204,14 +209,17 @@ export function createRangeJob(input: {
   pricingSnapshot?: PricingSnapshot;
   spendingCapUsd?: number;
   transformationBases?: Record<string, ChapterTransformationBase>;
+  includeTagContext?: boolean;
   now?: string;
 }): RangeJob {
   const selection = rangeSelection(input.snapshot, input.startChapterId, input.endChapterId);
   const now = input.now ?? new Date().toISOString();
+  const { tagContext: availableTagContext, ...snapshot } = input.snapshot;
   return {
     id: globalThis.crypto?.randomUUID?.() ?? `range-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     workId: input.snapshot.workId,
-    snapshot: input.snapshot,
+    snapshot,
+    ...(input.includeTagContext && availableTagContext ? { tagContext: structuredClone(availableTagContext) } : {}),
     startChapterId: input.startChapterId,
     endChapterId: input.endChapterId,
     instruction: input.instruction,

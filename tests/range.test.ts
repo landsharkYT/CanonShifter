@@ -13,6 +13,7 @@ import {
 const snapshot: ChapteredWorkSnapshot = {
   workId: '12345',
   acquiredAt: '2026-07-21T12:00:00.000Z',
+  tagContext: { groups: [{ label: 'Relationships', values: ['Found Family'] }] },
   chapters: [
     { chapterId: '1', ordinal: 1, title: 'One', sourceText: 'Published one.', modelText: 'Published one.', fingerprint: 'a'.repeat(64), imageCount: 0 },
     { chapterId: '2', ordinal: 2, title: 'Two', sourceText: 'Published two.', modelText: 'Published two.', fingerprint: 'b'.repeat(64), imageCount: 0 },
@@ -34,6 +35,24 @@ describe('range job service', () => {
     expect(payload).toContain('Published two.');
     expect(payload).not.toContain('Published three.');
     expect(request.messages[0].content).toContain('observable writing style');
+    expect(JSON.stringify(request.messages)).not.toContain('Found Family');
+  });
+
+  it('freezes opted-in Tag context outside the story snapshot and supplies it to chapter transformation', () => {
+    const job = createRangeJob({
+      snapshot, startChapterId: '1', endChapterId: '2', instruction: 'Strengthen it.',
+      providerOrigin: 'https://provider.example', model: 'model', includeTagContext: true
+    });
+    expect(job.tagContext).toEqual({ groups: [{ label: 'Relationships', values: ['Found Family'] }] });
+    expect(job.snapshot.tagContext).toBeUndefined();
+    const request = buildChapterTransformationRequest({
+      chapter: job.snapshot.chapters[0]!, instruction: job.instruction, maxOutputTokens: 500, tagContext: job.tagContext
+    });
+    expect(JSON.stringify(request.messages)).toContain('Found Family');
+
+    const privateJob = createRangeJob({ snapshot, startChapterId: '1', endChapterId: '1', instruction: 'Polish.', providerOrigin: 'https://provider.example', model: 'model' });
+    expect(privateJob.tagContext).toBeUndefined();
+    expect(privateJob.snapshot.tagContext).toBeUndefined();
   });
 
   it('transforms only the selected parent text while carrying bounded continuity context', () => {

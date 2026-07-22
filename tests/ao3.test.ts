@@ -72,6 +72,19 @@ describe('AO3 adapter', () => {
     expect(result.exportSnapshot!.chapters[0]).toMatchObject({ chapterId: 'work-12345', ordinal: 1 });
     expect(result.exportSnapshot!.chapters[0]?.beginningNotes).toBeDefined();
     expect(result.exportSnapshot!.chapters[0]?.endNotes).toBeDefined();
+    expect(result.tagContext).toEqual({
+      groups: [{ label: 'Rating', values: ['Teen'] }, { label: 'Relationships', values: ['Alice/Bob'] }]
+    });
+  });
+
+  it('declares Tag-context capability even when an AO3 work has no displayed tags', async () => {
+    const result = await extractAo3Work(
+      page('<div id="chapters"><div class="chapter"><div class="userstuff" role="article"><p>Story.</p></div></div></div>'),
+      'https://archiveofourown.org/works/12345'
+    );
+    expect(result.status).toBe('eligible');
+    if (result.status !== 'eligible') return;
+    expect(result.tagContext).toEqual({ groups: [] });
   });
 
   it('extracts a chaptered work with stable chapter identities and chapter-local image placeholders', async () => {

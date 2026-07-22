@@ -21,11 +21,11 @@ describe('Range workspace', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     browserMock.tabs.sendMessage.mockResolvedValue({
-      snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:01:00.000Z', chapters }, currentChapterId: '2'
+      snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:01:00.000Z', tagContext: { groups: [{ label: 'Relationships', values: ['Found Family', 'Alice/Bob'] }] }, chapters }, currentChapterId: '2'
     });
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.type === 'get-range-workspace-state') return {
-        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:00:00.000Z', tagContext: { groups: [{ label: 'Relationships', values: ['Found Family', 'Alice/Bob'] }] }, chapters },
         currentChapterId: '2', sourceTabId: 7, results: [],
         provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
       };
@@ -48,18 +48,21 @@ describe('Range workspace', () => {
     await flushPromises();
     expect(wrapper.text()).toContain('AO3 work 12345 * Example Work * 3 chapters');
     expect(wrapper.text()).toContain('1 selected');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="include-tag-context"]').element.checked).toBe(false);
+    expect(wrapper.text()).toContain('2 tags available');
 
     const selects = wrapper.findAll('section[aria-labelledby="range-heading"] select');
     await selects[0]!.setValue('0');
     await selects[1]!.setValue('2');
     await wrapper.get('textarea').setValue('Polish every chapter.');
+    await wrapper.get<HTMLInputElement>('[data-testid="include-tag-context"]').setValue(true);
     await wrapper.findAll<HTMLInputElement>('input[type="checkbox"]').at(-1)!.setValue(true);
     await wrapper.get<HTMLButtonElement>('.primary').trigger('click');
     await flushPromises();
 
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'start-range-job', startChapterId: '1', endChapterId: '3', instruction: 'Polish every chapter.',
-      verifyAdherence: true, contextBasis: 'current-reading'
+      verifyAdherence: true, contextBasis: 'current-reading', includeTagContext: true
     }));
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'prepare-range-snapshot' });
   });

@@ -31,6 +31,7 @@ export interface GenerationSession {
   characterCount: number;
   error?: string;
   presetOrigin?: PresetDraftOrigin;
+  includeTagContext?: boolean;
 }
 
 export type RuntimeMessage =
@@ -48,7 +49,7 @@ export type RuntimeMessage =
   | { type: 'generate-from-version'; workId: string; chapterId: string; versionId: string; sourceTabId?: number }
   | { type: 'chapter-selection-changed'; workId: string; chapterId: string; result?: ChapterVersion }
   | { type: 'get-range-workspace-state' }
-  | { type: 'start-range-job'; snapshot: ChapteredWorkSnapshot; startChapterId: string; endChapterId: string; instruction: string; guardrails?: TransformationGuardrails; verifyAdherence: boolean; contextBasis: 'current-reading' | 'published-source'; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
+  | { type: 'start-range-job'; snapshot: ChapteredWorkSnapshot; startChapterId: string; endChapterId: string; instruction: string; guardrails?: TransformationGuardrails; verifyAdherence: boolean; contextBasis: 'current-reading' | 'published-source'; includeTagContext?: boolean; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
   | { type: 'get-range-job'; workId: string }
   | { type: 'resume-range-job'; workId: string; snapshot: ChapteredWorkSnapshot; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
   | { type: 'resolve-range-review'; workId: string; chapterId: string; action: 'accept' | 'retry' | 'skip' | 'cancel' }
@@ -77,11 +78,11 @@ export type RuntimeMessage =
   | { type: 'clear-provider-credential' }
   | { type: 'list-models'; provider: ProviderSettings }
   | { type: 'refresh-provider-model' }
-  | { type: 'transform'; extraction: Extract<Ao3Extraction, { status: 'eligible' }>; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; tabId: number; baselineState: 'Source' | 'Transformed' | 'Unsaved'; baselineHtml?: string }
+  | { type: 'transform'; extraction: Extract<Ao3Extraction, { status: 'eligible' }>; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean; tabId: number; baselineState: 'Source' | 'Transformed' | 'Unsaved'; baselineHtml?: string }
   | { type: 'cancel-transformation'; tabId?: number }
   | { type: 'get-generation-session'; tabId: number; workId: string }
   | { type: 'get-instruction-draft'; tabId: number; workId: string }
-  | { type: 'save-instruction-draft'; tabId: number; workId: string; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin }
+  | { type: 'save-instruction-draft'; tabId: number; workId: string; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }
   | { type: 'list-user-presets' }
   | { type: 'get-preset-library-status' }
   | { type: 'create-user-preset'; input: UserPresetInput }

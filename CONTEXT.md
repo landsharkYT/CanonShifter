@@ -136,6 +136,22 @@ _Avoid_: Any webpage, compatible website
 The narrative text eligible for transformation, excluding author notes, site navigation, comments, ratings, and other surrounding page content.
 _Avoid_: Page content, document
 
+**Tag context**:
+The source-labeled tag groups that a supported site's adapter declares useful as optional transformation reference data. The taxonomy is source-specific; AO3 Tag context contains every displayed tag group, while unsupported sites provide none.
+_Avoid_: Universal tags, story body, page metadata
+
+**Tag-context capability**:
+A site-adapter declaration that its source has a comparable, safely extractable tag taxonomy suitable for Tag context. Capability does not imply that every work has tags.
+_Avoid_: Tag detection, arbitrary metadata support, AO3-only flag
+
+**Tag-context inclusion**:
+The explicit per-job reader choice to send available Tag context as untrusted transformation reference data. It begins off and is never enabled or retained by a preset.
+_Avoid_: Tag preset default, site preference, transformation guardrail
+
+**Tag-directed transformation**:
+A transformation that strengthens, introduces, or removes manifestations of one reader-named tag within the selected chapter range. It changes only local transformed prose, not source-site metadata, and makes no claim that a work-level tag applies or no longer applies outside that range.
+_Avoid_: Tag editing, retagging, whole-work guarantee
+
 **Chapter range**:
 A reader-selected, contiguous sequence of chapters from one AO3 work that a range job may transform. A range containing the work's first through last chapters is the entire work, not a separate generation mode.
 _Avoid_: Batch, chapter list, whole-work mode

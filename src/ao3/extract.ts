@@ -1,6 +1,7 @@
 import { fingerprintSource, normalizeSource, workIdFromUrl } from '../core/identity';
 import { exportDocumentFromElement, type ExportNode, type ExportSnapshot } from '../export/reading';
 import type { ChapteredWorkSnapshot } from '../range/service';
+import type { TagContext } from '../tag-context';
 
 export type StorySegment =
   | { kind: 'html'; html: string }
@@ -21,6 +22,7 @@ export type Ao3Extraction =
       notes: string[];
       segments: StorySegment[];
       exportSnapshot?: ExportSnapshot;
+      tagContext?: TagContext;
     };
 
 export interface Ao3Chapter {
@@ -44,6 +46,7 @@ export function toChapteredWorkSnapshot(extraction: Extract<Ao3Extraction, { sta
     workId: extraction.workId,
     workTitle: extraction.workTitle,
     acquiredAt: new Date().toISOString(),
+    tagContext: extraction.tagContext,
     chapters: extraction.chapters.map((chapter) => ({
       chapterId: chapter.chapterId,
       ordinal: chapter.ordinal,
@@ -117,7 +120,8 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
     parsedChapters[0] = { ...parsedChapters[0]!, chapterId: urlChapterId };
   }
   const current = parsedChapters.find(({ chapterId }) => chapterId === urlChapterId) ?? parsedChapters[0]!;
-  const exportSnapshot = ao3ExportSnapshot(document, workId, workTitle, parsedChapters, pageUrl);
+  const tagContext = ao3TagContext(document);
+  const exportSnapshot = ao3ExportSnapshot(document, workId, workTitle, parsedChapters, pageUrl, tagContext);
 
   return {
     status: 'eligible',
@@ -131,7 +135,8 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
     fingerprint: current.fingerprint,
     notes: current.notes,
     segments: current.segments,
-    exportSnapshot
+    exportSnapshot,
+    tagContext
   };
 }
 
@@ -185,7 +190,7 @@ async function chapterFromStory(container: ParentNode, story: HTMLElement, chapt
   };
 }
 
-function ao3ExportSnapshot(document: Document, workId: string, workTitle: string, chapters: Ao3Chapter[], pageUrl: string): ExportSnapshot {
+function ao3ExportSnapshot(document: Document, workId: string, workTitle: string, chapters: Ao3Chapter[], pageUrl: string, tagContext: TagContext): ExportSnapshot {
   const preface = document.querySelector<HTMLElement>('#workskin > .preface.group, #workskin > .preface');
   const authors = [...(preface?.querySelectorAll<HTMLElement>('.byline a[rel="author"]') ?? [])]
     .map((author) => normalizeSource([author.textContent ?? '']))
@@ -197,13 +202,7 @@ function ao3ExportSnapshot(document: Document, workId: string, workTitle: string
   const summary = noteContent(preface?.querySelector<HTMLElement>('.summary .userstuff') ?? preface?.querySelector<HTMLElement>('.summary'));
   const workNotes = noteContent(preface?.querySelector<HTMLElement>(':scope > .notes .userstuff') ?? preface?.querySelector<HTMLElement>(':scope > .notes'));
   const meta = document.querySelector<HTMLElement>('dl.work.meta');
-  const tagGroups = meta ? [...meta.querySelectorAll<HTMLElement>('dt')].flatMap((term) => {
-    const values = [...(term.nextElementSibling?.querySelectorAll<HTMLElement>('a.tag') ?? [])]
-      .map((tag) => normalizeSource([tag.textContent ?? '']))
-      .filter(Boolean);
-    const label = normalizeSource([term.textContent ?? '']).replace(/:\s*$/u, '');
-    return label && values.length ? [{ label, values }] : [];
-  }) : [];
+  const tagGroups = tagContext.groups;
   const languageLabel = normalizeSource([meta?.querySelector<HTMLElement>('dd.language')?.textContent ?? '']);
   const canonical = new URL(`/works/${workId}`, new URL(pageUrl).origin).href;
   return {
@@ -227,6 +226,18 @@ function ao3ExportSnapshot(document: Document, workId: string, workTitle: string
       ...(chapter.endNotes?.length ? { endNotes: chapter.endNotes } : {})
     }))
   };
+}
+
+function ao3TagContext(document: Document): TagContext {
+  const meta = document.querySelector<HTMLElement>('dl.work.meta');
+  const groups = meta ? [...meta.querySelectorAll<HTMLElement>('dt')].flatMap((term) => {
+    const values = [...(term.nextElementSibling?.querySelectorAll<HTMLElement>('a.tag') ?? [])]
+      .map((tag) => normalizeSource([tag.textContent ?? '']))
+      .filter(Boolean);
+    const label = normalizeSource([term.textContent ?? '']).replace(/:\s*$/u, '');
+    return label && values.length ? [{ label, values }] : [];
+  }) : [];
+  return { groups };
 }
 
 function noteContent(element: Element | null | undefined): ExportNode[] | undefined {

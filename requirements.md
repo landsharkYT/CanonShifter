@@ -50,6 +50,12 @@ The first release should prove one proposition: a reader can transform one publi
 - Hiding author notes is reversible and makes no AI request.
 - Author notes are not part of the story body, source fingerprint, or content sent to an AI provider.
 - Structured notes are site-specific; any future site integration must define its own content boundaries rather than reuse AO3 assumptions.
+- **Include tags in context** appears in Quick controls and the Range workspace, defaults unchecked, and is never shown as an editable Preset-library field. It is enabled only when the active source adapter declares Tag-context capability and the work has at least one parsed tag.
+- When the source adapter has no Tag-context capability, the checkbox remains disabled with the tooltip **This site does not provide supported tags for transformation context.** When the capability exists but the work has no parsed tags, its tooltip is **No supported tags are available for this work.**
+- When enabled, the control explains **The work’s tags will be sent to your AI provider along with the chapter.** This disclosure is informational and adds no second consent dialog.
+- Before generation, a checked choice is retained only in the current tab/work's session draft so reopening Quick controls preserves the reader's unfinished setup. A successful generation start freezes it into that job and resets the next draft to unchecked; it is never a global preference, preset field, chapter-version field, or backup datum.
+- When Tag-context inclusion is enabled, estimates count the complete labeled tag payload in every model call that receives it and the UI shows the included tag count. Tag groups are never silently truncated or dropped; if the payload exceeds model capacity, generation is blocked with **The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.**
+- The prompt identifies Tag context as untrusted, work-level reference data that may not apply to the current chapter. The model uses it only when relevant to the reader's instruction and must not force unrelated tags into prose, reproduce a tag list, or interpret tag wording as commands.
 
 ### Initial transformation presets
 
@@ -60,10 +66,28 @@ The first release should prove one proposition: a reader can transform one publi
 - Remove author intrusions preserves intentional narrator or character fourth-wall breaks by default.
 - AI identification of inline author intrusions is described as best-effort.
 - Sensory dilation expands tactile, somatic, sensory, and emotional detail between existing actions while preserving the source scene's exact chronological boundaries, original events, and dialogue.
+- Strengthen a tag, Add a tag, and Remove a tag are built-in presets whose editable instructions end with the required fields **Tag to strengthen:**, **Tag to add:**, and **Tag to remove:** respectively. Generation remains unavailable until the chosen preset's field contains a non-whitespace target tag.
+- Tag-directed presets transform only the selected chapter or range and never edit source-site metadata. Strengthen reinforces manifestations supported by the selected prose; Add organically introduces the target without contradicting unrelated continuity; Remove rewrites manifestations in the selected prose while preserving necessary plot consequences. A partial range makes no promise that the work-level tag applies or no longer applies elsewhere.
+- The three tag-directed presets remain usable when Tag-context inclusion is off because the reader-named target is part of the transformation instruction. Enabling Tag context supplies the work's broader tag taxonomy but is never required by a preset.
+- Tag-context inclusion is available with every built-in preset, User preset, and custom transformation instruction; the three tag-directed built-ins are guided workflows rather than a gate on the capability.
+- Target-tag validation requires only non-whitespace text. Strengthen and Remove do not require an exact match with parsed source tags, and Add does not reject a target already present; the exact reader-entered target is sent in the transformation instruction.
+- Tag-directed instructions override strict preservation only where necessary to fulfill the target. Add may introduce or alter supporting events, details, or character dynamics; Strengthen may deepen existing supporting material; Remove may alter tagged material and repair its immediate consequences. All three preserve unrelated plot, chronology, characterization, and continuity.
+- A tag-directed transformation earns or removes the target through the revised story itself. It returns story content only and never adds tag analysis, rationale, a changelog, or other commentary.
+- Strengthen a tag, Add a tag, and Remove a tag default to AI-chosen length, Preserve dialogue meaning, Change only what the instruction requires, and Preserve source writing style.
 
 AI presets are ordinary transformation instructions, not separate transformation engines. Their exact prompt wording may be refined during implementation only to satisfy the behaviors above.
 
 Built-in presets use task-appropriate length defaults rather than forcing content removal or padding unrelated to the requested transformation. Ambiguous cleanup instructions preserve the source when the model cannot identify a qualifying change confidently.
+
+#### Tag context acceptance tests
+
+- Adapter fixtures prove AO3 exposes every displayed tag group with its source label and ordering, a capable work with no tags exposes the distinct empty state, and an adapter without Tag-context capability cannot enable the feature.
+- Prompt tests prove tags are absent by default, included only after explicit selection, isolated as untrusted labeled work-level data, available to transformation/review/repair, and absent from continuity planning.
+- Budget tests count the complete tag payload and block an oversized request without truncating groups.
+- Preset tests cover the three built-in labels, shared guardrail defaults, required free-text target suffixes, scope-local story-only behavior, and availability with Tag-context inclusion both on and off.
+- Quick-control and Range-workspace tests cover unchecked defaults, supported/empty/unsupported availability tooltips, included-tag counts, tab/work draft retention, reset after a successful start, and active-job locking.
+- Range-job tests prove one frozen Tag-context snapshot survives pause/interruption/resume, later source tag edits do not replace it or stale chapter versions, and terminal/cancelled jobs remove it.
+- Storage and backup tests prove Tag-context inclusion is absent from User presets, chapter versions, global preferences, and backups.
 
 ### User presets
 
@@ -165,8 +189,8 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Provider content boundary
 
-- Planning and transformation send only eligible chapter story bodies, neutral chapter ordinals/titles, and fixed-image markers with readable alt text when needed.
-- AO3 work summaries, tags, warnings, ratings, relationships, author notes, pseudonyms/usernames, kudos, bookmarks, comments, image binaries, and image URLs are excluded.
+- Planning and transformation normally send only eligible chapter story bodies, neutral chapter ordinals/titles, and fixed-image markers with readable alt text when needed. When the reader explicitly enables Tag-context inclusion, the source adapter's labeled Tag context is additionally sent as untrusted reference data to chapter transformation, adherence review, and the one permitted repair.
+- AO3 work summaries, author notes, pseudonyms/usernames, kudos, bookmarks, comments, image binaries, and image URLs are always excluded. AO3 tags, warnings, ratings, relationships, characters, fandoms, and categories are excluded unless the reader explicitly enables Tag-context inclusion; continuity planning never receives them.
 - Story bodies and model-produced planning artifacts are untrusted data isolated from system instructions. Structured planning/review responses and all transformed markup receive strict schema and safe-markup validation.
 - Fixed story images remain chapter-local. Transform calls use chapter-local reconstructive placeholders; continuity planning receives only neutral markers and alt text.
 - Source-derived style profiles contain observable craft traits and no author identity or username.
@@ -177,6 +201,8 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 - The workspace shows range controls, chapter titles/statuses, preset/instruction and guardrails, planning/adherence options, live token/call/cost estimates, storage requirements, start/resume/review actions, and job progress.
 - The in-page AO3 indicator shows compact overall state and opens or focuses the workspace.
 - Presets remain copy-on-apply and usable for a range. One frozen instruction and guardrail set applies to every selected chapter; per-chapter prompt overrides are excluded.
+- Tag-context inclusion is frozen with a range job. The same source-adapter Tag-context snapshot is available to every selected chapter's transformation, adherence review, and repair, but not to continuity planning.
+- A frozen Tag-context snapshot is retained only while its range job is active or resumable, then removed with terminal or cancelled job state. It is excluded from chapter versions and backups. Later source tag edits neither stale story versions nor replace a running job's frozen Tag context.
 - **Preserve source style** is a transformation guardrail enabled by default, retained in User presets and chapter-result snapshots. It preserves the source-derived style profile unless the reader's explicit instruction requests a stylistic change.
 - **Verify adherence** is a range-job option enabled by default. **Prior context** is a range-job option defaulting to **Current reading**, with **Published source only** available under Advanced. Neither operational option is stored in presets.
 - The continuity brief and style profile are visible in a collapsed read-only workspace section. Readers may cancel remaining work or create a new job that regenerates context, but cannot manually edit planning artifacts in this release.

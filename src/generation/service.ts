@@ -19,6 +19,7 @@ export interface TransformationDraft {
   instruction: string;
   guardrails: TransformationGuardrails;
   presetOrigin?: PresetDraftOrigin;
+  includeTagContext?: boolean;
 }
 
 const STATE_KEY = 'canonshifter-generation-session-v1';
@@ -71,14 +72,14 @@ export function createGenerationSessionService(store: KeyValueStore) {
       const stored = (await state()).drafts[draftKey(tabId, workId)];
       if (typeof stored === 'string') return { instruction: stored, guardrails: normalizeTransformationGuardrails(undefined) };
       return stored
-        ? { instruction: stored.instruction, guardrails: normalizeTransformationGuardrails(stored.guardrails), presetOrigin: stored.presetOrigin }
+        ? { instruction: stored.instruction, guardrails: normalizeTransformationGuardrails(stored.guardrails), presetOrigin: stored.presetOrigin, ...(stored.includeTagContext ? { includeTagContext: true } : {}) }
         : { instruction: '', guardrails: normalizeTransformationGuardrails(undefined) };
     },
 
-    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }, presetOrigin?: PresetDraftOrigin): Promise<void> {
+    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }, presetOrigin?: PresetDraftOrigin, includeTagContext = false): Promise<void> {
       await update((current) => {
         const key = draftKey(tabId, workId);
-        if (instruction) current.drafts[key] = { instruction, guardrails: normalizeTransformationGuardrails(guardrails), presetOrigin };
+        if (instruction || includeTagContext) current.drafts[key] = { instruction, guardrails: normalizeTransformationGuardrails(guardrails), presetOrigin, ...(includeTagContext ? { includeTagContext: true } : {}) };
         else delete current.drafts[key];
       });
     },

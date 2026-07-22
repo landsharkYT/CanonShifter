@@ -25,13 +25,15 @@ export const MAX_USER_PRESETS = 200;
 export const MAX_USER_PRESET_NAME_LENGTH = 80;
 export const MAX_PRESET_INSTRUCTION_LENGTH = 10_000;
 const SOFTEN_CONTENT_MARKER = 'content to avoid:';
+const TAG_TARGET_MARKERS = ['tag to strengthen:', 'tag to add:', 'tag to remove:'] as const;
 
-export type TransformationInstructionIssue = 'required' | 'softening-category-required';
+export type TransformationInstructionIssue = 'required' | 'softening-category-required' | 'tag-target-required';
 
 export function transformationInstructionIssue(instruction: string): TransformationInstructionIssue | undefined {
   const normalized = instruction.trim().toLocaleLowerCase();
   if (!normalized) return 'required';
   if (normalized.endsWith(SOFTEN_CONTENT_MARKER)) return 'softening-category-required';
+  if (TAG_TARGET_MARKERS.some((marker) => normalized.endsWith(marker))) return 'tag-target-required';
   return undefined;
 }
 
@@ -39,6 +41,7 @@ export function transformationInstructionError(instruction: string): string | un
   switch (transformationInstructionIssue(instruction)) {
     case 'required': return 'Enter a transformation instruction first.';
     case 'softening-category-required': return 'Specify the content to avoid before generating.';
+    case 'tag-target-required': return 'Enter the target tag before generating.';
     case undefined: return undefined;
   }
 }
@@ -195,5 +198,23 @@ export const TRANSFORMATION_PRESETS: readonly TransformationPreset[] = [
       'Stretch the spaces between existing actions by attending to breath, temperature, pressure, texture and fabric friction, scent, sound, posture, and internal physical and emotional responses.',
       'Do not invent memories, beliefs, desires, or sensations unsupported by the scene and viewpoint. Integrate additions seamlessly around the original actions and dialogue. Avoid repetitive or ornamental filler; every addition must deepen the existing moment.'
     ].join(' ')
+  },
+  {
+    id: 'strengthen-tag',
+    label: 'Strengthen a tag',
+    guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true },
+    instruction: 'Strengthen the target tag within the selected prose by deepening material already supported there. Make the revised story genuinely earn the tag through organic events, details, emotions, or character dynamics rather than merely mentioning its wording. Change plot facts only where the target requires it, and preserve unrelated plot, chronology, characterization, continuity, and dialogue meaning. Do not claim to change source-site metadata or material outside the selected prose. Return only the revised story, without analysis, rationale, a tag list, or a changelog. Tag to strengthen: '
+  },
+  {
+    id: 'add-tag',
+    label: 'Add a tag',
+    guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true },
+    instruction: 'Organically add the target tag within the selected prose by introducing or altering only the events, details, emotions, or character dynamics needed to make it genuinely present. Do not insert the tag wording as a label or force unrelated work tags into the chapter. Preserve unrelated plot, chronology, characterization, continuity, and dialogue meaning. Do not claim to change source-site metadata or material outside the selected prose. Return only the revised story, without analysis, rationale, a tag list, or a changelog. Tag to add: '
+  },
+  {
+    id: 'remove-tag',
+    label: 'Remove a tag',
+    guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true },
+    instruction: 'Organically remove manifestations of the target tag from the selected prose. Rewrite or remove tagged material and repair its immediate consequences only as needed, while preserving unrelated plot, chronology, characterization, continuity, and dialogue meaning. Do not claim that the tag no longer applies elsewhere in the work or that source-site metadata changed. Return only the revised story, without analysis, rationale, a tag list, or a changelog. Tag to remove: '
   }
 ];

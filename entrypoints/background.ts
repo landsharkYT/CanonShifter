@@ -305,7 +305,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-generation-session': return generationFor(message.tabId, message.workId);
     case 'get-instruction-draft': return generationSessions.draft(message.tabId, message.workId);
     case 'save-instruction-draft':
-      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin);
+      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin, message.includeTagContext);
       return { ok: true };
     case 'focus-generation-tab':
       if (active) await browser.tabs.update(active.generation.session.tabId, { active: true });
@@ -424,12 +424,15 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
     model: providerSettings.model,
     includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
     contextLimit: providerSettings.contextLimit,
-    maximumOutputTokens: providerSettings.maxOutputTokens
+    maximumOutputTokens: providerSettings.maxOutputTokens,
+    tagContext: message.includeTagContext ? message.extraction.tagContext : undefined
   });
   if (!budget.fits) {
     return { ok: false, error: budget.reason === 'maximum-output'
       ? 'This work needs more output capacity than the selected model allows.'
-      : 'This work cannot safely fit in the configured model context limit.' };
+      : message.includeTagContext
+        ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.'
+        : 'This work cannot safely fit in the configured model context limit.' };
   }
   const maxOutputTokens = budget.reservedOutputTokens;
 
@@ -441,6 +444,7 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
     instruction: message.instruction,
     guardrails: message.guardrails,
     presetOrigin: message.presetOrigin,
+    includeTagContext: message.includeTagContext === true,
     phase: 'sending',
     status: 'active',
     startedAt: now,
@@ -521,7 +525,8 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
     spendingCapUsd: providerSettings.pricing ? message.spendingCapUsd : undefined,
     providerOrigin: new URL(providerSettings.baseUrl).origin,
     model: providerSettings.model,
-    transformationBases
+    transformationBases,
+    includeTagContext: message.includeTagContext
   });
   await notifyAo3Tabs({ type: 'page-presentation-changed', workId: job.workId, presentation: 'Transformed' });
   launchRangeJob(job, providerSettings);
@@ -548,11 +553,16 @@ async function validateRangePreflight(
     model: provider.model,
     contextLimit: provider.contextLimit,
     maximumOutputTokens: provider.maxOutputTokens,
-    guardrails
+    guardrails,
+    tagContext: message.includeTagContext ? message.snapshot.tagContext : undefined
   }));
-  if (budgets.some(({ fits }) => !fits)) return 'At least one selected chapter exceeds the configured model capacity.';
+  if (budgets.some(({ fits }) => !fits)) return message.includeTagContext
+    ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.'
+    : 'At least one selected chapter exceeds the configured model capacity.';
   if (message.verifyAdherence && budgets.some((budget) => Math.ceil((budget.inputTokens + budget.reservedOutputTokens * 2 + 20_000) * 1.1) > provider.contextLimit)) {
-    return 'At least one selected chapter leaves insufficient context for adherence review and repair.';
+    return message.includeTagContext
+      ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.'
+      : 'At least one selected chapter leaves insufficient context for adherence review and repair.';
   }
   if (selection.chapters.length > 1) {
     const planningBudget = continuityPlanningInputBudget(provider.contextLimit);
@@ -561,7 +571,15 @@ async function validateRangePreflight(
     }
   }
   const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
-  const snapshotBytes = bytes(message.snapshot);
+  const retainedSnapshot = message.includeTagContext
+    ? message.snapshot
+    : {
+        workId: message.snapshot.workId,
+        workTitle: message.snapshot.workTitle,
+        acquiredAt: message.snapshot.acquiredAt,
+        chapters: message.snapshot.chapters
+      };
+  const snapshotBytes = bytes(retainedSnapshot);
   if (snapshotBytes > MAX_WORK_SNAPSHOT_BYTES) return 'This work snapshot exceeds CanonShifter’s temporary storage limit.';
   const estimatedResultBytes = budgets.reduce((total, budget) => total + budget.reservedOutputTokens * 4 + 4_096, 0);
   const usage = await storyDataUsage(storyData);
@@ -661,9 +679,11 @@ async function resumeRangeJob(message: Extract<RuntimeMessage, { type: 'resume-r
   const freshById = new Map(message.snapshot.chapters.map((chapter) => [chapter.chapterId, chapter]));
   const changed = oldSelection.causalChapters.some((chapter) => freshById.get(chapter.chapterId)?.fingerprint !== chapter.fingerprint);
   if (changed) return { ok: false, error: 'AO3 changed an unfinished target or causal context chapter. Start a new job instead of splicing versions.' };
+  const freshSnapshot = structuredClone(message.snapshot);
+  delete freshSnapshot.tagContext;
   const resumed = {
     ...job,
-    snapshot: message.snapshot,
+    snapshot: freshSnapshot,
     pricingSnapshot: provider.pricing,
     spendingCapUsd: provider.pricing ? message.spendingCapUsd : undefined,
     status: 'active' as const, phase: 'transforming' as const, updatedAt: new Date().toISOString()
@@ -775,6 +795,7 @@ async function runTransformation(
     const snapshot: ChapteredWorkSnapshot = {
       workId: message.extraction.workId,
       acquiredAt: new Date().toISOString(),
+      tagContext: message.extraction.tagContext,
       chapters: [{
         chapterId: message.extraction.currentChapterId,
         ordinal: extractedChapter?.ordinal ?? 1,
@@ -788,7 +809,8 @@ async function runTransformation(
     const budget = estimateTransformationBudget({
       instruction: message.instruction, sourceText: transformationBase.modelText,
       model: providerSettings.model, contextLimit: providerSettings.contextLimit,
-      maximumOutputTokens: providerSettings.maxOutputTokens, guardrails: message.guardrails
+      maximumOutputTokens: providerSettings.maxOutputTokens, guardrails: message.guardrails,
+      tagContext: message.includeTagContext ? message.extraction.tagContext : undefined
     });
     const spendingCapUsd = providerSettings.pricing
       ? ((budget.inputTokens * providerSettings.pricing.inputPerMillion + maxOutputTokens * providerSettings.pricing.outputPerMillion) / 1_000_000) * 1.05
@@ -806,6 +828,7 @@ async function runTransformation(
       providerOrigin: new URL(providerSettings.baseUrl).origin,
       model: providerSettings.model,
       transformationBases: { [message.extraction.currentChapterId]: transformationBase },
+      includeTagContext: message.includeTagContext,
       now: new Date(generation.session.startedAt).toISOString()
     });
     quickJobId = job.id;

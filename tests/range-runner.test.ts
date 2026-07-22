@@ -80,6 +80,30 @@ describe('range runner', () => {
     expect(requests.find((request) => request.includes('adherence reviewer'))).not.toContain('source-style fidelity');
   });
 
+  it('sends frozen Tag context to transformation, review, and repair but not planning', async () => {
+    const requests: Array<{ phase: string; body: string }> = [];
+    const taggedSnapshot = { ...snapshot, tagContext: { groups: [{ label: 'Relationships', values: ['Found Family'] }] } };
+    const job = createRangeJob({
+      snapshot: taggedSnapshot, startChapterId: '1', endChapterId: '2', instruction: 'Strengthen it.',
+      providerOrigin: 'https://provider.example', model: 'model', verifyAdherence: true, includeTagContext: true
+    });
+    let transformed = 0;
+    const finished = await runRangeJob(job, {
+      repository: createMemoryStoryDataRepository(), contextLimit: 1_000_000, maximumOutputTokens: 20_000,
+      provider: { async complete(messages) {
+        const body = JSON.stringify(messages);
+        const system = messages[0]?.content ?? '';
+        if (system.includes('compact continuity brief')) { requests.push({ phase: 'planning', body }); return { text: JSON.stringify({ continuityBrief: 'Facts.', styleProfile: 'Style.' }) }; }
+        if (system.includes('adherence reviewer')) { requests.push({ phase: 'review', body }); return { text: JSON.stringify({ passed: false, violations: ['Needs work.'], continuityLedger: '' }) }; }
+        if (system.includes('Repair the candidate')) { requests.push({ phase: 'repair', body }); return { text: JSON.stringify({ passed: true, violations: [], continuityLedger: '', html: `<p>Repaired ${transformed}.</p>` }) }; }
+        transformed += 1; requests.push({ phase: 'transform', body }); return { text: `<p>Changed ${transformed}.</p>` };
+      } }
+    });
+    expect(finished.status).toBe('completed');
+    expect(requests.find(({ phase }) => phase === 'planning')?.body).not.toContain('Found Family');
+    for (const request of requests.filter(({ phase }) => phase !== 'planning')) expect(request.body).toContain('Found Family');
+  });
+
   it('keeps the first checkpoint and a resumable paused job when the second chapter fails', async () => {
     let transformations = 0;
     const provider: RangeProvider = {

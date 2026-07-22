@@ -43,6 +43,16 @@ describe('generation session service', () => {
     });
   });
 
+  it('retains Tag-context inclusion only in the current draft and resets the next draft when generation starts', async () => {
+    const service = createGenerationSessionService(createMemoryStore());
+    await service.saveDraft(7, '12345', 'Strengthen it.', DEFAULT_TRANSFORMATION_GUARDRAILS, undefined, true);
+    await expect(service.draft(7, '12345')).resolves.toMatchObject({ instruction: 'Strengthen it.', includeTagContext: true });
+
+    await service.saveGeneration({ ...generation, session: { ...generation.session, includeTagContext: true } }, true);
+    await expect(service.generation()).resolves.toMatchObject({ session: { includeTagContext: true } });
+    await expect(service.draft(7, '12345')).resolves.not.toHaveProperty('includeTagContext');
+  });
+
   it('retains copy-on-apply preset origin with a temporary draft', async () => {
     const service = createGenerationSessionService(createMemoryStore());
     const origin = {

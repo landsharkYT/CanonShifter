@@ -15,6 +15,7 @@ import {
 import { isNanoGptEndpoint } from '../../src/provider/client';
 import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import type { RangeJob } from '../../src/range/service';
+import { tagCount } from '../../src/tag-context';
 
 const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
@@ -36,12 +37,12 @@ const maxLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent
 const dialogueGuardrail = ref<DialogueGuardrail>(DEFAULT_TRANSFORMATION_GUARDRAILS.dialogue);
 const strictGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
 const styleFidelityGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.styleFidelity !== false);
+const includeTagContext = ref(false);
 const userPresets = shallowRef<UserPreset[]>([]);
 const presetOrigin = shallowRef<PresetDraftOrigin>();
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
-const instructionValidationError = computed(() => instructionIssue.value === 'softening-category-required'
-  ? transformationInstructionError(instruction.value)
-  : undefined);
+const instructionValidationError = computed(() => instructionIssue.value && instructionIssue.value !== 'required'
+  ? transformationInstructionError(instruction.value) : undefined);
 
 function selectedGuardrails(): TransformationGuardrails {
   return normalizeTransformationGuardrails({
@@ -67,6 +68,13 @@ const selectedChapterVersion = computed(() => {
 });
 const displayedReceipt = computed(() => selectedChapterVersion.value ?? page.value?.saved);
 const transformationBaseText = computed(() => selectedChapterVersion.value?.transformedHtml ?? extracted.value?.modelText ?? '');
+const availableTagCount = computed(() => tagCount(extracted.value?.tagContext));
+const tagContextAvailable = computed(() => availableTagCount.value > 0);
+const tagContextTooltip = computed(() => extracted.value?.tagContext === undefined
+  ? 'This site does not provide supported tags for transformation context.'
+  : availableTagCount.value === 0
+    ? 'No supported tags are available for this work.'
+    : 'The work’s tags will be sent to your AI provider along with the chapter.');
 const historyAvailable = computed(() => {
   const counts = new Map<string, number>();
   for (const version of page.value?.chapterVersions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
@@ -80,7 +88,8 @@ const budget = computed(() => extracted.value && providerSummary.value?.provider
       includeUsage: isNanoGptEndpoint(providerSummary.value.provider.baseUrl),
       contextLimit: providerSummary.value.provider.contextLimit,
       maximumOutputTokens: providerSummary.value.provider.maxOutputTokens,
-      guardrails: selectedGuardrails()
+      guardrails: selectedGuardrails(),
+      tagContext: includeTagContext.value ? extracted.value.tagContext : undefined
     })
   : undefined);
 const estimate = computed(() => budget.value?.inputTokens ?? (extracted.value ? Math.ceil((extracted.value.sourceText.length + instruction.value.length) / 4) : 0));
@@ -169,13 +178,13 @@ onUnmounted(() => {
   void persistDraft();
 });
 
-watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail, styleFidelityGuardrail], () => {
+watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail, styleFidelityGuardrail, includeTagContext], () => {
   if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
     void browser.runtime.sendMessage({
       type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value?.workId,
-      instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value
+      instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value, includeTagContext: includeTagContext.value
     });
   }, 300);
 });
@@ -235,6 +244,7 @@ async function generate(): Promise<void> {
       instruction: instruction.value.trim(),
       guardrails: selectedGuardrails(),
       presetOrigin: presetOrigin.value,
+      includeTagContext: includeTagContext.value,
       baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
       baselineHtml: page.value.displayHtml
     }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession } | undefined;
@@ -246,6 +256,7 @@ async function generate(): Promise<void> {
       error.value = 'CanonShifter could not start a generation session. Reopen the popup and try again.';
     } else {
       session.value = result.session;
+      includeTagContext.value = result.session.includeTagContext === true;
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
@@ -272,6 +283,7 @@ async function refreshGeneration(): Promise<void> {
   if (session.value?.status === 'completed' && previousStatus !== 'completed') {
     instruction.value = '';
     presetOrigin.value = undefined;
+    includeTagContext.value = false;
     await refreshPage().catch(() => undefined);
   }
 }
@@ -284,7 +296,7 @@ async function initializeEligiblePage(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
   const [generation, draft, retainedPresets, retainedRangeJob] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ session: GenerationSession } | undefined>,
-    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin }>,
+    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }>,
     browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>,
     browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId }) as Promise<RangeJob | undefined>
   ]);
@@ -293,6 +305,7 @@ async function initializeEligiblePage(): Promise<void> {
   rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
   presetOrigin.value = generation?.session?.presetOrigin ?? draft?.presetOrigin;
+  includeTagContext.value = tagContextAvailable.value && (generation?.session?.includeTagContext ?? draft?.includeTagContext ?? false);
   if (presetOrigin.value?.kind === 'user' && !userPresets.value.some(({ id }) => id === presetOrigin.value?.id)) {
     presetOrigin.value = undefined;
   }
@@ -311,7 +324,7 @@ async function persistDraft(): Promise<void> {
   if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   await browser.runtime.sendMessage({
     type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value.workId,
-    instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value
+    instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value, includeTagContext: includeTagContext.value
   });
 }
 
@@ -496,6 +509,7 @@ function usageText(usage: TokenUsage): string {
       <label v-if="hasSavedWork"><input data-testid="transformation-enabled" type="checkbox" :checked="savedWorkEnabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
       <button v-if="hasSavedWork" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
+      <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="controlsLocked || !tagContextAvailable"> Include tags in context</label><small v-if="tagContextAvailable">{{ availableTagCount }} tags {{ includeTagContext ? 'included' : 'available' }} · {{ tagContextTooltip }}</small></span>
       <label class="presets" for="transformation-preset">Preset
         <select id="transformation-preset" data-testid="transformation-preset" :value="presetValue" :disabled="controlsLocked" @change="applyPreset">
           <option value="">Custom</option>

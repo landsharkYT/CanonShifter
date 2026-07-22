@@ -13,7 +13,7 @@ import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service
 describe('transformation presets', () => {
   it('uses unique IDs and instruction-only templates', () => {
     expect(new Set(TRANSFORMATION_PRESETS.map((preset) => preset.id)).size).toBe(TRANSFORMATION_PRESETS.length);
-    expect(TRANSFORMATION_PRESETS).toHaveLength(8);
+    expect(TRANSFORMATION_PRESETS).toHaveLength(11);
     for (const preset of TRANSFORMATION_PRESETS) {
       expect(preset.instruction.trim().length).toBeGreaterThan(40);
       expect(preset.instruction).not.toContain('{{text}}');
@@ -36,7 +36,10 @@ describe('transformation presets', () => {
       ['wall-of-text-breaker', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
       ['tense-synchronizer', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
       ['low-stakes-pacing-balancer', { length: { aiChoice: true, minPercent: 60, maxPercent: 100 }, dialogue: 'verbatim', strict: true }],
-      ['sensory-dilation', { length: { aiChoice: false, minPercent: 110, maxPercent: 175 }, dialogue: 'verbatim', strict: true }]
+      ['sensory-dilation', { length: { aiChoice: false, minPercent: 110, maxPercent: 175 }, dialogue: 'verbatim', strict: true }],
+      ['strengthen-tag', { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true }],
+      ['add-tag', { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true }],
+      ['remove-tag', { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true, styleFidelity: true }]
     ]);
   });
 
@@ -45,6 +48,19 @@ describe('transformation presets', () => {
     expect(transformationInstructionIssue('')).toBe('required');
     expect(transformationInstructionIssue(preset!.instruction)).toBe('softening-category-required');
     expect(transformationInstructionIssue(`${preset!.instruction}graphic violence`)).toBeUndefined();
+  });
+
+  it('ships three scope-local tag-directed presets with required free-text targets', () => {
+    const byId = new Map(TRANSFORMATION_PRESETS.map((preset) => [preset.id, preset]));
+    expect([...byId.keys()]).toEqual(expect.arrayContaining(['strengthen-tag', 'add-tag', 'remove-tag']));
+    for (const [id, suffix] of [['strengthen-tag', 'Tag to strengthen: '], ['add-tag', 'Tag to add: '], ['remove-tag', 'Tag to remove: ']]) {
+      const preset = byId.get(id)!;
+      expect(preset.instruction).toContain('selected prose');
+      expect(preset.instruction).toContain('Return only the revised story');
+      expect(preset.instruction.endsWith(suffix)).toBe(true);
+      expect(transformationInstructionIssue(preset.instruction)).toBe('tag-target-required');
+      expect(transformationInstructionIssue(`${preset.instruction}Found Family`)).toBeUndefined();
+    }
   });
 
   it('gives ambiguous cleanup presets conservative decision rules', () => {
