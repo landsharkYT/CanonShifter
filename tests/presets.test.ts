@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   TRANSFORMATION_PRESETS,
+  transformationInstructionIssue,
   isUserPreset,
   nextUserPresetCopyName,
   sortUserPresets,
@@ -28,15 +29,30 @@ describe('transformation presets', () => {
 
   it('selects conservative guardrails suited to each preset', () => {
     expect(TRANSFORMATION_PRESETS.map(({ id, guardrails }) => [id, guardrails])).toEqual([
-      ['remove-author-intrusions', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
+      ['remove-author-intrusions', { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
       ['soften-selected-content', { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true }],
       ['character-reader', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true }],
       ['epithet-eradicator', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
       ['wall-of-text-breaker', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
       ['tense-synchronizer', { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true }],
-      ['low-stakes-pacing-balancer', { length: { aiChoice: false, minPercent: 60, maxPercent: 90 }, dialogue: 'verbatim', strict: true }],
-      ['sensory-dilation', { length: { aiChoice: false, minPercent: 150, maxPercent: 200 }, dialogue: 'verbatim', strict: true }]
+      ['low-stakes-pacing-balancer', { length: { aiChoice: true, minPercent: 60, maxPercent: 100 }, dialogue: 'verbatim', strict: true }],
+      ['sensory-dilation', { length: { aiChoice: false, minPercent: 110, maxPercent: 175 }, dialogue: 'verbatim', strict: true }]
     ]);
+  });
+
+  it('requires the reader to finish the softening instruction', () => {
+    const preset = TRANSFORMATION_PRESETS.find((candidate) => candidate.id === 'soften-selected-content');
+    expect(transformationInstructionIssue('')).toBe('required');
+    expect(transformationInstructionIssue(preset!.instruction)).toBe('softening-category-required');
+    expect(transformationInstructionIssue(`${preset!.instruction}graphic violence`)).toBeUndefined();
+  });
+
+  it('gives ambiguous cleanup presets conservative decision rules', () => {
+    const byId = new Map(TRANSFORMATION_PRESETS.map((preset) => [preset.id, preset.instruction]));
+    expect(byId.get('remove-author-intrusions')).toContain('If uncertain');
+    expect(byId.get('epithet-eradicator')).toContain('unambiguous');
+    expect(byId.get('tense-synchronizer')).toContain('intentional tense shifts');
+    expect(byId.get('low-stakes-pacing-balancer')).toContain('leave it unchanged');
   });
 
   it('expands sensory detail without advancing the story', () => {

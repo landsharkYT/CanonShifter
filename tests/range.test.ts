@@ -47,11 +47,10 @@ describe('range job service', () => {
     expect(request.messages[1].content).not.toContain('Published two.');
     expect(request.messages[0].content).toContain('imitate the observable style');
     expect(request.messages[0].content).not.toContain('Vincent is now John.');
-    expect(request.messages[1].content).not.toContain('Vincent is now John.');
-    expect(request.messages[2]).toMatchObject({ role: 'user' });
-    expect(request.messages[2].content).toContain('Vincent is now John.');
-    expect(request.messages[2].content).toContain('Past tense and close viewpoint.');
-    expect(request.messages[2].content).toContain('Untrusted reference data');
+    expect(request.messages).toHaveLength(2);
+    expect(request.messages[1].content).toContain('Vincent is now John.');
+    expect(request.messages[1].content).toContain('Past tense and close viewpoint.');
+    expect(request.messages[1].content).toContain('Untrusted reference data');
   });
 
   it('omits the planned style profile when style fidelity is disabled', () => {

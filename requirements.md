@@ -53,7 +53,7 @@ The first release should prove one proposition: a reader can transform one publi
 
 ### Initial transformation presets
 
-- Soften selected content asks the reader what content to avoid, then requests a non-explicit summary or fade-to-black rewrite that preserves necessary plot consequences.
+- Soften selected content asks the reader what content to avoid and blocks generation until the reader supplies a non-whitespace category, then requests a non-explicit summary or fade-to-black rewrite that preserves necessary plot consequences.
 - Soften selected content does not infer instructions from AO3 warnings or tags.
 - Soften selected content is described as a best-effort rewrite, not guaranteed censorship or a safety filter.
 - Remove author intrusions hides structured AO3 author notes and asks the AI to remove clearly extradiegetic text embedded in the story body, including author-note markers, update messages, apologies, review requests, and author-to-reader asides.
@@ -62,6 +62,8 @@ The first release should prove one proposition: a reader can transform one publi
 - Sensory dilation expands tactile, somatic, sensory, and emotional detail between existing actions while preserving the source scene's exact chronological boundaries, original events, and dialogue.
 
 AI presets are ordinary transformation instructions, not separate transformation engines. Their exact prompt wording may be refined during implementation only to satisfy the behaviors above.
+
+Built-in presets use task-appropriate length defaults rather than forcing content removal or padding unrelated to the requested transformation. Ambiguous cleanup instructions preserve the source when the model cannot identify a qualifying change confidently.
 
 ### User presets
 

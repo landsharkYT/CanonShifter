@@ -14,7 +14,7 @@ import {
   type DialogueGuardrail,
   type TransformationGuardrails
 } from '../../src/transformation/service';
-import { TRANSFORMATION_PRESETS, type UserPreset } from '../../src/presets';
+import { TRANSFORMATION_PRESETS, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 
 interface WorkspaceState {
   snapshot: ChapteredWorkSnapshot;
@@ -47,6 +47,10 @@ const error = ref('');
 const spendingCapUsd = ref<number>();
 const unknownPricingAcknowledged = ref(false);
 const now = ref(Date.now());
+const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
+const instructionValidationError = computed(() => instructionIssue.value === 'softening-category-required'
+  ? transformationInstructionError(instruction.value)
+  : undefined);
 let clock: ReturnType<typeof setInterval> | undefined;
 
 const chapters = computed(() => workspace.value?.snapshot.chapters ?? []);
@@ -220,7 +224,11 @@ function applyPreset(event: Event): void {
 }
 
 async function start(): Promise<void> {
-  if (!workspace.value || !instruction.value.trim() || active.value) return;
+  if (!workspace.value || active.value) return;
+  if (instructionIssue.value) {
+    error.value = transformationInstructionError(instruction.value) ?? 'Enter a transformation instruction first.';
+    return;
+  }
   busy.value = true;
   error.value = '';
   try {
@@ -344,6 +352,7 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
         <h2 id="instruction-heading">Transformation</h2>
         <label>Preset<select :disabled="frozen" @change="applyPreset"><option value="">Choose a preset…</option><optgroup label="Built-in"><option v-for="preset in TRANSFORMATION_PRESETS" :key="preset.id" :value="`builtin:${preset.id}`">{{ preset.label }}</option></optgroup><optgroup v-if="userPresets.length" label="Yours"><option v-for="preset in userPresets" :key="preset.id" :value="`user:${preset.id}`">{{ preset.name }}</option></optgroup></select></label>
         <label>Instruction<textarea v-model="instruction" rows="7" :disabled="frozen" placeholder="Describe the change you want"></textarea></label>
+        <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
         <fieldset :disabled="frozen">
           <legend>Guardrails</legend>
           <label><input v-model="aiChoice" type="checkbox"> AI’s choice for length</label>
@@ -359,7 +368,7 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
       <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} additional retained history</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">At least one selected chapter exceeds the configured model capacity.</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
       <section v-if="job" aria-labelledby="progress-heading"><h2 id="progress-heading">Job</h2><p role="status" aria-live="polite">{{ job.status }} · {{ progress }}</p><details v-if="job.continuityBrief || job.styleProfile"><summary>Continuity and style plan</summary><h3>Continuity brief</h3><pre>{{ job.continuityBrief }}</pre><h3>Style profile</h3><pre>{{ job.styleProfile }}</pre></details></section>
       <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate</summary><iframe class="preview" sandbox="" title="Candidate chapter preview" :srcdoc="needsReview.state.candidateHtml"></iframe></details><div class="review-actions"><button @click="resolveReview('accept')">Accept anyway</button><button @click="resolveReview('retry')">Retry chapter</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
-      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || !instruction.trim() || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
+      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
       <ol class="chapters"><li v-for="chapter in chapters" :key="chapter.chapterId"><span>{{ chapter.ordinal }}. {{ chapter.title }}</span><span class="chapter-actions"><strong>{{ job?.chapterStates[chapter.chapterId]?.status ?? (workspace.results.some(result => result.chapterId === chapter.chapterId) ? 'transformed' : 'source') }}</strong><button v-if="workspace.results.some(result => result.chapterId === chapter.chapterId)" :data-testid="`delete-chapter-${chapter.chapterId}`" :disabled="frozen" @click="deleteChapterResult(chapter.chapterId)">Delete</button></span></li></ol>
     </template>
   </main>

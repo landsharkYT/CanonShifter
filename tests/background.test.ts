@@ -85,6 +85,21 @@ describe('background provider access', () => {
     await expect(listener?.({ type: 'consume-preset-library-handoff', token })).resolves.toBeUndefined();
   });
 
+  it('rejects an unfinished softening preset before contacting a provider', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+
+    await expect(listener?.({
+      type: 'transform', tabId: 7,
+      extraction: {
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false,
+        sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+      },
+      instruction: 'Rewrite only the specified content non-explicitly. Content to avoid: ', baselineState: 'Source'
+    })).resolves.toEqual({ ok: false, error: 'Specify the content to avoid before generating.' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('locks preset mutations while a generation start is awaiting provider permission', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;

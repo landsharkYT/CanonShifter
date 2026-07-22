@@ -13,7 +13,7 @@ import {
   type TransformationGuardrails
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
-import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, type UserPreset } from '../../src/presets';
+import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import type { RangeJob } from '../../src/range/service';
 
 const page = shallowRef<PageInfo | null>(null);
@@ -38,6 +38,10 @@ const strictGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.strict);
 const styleFidelityGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.styleFidelity !== false);
 const userPresets = shallowRef<UserPreset[]>([]);
 const presetOrigin = shallowRef<PresetDraftOrigin>();
+const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
+const instructionValidationError = computed(() => instructionIssue.value === 'softening-category-required'
+  ? transformationInstructionError(instruction.value)
+  : undefined);
 
 function selectedGuardrails(): TransformationGuardrails {
   return normalizeTransformationGuardrails({
@@ -215,7 +219,11 @@ async function reloadAo3Page(): Promise<void> {
 }
 
 async function generate(): Promise<void> {
-  if (startingGeneration.value || !tabId.value || !page.value || page.value.extraction.status !== 'eligible' || !instruction.value.trim()) return;
+  if (startingGeneration.value || !tabId.value || !page.value || page.value.extraction.status !== 'eligible') return;
+  if (instructionIssue.value) {
+    error.value = transformationInstructionError(instruction.value) ?? 'Enter a transformation instruction first.';
+    return;
+  }
   error.value = '';
   otherActive.value = undefined;
   startingGeneration.value = true;
@@ -495,6 +503,7 @@ function usageText(usage: TokenUsage): string {
       <label for="instruction">Transformation instruction</label>
       <p class="status">Transformation base: {{ selectedChapterVersion ? `V${selectedChapterVersion.versionNumber}` : 'Source' }}</p>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
+      <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
       <fieldset class="guardrails" :disabled="controlsLocked">
         <legend>Transformation guardrails</legend>
         <div class="length-heading"><span>Length</span><label><input v-model="aiChoosesLength" data-testid="ai-length-choice" type="checkbox"> AI’s choice</label></div>
@@ -531,7 +540,7 @@ function usageText(usage: TokenUsage): string {
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>

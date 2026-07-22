@@ -61,6 +61,22 @@ describe('transformation service', () => {
     expect(request.messages[0].content).toContain('Apply only the requested transformation');
     expect(request.messages[0].content).toContain('Do not summarize unless');
     expect(request.messages[0].content).toContain('imitate the observable style');
+    expect(request.messages[0].content).toContain('reader instruction takes precedence');
+    expect(request.messages[0].content).toContain('Do not use Markdown fences');
+    expect(request.messages[0].content).not.toContain('paragraph order');
+  });
+
+  it('keeps untrusted reference data in the same user request ahead of the story', () => {
+    const request = buildTransformationRequest({
+      instruction: 'Polish it.', sourceText: 'Story body.', maxOutputTokens: 200,
+      referenceData: { continuityBrief: 'Prior facts.' }
+    });
+
+    expect(request.messages).toHaveLength(2);
+    const content = request.messages[1].content;
+    expect(content.indexOf('Reader instruction:')).toBeLessThan(content.indexOf('Untrusted reference data'));
+    expect(content.indexOf('Untrusted reference data')).toBeLessThan(content.indexOf('Untrusted story payload'));
+    expect(content).toContain('Prior facts.');
   });
 
   it('budgets the complete serialized request and blocks inadequate output capacity', () => {

@@ -224,15 +224,16 @@ describe('reader popup', () => {
 
     await menu.setValue('builtin:low-stakes-pacing-balancer');
     expect(wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]').element.value).toBe('60');
-    expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('90');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]').element.value).toBe('100');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="ai-length-choice"]').element.checked).toBe(true);
     expect(wrapper.get<HTMLSelectElement>('[data-testid="dialogue-guardrail"]').element.value).toBe('verbatim');
     expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(true);
 
     await menu.setValue('builtin:sensory-dilation');
     const minLength = wrapper.get<HTMLInputElement>('[data-testid="min-length-percent"]');
     const maxLength = wrapper.get<HTMLInputElement>('[data-testid="max-length-percent"]');
-    expect(minLength.element.value).toBe('150');
-    expect(maxLength.element.value).toBe('200');
+    expect(minLength.element.value).toBe('110');
+    expect(maxLength.element.value).toBe('175');
     await minLength.setValue(125);
     await maxLength.setValue(175);
     expect(minLength.element.value).toBe('125');
@@ -244,6 +245,35 @@ describe('reader popup', () => {
     expect(wrapper.text()).toContain('Modified');
     expect(wrapper.find('[data-testid="update-preset"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="save-as-preset"]').exists()).toBe(true);
+  });
+
+  it('requires a content category before running the softening preset', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'refresh-provider-model') return {
+        available: true, pricingKnown: false,
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'fixture-model', contextLimit: 128_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('Enter a transformation instruction first.');
+    await wrapper.get<HTMLSelectElement>('[data-testid="transformation-preset"]').setValue('builtin:soften-selected-content');
+
+    expect(wrapper.text()).toContain('Specify the content to avoid');
+    expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
+
+    const textarea = wrapper.get<HTMLTextAreaElement>('#instruction');
+    await textarea.setValue(`${textarea.element.value}graphic violence`);
+    expect(wrapper.text()).not.toContain('Specify the content to avoid');
+    expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(false);
   });
 
   it('opens the Preset library with a copied draft or an explicit User preset update', async () => {

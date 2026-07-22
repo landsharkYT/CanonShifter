@@ -24,6 +24,24 @@ export type UserPresetInput = Pick<UserPreset, 'name' | 'instruction' | 'guardra
 export const MAX_USER_PRESETS = 200;
 export const MAX_USER_PRESET_NAME_LENGTH = 80;
 export const MAX_PRESET_INSTRUCTION_LENGTH = 10_000;
+const SOFTEN_CONTENT_MARKER = 'content to avoid:';
+
+export type TransformationInstructionIssue = 'required' | 'softening-category-required';
+
+export function transformationInstructionIssue(instruction: string): TransformationInstructionIssue | undefined {
+  const normalized = instruction.trim().toLocaleLowerCase();
+  if (!normalized) return 'required';
+  if (normalized.endsWith(SOFTEN_CONTENT_MARKER)) return 'softening-category-required';
+  return undefined;
+}
+
+export function transformationInstructionError(instruction: string): string | undefined {
+  switch (transformationInstructionIssue(instruction)) {
+    case 'required': return 'Enter a transformation instruction first.';
+    case 'softening-category-required': return 'Specify the content to avoid before generating.';
+    case undefined: return undefined;
+  }
+}
 
 export function validateUserPresetInput(input: UserPresetInput):
   | { ok: true; value: UserPresetInput }
@@ -121,14 +139,14 @@ export const TRANSFORMATION_PRESETS: readonly TransformationPreset[] = [
   {
     id: 'remove-author-intrusions',
     label: 'Remove author intrusions',
-    guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true },
-    instruction: 'Remove clear author intrusions, including update messages, apologies, review requests, and author-to-reader asides. Preserve intentional narrator and character fourth-wall breaks.'
+    guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true },
+    instruction: 'Remove only clear extradiegetic author intrusions from the story body, including A/N or Author’s Note markers, update messages, apologies, review requests, and direct author-to-reader asides. Preserve narrator or character fourth-wall breaks and every passage that belongs to the fiction. If uncertain whether text is author commentary, leave it unchanged.'
   },
   {
     id: 'soften-selected-content',
     label: 'Soften selected content',
     guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
-    instruction: 'Soften the reader-specified content with non-explicit summary or fade-to-black treatment while preserving plot consequences. Content to avoid: '
+    instruction: 'Rewrite only the specified content non-explicitly. Use a brief summary when its plot consequences must remain clear; otherwise fade to black. Preserve the lead-in, aftermath, character knowledge, and later consequences. Content to avoid: '
   },
   {
     id: 'character-reader',
@@ -136,9 +154,9 @@ export const TRANSFORMATION_PRESETS: readonly TransformationPreset[] = [
     guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
     instruction: [
       'Convert this reader-insert story into a third-person limited narrative.',
-      'Replace all instances of “Y/N”, “Reader”, and second-person pronouns referring to the reader with the name “John” and he/him pronouns.',
+      'Replace “Y/N” and “Reader” only when they name the reader character, and replace second-person narration that refers to that character, with “John” and he/him pronouns. Do not change second-person speech addressed to someone else.',
       'Adjust verb conjugations so the result remains grammatical; for example, “You walk” becomes “John walks”.',
-      'Remove disruptive placeholder tags such as “(e/c)” and “(h/c)” by deleting them or choosing a natural, consistent descriptive trait.',
+      'Remove disruptive placeholder tags such as “(e/c)” and “(h/c)”. Use a descriptive trait only when the source establishes one; otherwise delete the placeholder cleanly.',
       'Preserve the plot, dialogue meaning, characterization, and point-of-view limitations.'
     ].join(' ')
   },
@@ -146,36 +164,36 @@ export const TRANSFORMATION_PRESETS: readonly TransformationPreset[] = [
     id: 'epithet-eradicator',
     label: 'Epithet eradicator',
     guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true },
-    instruction: 'Replace unnatural character epithets such as “the taller male”, “the bluenette”, and “the younger girl” with the character’s actual name or an appropriate pronoun. Do not alter the plot, dialogue, or general pacing. Only fix the epithets and grammatical awkwardness they caused.'
+    instruction: 'Replace unnatural character epithets such as “the taller male”, “the bluenette”, and “the younger girl” with an established name or an appropriate pronoun only when the referent is unambiguous. Preserve purposeful epithets and descriptions when a name is unknown. Do not alter the plot, dialogue, or pacing; fix only qualifying epithets and the grammatical awkwardness they caused.'
   },
   {
     id: 'wall-of-text-breaker',
     label: 'Wall of text breaker',
     guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true },
-    instruction: 'Reformat the story for readability. Start a new paragraph whenever a different character speaks. Break monolithic internal monologue into digestible paragraphs of roughly three to five sentences. Do not rewrite, modernize, or delete the author’s words; only change paragraph boundaries and add clearly missing quotation marks.'
+    instruction: 'Change only paragraph boundaries to improve readability. Start a new paragraph whenever the speaker changes, and divide monolithic internal monologue at natural thought transitions, usually after three to five sentences. Preserve every word, punctuation mark, and event in its original order; do not rewrite, modernize, add, or delete text.'
   },
   {
     id: 'tense-synchronizer',
     label: 'Tense synchronizer',
     guardrails: { length: { aiChoice: false, minPercent: 90, maxPercent: 110 }, dialogue: 'verbatim', strict: true },
-    instruction: 'Rewrite the story into consistent past tense. Maintain the author’s vocabulary, stylistic choices, tone, plot, and dialogue. Modify only the verbs and closely related grammar required to eliminate unintended shifts between past and present tense.'
+    instruction: 'Correct unintended narrative shifts between present and past tense so the surrounding narrative remains consistently in past tense. Preserve dialogue, quotations, universal statements, flashbacks, interior thoughts, and other intentional tense shifts. Maintain the source vocabulary, style, tone, plot, and dialogue; modify only verbs and closely related grammar that require correction.'
   },
   {
     id: 'low-stakes-pacing-balancer',
     label: 'Low-stakes pacing balancer',
-    guardrails: { length: { aiChoice: false, minPercent: 60, maxPercent: 90 }, dialogue: 'verbatim', strict: true },
-    instruction: 'Improve sluggish pacing by condensing repetitive, step-by-step descriptions of mundane actions into concise, atmospheric summaries. Preserve the low-stakes or slice-of-life tone without adding drama or conflict. Keep all character dialogue and meaningful emotional introspection intact.'
+    guardrails: { length: { aiChoice: true, minPercent: 60, maxPercent: 100 }, dialogue: 'verbatim', strict: true },
+    instruction: 'Condense only repetitive, step-by-step descriptions of mundane actions into concise, atmospheric prose. Preserve the low-stakes or slice-of-life tone without adding drama or conflict, and keep all dialogue, distinct events, and meaningful emotional introspection intact. If a passage is already concise or contributes meaningfully to mood, characterization, or continuity, leave it unchanged.'
   },
   {
     id: 'sensory-dilation',
     label: 'Sensory dilation',
-    guardrails: { length: { aiChoice: false, minPercent: 150, maxPercent: 200 }, dialogue: 'verbatim', strict: true },
+    guardrails: { length: { aiChoice: false, minPercent: 110, maxPercent: 175 }, dialogue: 'verbatim', strict: true },
     instruction: [
-      'Expand the existing scene through temporal dilation and deeply magnified sensual, tactile, somatic, sensory, and emotional detail without advancing the plot or timeline.',
+      'Expand the existing scene through temporal dilation and closely observed tactile, somatic, sensory, and emotional detail without advancing the plot or timeline.',
       'The result must begin and end at the exact same chronological points as the source.',
       'Do not introduce new events, complete or resolve existing actions, or move characters into new situations. Do not add new dialogue.',
       'Stretch the spaces between existing actions by attending to breath, temperature, pressure, texture and fabric friction, scent, sound, posture, and internal physical and emotional responses.',
-      'Integrate additions seamlessly around the original actions and dialogue. Avoid repetitive or ornamental filler; every addition must deepen the existing moment.'
+      'Do not invent memories, beliefs, desires, or sensations unsupported by the scene and viewpoint. Integrate additions seamlessly around the original actions and dialogue. Avoid repetitive or ornamental filler; every addition must deepen the existing moment.'
     ].join(' ')
   }
 ];

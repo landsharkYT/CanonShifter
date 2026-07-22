@@ -11,6 +11,7 @@ import { runRangeJob } from '../src/range/runner';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
 import type { SavedChapterResult } from '../src/storage/story-data';
 import { createV5Backup, readV4Backup, readV5Backup } from '../src/backup/archive';
+import { transformationInstructionError } from '../src/presets';
 
 declare const __CANONSHIFTER_E2E__: boolean;
 
@@ -303,6 +304,8 @@ async function startTransformation(message: Extract<RuntimeMessage, { type: 'tra
 }
 
 async function beginTransformation(message: Extract<RuntimeMessage, { type: 'transform' }>): Promise<{ ok: true; session: GenerationSession } | { ok: false; error: string }> {
+  const instructionError = transformationInstructionError(message.instruction);
+  if (instructionError) return { ok: false, error: instructionError };
   const providerSettings = await retention.provider();
   if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
   if (!selectedModelAvailable) return { ok: false, error: 'The selected model is unavailable. Reselect and test a model first.' };
@@ -431,7 +434,8 @@ async function validateRangePreflight(
   provider: NonNullable<Awaited<ReturnType<typeof retention.provider>>>,
   transformationBases: Record<string, { modelText: string }>
 ): Promise<string | undefined> {
-  if (!message.instruction.trim()) return 'Enter a transformation instruction first.';
+  const instructionError = transformationInstructionError(message.instruction);
+  if (instructionError) return instructionError;
   let selection: ReturnType<typeof rangeSelection>;
   try { selection = rangeSelection(message.snapshot, message.startChapterId, message.endChapterId); }
   catch (cause) { return cause instanceof Error ? cause.message : 'The selected chapter range is invalid.'; }
