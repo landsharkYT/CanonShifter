@@ -1,0 +1,3 @@
+# Preserve stale version lineages without rebasing
+
+When an AO3 chapter's source fingerprint changes, CanonShifter will retain every version rooted in the previous fingerprint as one stale lineage, suspend its reading selection to Source, and permit explicit preview or deletion without allowing a stale version to become a reading selection or transformation base. A generation from updated Source begins a new fresh lineage at the chapter's next never-reused creation number; automatic rebase or merge is deferred because silently transplanting cumulative AI edits across changed source could corrupt plot and ancestry. Other chapters' fresh lineages remain unaffected.

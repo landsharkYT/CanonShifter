@@ -3,7 +3,7 @@ import type { ProviderSettings, SavedTransformation } from './retention/service'
 import type { TransformationGuardrails } from './transformation/service';
 import type { UserPresetInput } from './presets';
 import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
-import type { SavedChapterResult } from './storage/story-data';
+import type { ChapterVersion, ReadingSelection, SavedChapterResult } from './storage/story-data';
 
 export interface PresetDraftOrigin {
   kind: 'builtin' | 'user';
@@ -36,6 +36,12 @@ export type RuntimeMessage =
   | { type: 'restore'; extraction: Extract<Ao3Extraction, { status: 'eligible' }> }
   | { type: 'prepare-range-snapshot' }
   | { type: 'open-range-workspace'; snapshot: ChapteredWorkSnapshot; currentChapterId: string; sourceTabId?: number }
+  | { type: 'open-version-history'; workId: string; workTitle?: string; chapters: Array<{ chapterId: string; ordinal: number; title: string; fingerprint: string }>; currentChapterId: string; sourceTabId?: number }
+  | { type: 'get-version-history-state' }
+  | { type: 'select-chapter-version'; workId: string; chapterId: string; versionId?: string; sourceTabId?: number }
+  | { type: 'delete-version-branch'; versionId: string }
+  | { type: 'generate-from-version'; workId: string; chapterId: string; versionId: string; sourceTabId?: number }
+  | { type: 'chapter-selection-changed'; workId: string; chapterId: string; result?: ChapterVersion }
   | { type: 'get-range-workspace-state' }
   | { type: 'start-range-job'; snapshot: ChapteredWorkSnapshot; startChapterId: string; endChapterId: string; instruction: string; guardrails?: TransformationGuardrails; verifyAdherence: boolean; contextBasis: 'current-reading' | 'published-source'; spendingCapUsd?: number; unknownPricingAcknowledged?: boolean }
   | { type: 'get-range-job'; workId: string }
@@ -98,5 +104,7 @@ export interface PageInfo {
   displayHtml?: string;
   presentation?: 'Source' | 'Transformed';
   chapterResults?: SavedChapterResult[];
+  chapterVersions?: ChapterVersion[];
+  readingSelections?: ReadingSelection[];
   chapterResultsEnabled?: boolean;
 }

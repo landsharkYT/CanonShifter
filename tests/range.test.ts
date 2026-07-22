@@ -36,14 +36,15 @@ describe('range job service', () => {
     expect(request.messages[0].content).toContain('observable writing style');
   });
 
-  it('always transforms the selected target from published source while carrying bounded continuity context', () => {
+  it('transforms only the selected parent text while carrying bounded continuity context', () => {
     const request = buildChapterTransformationRequest({
       chapter: snapshot.chapters[1]!, instruction: 'Polish it.', maxOutputTokens: 500,
+      baseText: '<p>Reader version two.</p>',
       continuityBrief: 'Stable facts.', styleProfile: 'Past tense and close viewpoint.',
       continuityLedger: 'Vincent is now John.', priorTail: 'Reader-version tail.'
     });
-    expect(request.messages[1].content).toContain('Published two.');
-    expect(request.messages[1].content).not.toContain('Reader version two');
+    expect(request.messages[1].content).toContain('Reader version two');
+    expect(request.messages[1].content).not.toContain('Published two.');
     expect(request.messages[0].content).toContain('imitate the observable style');
     expect(request.messages[0].content).not.toContain('Vincent is now John.');
     expect(request.messages[1].content).not.toContain('Vincent is now John.');

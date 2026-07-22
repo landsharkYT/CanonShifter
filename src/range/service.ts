@@ -29,6 +29,12 @@ export interface RangeSelection {
   causalChapters: ChapterSnapshot[];
 }
 
+export interface ChapterTransformationBase {
+  versionId?: string;
+  modelText: string;
+  sourceFingerprint: string;
+}
+
 export type RangeChapterState =
   | { status: 'source' }
   | { status: 'generating' }
@@ -52,6 +58,7 @@ export interface RangeJob {
   status: 'preparing' | 'planning' | 'active' | 'paused' | 'interrupted' | 'completed' | 'cancelled' | 'failed';
   phase: 'preparing-snapshot' | 'planning-context' | 'transforming' | 'reviewing' | 'repairing' | 'saving';
   chapterStates: Record<string, RangeChapterState>;
+  transformationBases?: Record<string, ChapterTransformationBase>;
   continuityBrief?: string;
   styleProfile?: string;
   continuityLedger?: string;
@@ -160,6 +167,7 @@ export function buildContinuitySynthesisRequest(partitionBriefs: Array<{ continu
 
 export function buildChapterTransformationRequest(input: {
   chapter: ChapterSnapshot;
+  baseText?: string;
   instruction: string;
   maxOutputTokens: number;
   guardrails?: TransformationGuardrails;
@@ -170,7 +178,7 @@ export function buildChapterTransformationRequest(input: {
 }): TransformationRequest {
   const request = buildTransformationRequest({
     instruction: input.instruction,
-    sourceText: input.chapter.modelText,
+    sourceText: input.baseText ?? input.chapter.modelText,
     maxOutputTokens: input.maxOutputTokens,
     guardrails: input.guardrails
   });
@@ -199,6 +207,7 @@ export function createRangeJob(input: {
   contextBasis?: 'current-reading' | 'published-source';
   pricingSnapshot?: PricingSnapshot;
   spendingCapUsd?: number;
+  transformationBases?: Record<string, ChapterTransformationBase>;
   now?: string;
 }): RangeJob {
   const selection = rangeSelection(input.snapshot, input.startChapterId, input.endChapterId);
@@ -221,6 +230,9 @@ export function createRangeJob(input: {
     status: selection.chapters.length === 1 ? 'active' : 'planning',
     phase: selection.chapters.length === 1 ? 'transforming' : 'planning-context',
     chapterStates: Object.fromEntries(input.snapshot.chapters.map(({ chapterId }) => [chapterId, { status: 'source' as const }])),
+    transformationBases: Object.fromEntries(selection.chapters.map((chapter) => [chapter.chapterId,
+      input.transformationBases?.[chapter.chapterId] ?? { modelText: chapter.modelText, sourceFingerprint: chapter.fingerprint }
+    ])),
     createdAt: now,
     updatedAt: now
   };

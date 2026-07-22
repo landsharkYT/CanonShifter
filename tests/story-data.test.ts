@@ -11,6 +11,56 @@ function result(chapterId: string, html: string): SavedChapterResult {
 }
 
 describe('story data repository', () => {
+  it('appends immutable child versions and atomically selects the accepted child', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const first = await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);
+    const second = await repository.checkpointChapterVersion(result('1', '<p>Second.</p>'), first.versionId, undefined, true);
+
+    await expect(repository.versionsForChapter('12345', '1')).resolves.toEqual([
+      expect.objectContaining({ versionId: first.versionId, versionNumber: 1 }),
+      expect.objectContaining({ versionId: second.versionId, versionNumber: 2, parentVersionId: first.versionId })
+    ]);
+    await expect(repository.chapterResult('12345', '1')).resolves.toMatchObject({ versionId: second.versionId, transformedHtml: '<p>Second.</p>' });
+  });
+
+  it('creates a branch from an older version without deleting descendants', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const first = await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);
+    await repository.checkpointChapterVersion(result('1', '<p>Second.</p>'), first.versionId, undefined, true);
+    const branch = await repository.checkpointChapterVersion(result('1', '<p>Branch.</p>'), first.versionId, undefined, true);
+
+    await expect(repository.versionsForChapter('12345', '1')).resolves.toHaveLength(3);
+    expect(branch).toMatchObject({ versionNumber: 3, parentVersionId: first.versionId });
+  });
+
+  it('deletes a version subtree and falls selection back to the nearest surviving ancestor', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const first = await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);
+    const second = await repository.checkpointChapterVersion(result('1', '<p>Second.</p>'), first.versionId, undefined, true);
+    await repository.checkpointChapterVersion(result('1', '<p>Third.</p>'), second.versionId, undefined, true);
+
+    await expect(repository.deleteVersionBranch(second.versionId)).resolves.toBe(2);
+    await expect(repository.versionsForChapter('12345', '1')).resolves.toEqual([first]);
+    await expect(repository.chapterResult('12345', '1')).resolves.toMatchObject({ versionId: first.versionId });
+  });
+
+  it('never reuses a deleted version number', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const first = await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);
+    const second = await repository.checkpointChapterVersion(result('1', '<p>Second.</p>'), first.versionId, undefined, true);
+    await repository.deleteVersionBranch(second.versionId);
+    const third = await repository.checkpointChapterVersion(result('1', '<p>Third.</p>'), first.versionId, undefined, true);
+    expect(third.versionNumber).toBe(3);
+  });
+
+  it('can retain Source as an explicit reading selection', async () => {
+    const repository = createMemoryStoryDataRepository();
+    await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);
+    await repository.selectChapterVersion('12345', '1', undefined);
+    await expect(repository.chapterResult('12345', '1')).resolves.toBeUndefined();
+    await expect(repository.readingSelectionsForWork('12345')).resolves.toEqual([{ workId: '12345', chapterId: '1', versionId: undefined }]);
+  });
+
   it('checkpoints and replaces one chapter without disturbing sibling results', async () => {
     const repository = createMemoryStoryDataRepository();
     await repository.saveChapterResult(result('1', '<p>First.</p>'));

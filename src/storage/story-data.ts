@@ -20,6 +20,20 @@ export interface SavedChapterResult {
   receipt?: TransformationReceipt;
 }
 
+export interface ChapterVersion extends SavedChapterResult {
+  versionId: string;
+  versionNumber: number;
+  parentVersionId?: string;
+}
+
+export interface ReadingSelection {
+  workId: string;
+  chapterId: string;
+  versionId?: string;
+}
+
+export interface VersionCounter { workId: string; chapterId: string; nextVersionNumber: number }
+
 export interface StoredRangeJob {
   id: string;
   workId: string;
@@ -48,20 +62,53 @@ export interface StoryDataRepository {
   workEnabled(workId: string): Promise<boolean>;
   workRetentions(): Promise<WorkRetention[]>;
   replaceAll(chapterResults: SavedChapterResult[], workRetentions: WorkRetention[]): Promise<void>;
+  replaceVersionHistory(versions: ChapterVersion[], selections: ReadingSelection[], workRetentions: WorkRetention[], counters?: VersionCounter[]): Promise<void>;
+  checkpointChapterVersion(result: SavedChapterResult, parentVersionId: string | undefined, job: StoredRangeJob | undefined, enabled: boolean, jobWithVersion?: (version: ChapterVersion) => StoredRangeJob): Promise<ChapterVersion>;
+  versionsForChapter(workId: string, chapterId: string): Promise<ChapterVersion[]>;
+  versionsForWork(workId: string): Promise<ChapterVersion[]>;
+  allChapterVersions(): Promise<ChapterVersion[]>;
+  allVersionCounters(): Promise<VersionCounter[]>;
+  selectChapterVersion(workId: string, chapterId: string, versionId: string | undefined): Promise<void>;
+  deleteReadingSelection(workId: string, chapterId: string): Promise<void>;
+  readingSelectionsForWork(workId: string): Promise<ReadingSelection[]>;
+  deleteVersionBranch(versionId: string): Promise<number>;
   clearAll(): Promise<void>;
 }
 
 export function createMemoryStoryDataRepository(): StoryDataRepository {
   const results = new Map<string, SavedChapterResult>();
+  const versions = new Map<string, ChapterVersion>();
+  const selections = new Map<string, ReadingSelection>();
+  const counters = new Map<string, VersionCounter>();
   const jobs = new Map<string, StoredRangeJob>();
   const works = new Map<string, WorkRetention>();
   return {
     async saveChapterResult(result) { results.set(chapterKey(result.workId, result.chapterId), structuredClone(result)); },
-    async chapterResult(workId, chapterId) { return clone(results.get(chapterKey(workId, chapterId))); },
-    async resultsForWork(workId) { return sortResults([...results.values()].filter((result) => result.workId === workId).map((result) => structuredClone(result))); },
+    async chapterResult(workId, chapterId) {
+      const selection = selections.get(chapterKey(workId, chapterId));
+      if (selection) return selection.versionId ? clone(versions.get(selection.versionId)) : undefined;
+      return clone(results.get(chapterKey(workId, chapterId)));
+    },
+    async resultsForWork(workId) {
+      const selected = [...selections.values()].filter((selection) => selection.workId === workId && selection.versionId)
+        .flatMap((selection) => versions.has(selection.versionId!) ? [structuredClone(versions.get(selection.versionId!)!)] : []);
+      const selectedChapters = new Set([...selections.values()].filter((selection) => selection.workId === workId).map(({ chapterId }) => chapterId));
+      const legacy = [...results.values()].filter((result) => result.workId === workId && !selectedChapters.has(result.chapterId)).map((result) => structuredClone(result));
+      return sortResults([...selected, ...legacy]);
+    },
     async allChapterResults() { return [...results.values()].map((result) => structuredClone(result)); },
-    async deleteChapterResult(workId, chapterId) { results.delete(chapterKey(workId, chapterId)); },
-    async deleteResultsForWork(workId) { for (const [key, result] of results) if (result.workId === workId) results.delete(key); },
+    async deleteChapterResult(workId, chapterId) {
+      results.delete(chapterKey(workId, chapterId));
+      for (const [id, version] of versions) if (version.workId === workId && version.chapterId === chapterId) versions.delete(id);
+      selections.delete(chapterKey(workId, chapterId));
+      counters.delete(chapterKey(workId, chapterId));
+    },
+    async deleteResultsForWork(workId) {
+      for (const [key, result] of results) if (result.workId === workId) results.delete(key);
+      for (const [id, version] of versions) if (version.workId === workId) versions.delete(id);
+      for (const [key, selection] of selections) if (selection.workId === workId) selections.delete(key);
+      for (const [key, counter] of counters) if (counter.workId === workId) counters.delete(key);
+    },
     async saveRangeJob(job) {
       if ([...jobs.values()].some((stored) => stored.workId === job.workId && stored.id !== job.id)) throw new Error('This work already has a resumable range job.');
       jobs.set(job.id, structuredClone(job));
@@ -78,11 +125,59 @@ export function createMemoryStoryDataRepository(): StoryDataRepository {
     async workEnabled(workId) { return works.get(workId)?.enabled ?? true; },
     async workRetentions() { return [...works.values()].map((work) => structuredClone(work)); },
     async replaceAll(chapterResults, workRetentions) {
-      results.clear(); jobs.clear(); works.clear();
+      results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear();
       for (const result of chapterResults) results.set(chapterKey(result.workId, result.chapterId), structuredClone(result));
       for (const work of workRetentions) works.set(work.workId, structuredClone(work));
     },
-    async clearAll() { results.clear(); jobs.clear(); works.clear(); }
+    async replaceVersionHistory(nextVersions, nextSelections, workRetentions, nextCounters) {
+      results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear();
+      for (const version of nextVersions) versions.set(version.versionId, structuredClone(version));
+      for (const selection of nextSelections) selections.set(chapterKey(selection.workId, selection.chapterId), structuredClone(selection));
+      for (const counter of nextCounters ?? inferredCounters(nextVersions)) counters.set(chapterKey(counter.workId, counter.chapterId), structuredClone(counter));
+      for (const work of workRetentions) works.set(work.workId, structuredClone(work));
+    },
+    async checkpointChapterVersion(result, parentVersionId, job, enabled, jobWithVersion) {
+      assertParent(versions, result, parentVersionId);
+      const key = chapterKey(result.workId, result.chapterId);
+      const siblings = [...versions.values()].filter((version) => version.workId === result.workId && version.chapterId === result.chapterId);
+      const number = counters.get(key)?.nextVersionNumber ?? Math.max(0, ...siblings.map(({ versionNumber }) => versionNumber)) + 1;
+      const version: ChapterVersion = { ...structuredClone(result), versionId: newVersionId(), versionNumber: number, ...(parentVersionId ? { parentVersionId } : {}) };
+      versions.set(version.versionId, version);
+      counters.set(key, { workId: version.workId, chapterId: version.chapterId, nextVersionNumber: number + 1 });
+      selections.set(key, { workId: version.workId, chapterId: version.chapterId, versionId: version.versionId });
+      const exactJob = jobWithVersion?.(version) ?? job;
+      if (exactJob) jobs.set(exactJob.id, structuredClone(exactJob));
+      works.set(version.workId, { workId: version.workId, enabled });
+      return structuredClone(version);
+    },
+    async versionsForChapter(workId, chapterId) { return sortVersions([...versions.values()].filter((version) => version.workId === workId && version.chapterId === chapterId).map((version) => structuredClone(version))); },
+    async versionsForWork(workId) { return sortVersions([...versions.values()].filter((version) => version.workId === workId).map((version) => structuredClone(version))); },
+    async allChapterVersions() { return sortVersions([...versions.values()].map((version) => structuredClone(version))); },
+    async allVersionCounters() { return [...counters.values()].map((counter) => structuredClone(counter)); },
+    async selectChapterVersion(workId, chapterId, versionId) {
+      if (versionId) {
+        const version = versions.get(versionId);
+        if (!version || version.workId !== workId || version.chapterId !== chapterId) throw new Error('That chapter version does not belong to this chapter.');
+      }
+      selections.set(chapterKey(workId, chapterId), { workId, chapterId, versionId });
+    },
+    async readingSelectionsForWork(workId) { return [...selections.values()].filter((selection) => selection.workId === workId).map((selection) => structuredClone(selection)); },
+    async deleteReadingSelection(workId, chapterId) { selections.delete(chapterKey(workId, chapterId)); },
+    async deleteVersionBranch(versionId) {
+      const root = versions.get(versionId);
+      if (!root) return 0;
+      const deleted = descendantIds(versions, versionId);
+      for (const id of deleted) versions.delete(id);
+      const key = chapterKey(root.workId, root.chapterId);
+      const selected = selections.get(key)?.versionId;
+      if (selected && deleted.has(selected)) {
+        let fallback = root.parentVersionId;
+        while (fallback && deleted.has(fallback)) fallback = versions.get(fallback)?.parentVersionId;
+        selections.set(key, { workId: root.workId, chapterId: root.chapterId, versionId: fallback });
+      }
+      return deleted.size;
+    },
+    async clearAll() { results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); }
   };
 }
 
@@ -91,18 +186,45 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
   return {
     saveChapterResult: (result) => put(database, 'chapterResults', { ...result, key: chapterKey(result.workId, result.chapterId) }),
     async chapterResult(workId, chapterId) {
+      const selected = await selectedVersion(database, workId, chapterId);
+      if (selected.found) return selected.version;
       const record = await get<SavedChapterResult & { key: string }>(database, 'chapterResults', chapterKey(workId, chapterId));
       return record && withoutKey(record);
     },
     async resultsForWork(workId) {
+      const selected = await selectedVersionsForWork(database, workId);
+      const selections = await getAllFromIndex<ReadingSelection & { key: string }>(database, 'readingSelections', 'workId', workId);
       const records = await getAllFromIndex<SavedChapterResult & { key: string }>(database, 'chapterResults', 'workId', workId);
-      return sortResults(records.map(withoutKey));
+      const selectedChapters = new Set(selections.map(({ chapterId }) => chapterId));
+      return sortResults([...selected, ...records.map(withoutKey).filter(({ chapterId }) => !selectedChapters.has(chapterId))]);
     },
     async allChapterResults() { return (await getAll<SavedChapterResult & { key: string }>(database, 'chapterResults')).map(withoutKey); },
-    deleteChapterResult: (workId, chapterId) => remove(database, 'chapterResults', chapterKey(workId, chapterId)),
+    async deleteChapterResult(workId, chapterId) {
+      const db = await database;
+      const versions = await getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'chapterKey', chapterKey(workId, chapterId));
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters'], 'readwrite');
+        transaction.objectStore('chapterResults').delete(chapterKey(workId, chapterId));
+        for (const version of versions) transaction.objectStore('chapterVersions').delete(version.versionId);
+        transaction.objectStore('readingSelections').delete(chapterKey(workId, chapterId));
+        transaction.objectStore('versionCounters').delete(chapterKey(workId, chapterId));
+        transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error);
+      });
+    },
     async deleteResultsForWork(workId) {
       const records = await getAllFromIndex<SavedChapterResult & { key: string }>(database, 'chapterResults', 'workId', workId);
-      await Promise.all(records.map((record) => remove(database, 'chapterResults', record.key)));
+      const versions = await getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'workId', workId);
+      const selections = await getAllFromIndex<ReadingSelection & { key: string }>(database, 'readingSelections', 'workId', workId);
+      const counters = (await getAll<VersionCounter & { key: string }>(database, 'versionCounters')).filter((counter) => counter.workId === workId);
+      const db = await database;
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters'], 'readwrite');
+        for (const record of records) transaction.objectStore('chapterResults').delete(record.key);
+        for (const version of versions) transaction.objectStore('chapterVersions').delete(version.versionId);
+        for (const selection of selections) transaction.objectStore('readingSelections').delete(selection.key);
+        for (const counter of counters) transaction.objectStore('versionCounters').delete(counter.key);
+        transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error);
+      });
     },
     async saveRangeJob(job) {
       const existing = await getAllFromIndex<StoredRangeJob>(database, 'rangeJobs', 'workId', job.workId);
@@ -130,8 +252,11 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
     async replaceAll(chapterResults, workRetentions) {
       const db = await database;
       await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction(['chapterResults', 'rangeJobs', 'works'], 'readwrite');
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works'], 'readwrite');
         transaction.objectStore('chapterResults').clear();
+        transaction.objectStore('chapterVersions').clear();
+        transaction.objectStore('readingSelections').clear();
+        transaction.objectStore('versionCounters').clear();
         transaction.objectStore('rangeJobs').clear();
         transaction.objectStore('works').clear();
         for (const result of chapterResults) transaction.objectStore('chapterResults').put({ ...result, key: chapterKey(result.workId, result.chapterId) });
@@ -141,20 +266,116 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
         transaction.onabort = () => reject(transaction.error ?? new Error('CanonShifter story-data replacement was aborted.'));
       });
     },
+    async replaceVersionHistory(nextVersions, nextSelections, workRetentions, counters) {
+      const db = await database;
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works'], 'readwrite');
+        for (const store of ['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works']) transaction.objectStore(store).clear();
+        for (const version of nextVersions) transaction.objectStore('chapterVersions').put({ ...version, chapterKey: chapterKey(version.workId, version.chapterId) });
+        for (const selection of nextSelections) transaction.objectStore('readingSelections').put({ ...selection, key: chapterKey(selection.workId, selection.chapterId) });
+        for (const counter of counters ?? inferredCounters(nextVersions)) transaction.objectStore('versionCounters').put({ ...counter, key: chapterKey(counter.workId, counter.chapterId) });
+        for (const work of workRetentions) transaction.objectStore('works').put(work);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error ?? new Error('Unable to replace CanonShifter version history.'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('CanonShifter version-history replacement was aborted.'));
+      });
+    },
+    async checkpointChapterVersion(result, parentVersionId, job, enabled, jobWithVersion) {
+      const db = await database;
+      return new Promise<ChapterVersion>((resolve, reject) => {
+        const transaction = db.transaction(['chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works'], 'readwrite');
+        const versionStore = transaction.objectStore('chapterVersions');
+        const request = versionStore.index('chapterKey').getAll(chapterKey(result.workId, result.chapterId));
+        let created: ChapterVersion;
+        request.onsuccess = () => {
+          const existing = request.result as ChapterVersion[];
+          if (parentVersionId) {
+            const parent = existing.find(({ versionId }) => versionId === parentVersionId);
+            if (!parent || parent.sourceFingerprint !== result.sourceFingerprint) { transaction.abort(); return; }
+          }
+          const key = chapterKey(result.workId, result.chapterId);
+          const counterRequest = transaction.objectStore('versionCounters').get(key);
+          counterRequest.onsuccess = () => {
+            const number = (counterRequest.result as (VersionCounter & { key: string }) | undefined)?.nextVersionNumber ?? Math.max(0, ...existing.map(({ versionNumber }) => versionNumber)) + 1;
+            created = { ...structuredClone(result), versionId: newVersionId(), versionNumber: number, ...(parentVersionId ? { parentVersionId } : {}) };
+            versionStore.put({ ...created, chapterKey: key });
+            transaction.objectStore('versionCounters').put({ key, workId: created.workId, chapterId: created.chapterId, nextVersionNumber: number + 1 });
+            transaction.objectStore('readingSelections').put({ key, workId: created.workId, chapterId: created.chapterId, versionId: created.versionId });
+            const exactJob = jobWithVersion?.(created) ?? job;
+            if (exactJob) transaction.objectStore('rangeJobs').put(exactJob);
+            transaction.objectStore('works').put({ workId: created.workId, enabled });
+          };
+          counterRequest.onerror = () => transaction.abort();
+        };
+        request.onerror = () => transaction.abort();
+        transaction.oncomplete = () => resolve(created!);
+        transaction.onerror = () => reject(transaction.error ?? new Error('Unable to checkpoint this chapter version.'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('The transformation base is missing or stale.'));
+      });
+    },
+    async versionsForChapter(workId, chapterId) {
+      return sortVersions((await getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'chapterKey', chapterKey(workId, chapterId))).map(withoutChapterKey));
+    },
+    async versionsForWork(workId) { return sortVersions((await getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'workId', workId)).map(withoutChapterKey)); },
+    async allChapterVersions() { return sortVersions((await getAll<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions')).map(withoutChapterKey)); },
+    async allVersionCounters() {
+      const stored = (await getAll<VersionCounter & { key: string }>(database, 'versionCounters')).map(withoutKey);
+      const keys = new Set(stored.map(({ workId, chapterId }) => chapterKey(workId, chapterId)));
+      const versions = (await getAll<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions')).map(withoutChapterKey);
+      const inferred = inferredCounters(versions).filter(({ workId, chapterId }) => !keys.has(chapterKey(workId, chapterId)));
+      return [...stored, ...inferred];
+    },
+    async selectChapterVersion(workId, chapterId, versionId) {
+      if (versionId) {
+        const version = await get<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', versionId);
+        if (!version || version.workId !== workId || version.chapterId !== chapterId) throw new Error('That chapter version does not belong to this chapter.');
+      }
+      await put(database, 'readingSelections', { key: chapterKey(workId, chapterId), workId, chapterId, versionId });
+    },
+    async readingSelectionsForWork(workId) {
+      return (await getAllFromIndex<ReadingSelection & { key: string }>(database, 'readingSelections', 'workId', workId)).map(withoutKey);
+    },
+    deleteReadingSelection: (workId, chapterId) => remove(database, 'readingSelections', chapterKey(workId, chapterId)),
+    async deleteVersionBranch(versionId) {
+      const db = await database;
+      const all = (await getAll<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions')).map(withoutChapterKey);
+      const root = all.find((version) => version.versionId === versionId);
+      if (!root) return 0;
+      const map = new Map(all.map((version) => [version.versionId, version]));
+      const deleted = descendantIds(map, versionId);
+      const selection = await get<ReadingSelection & { key: string }>(database, 'readingSelections', chapterKey(root.workId, root.chapterId));
+      let fallback = root.parentVersionId;
+      while (fallback && deleted.has(fallback)) fallback = map.get(fallback)?.parentVersionId;
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(['chapterVersions', 'readingSelections'], 'readwrite');
+        for (const id of deleted) transaction.objectStore('chapterVersions').delete(id);
+        if (selection?.versionId && deleted.has(selection.versionId)) transaction.objectStore('readingSelections').put({ key: chapterKey(root.workId, root.chapterId), workId: root.workId, chapterId: root.chapterId, versionId: fallback });
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error ?? new Error('Unable to delete this version branch.'));
+      });
+      return deleted.size;
+    },
     async clearAll() {
       const db = await database;
-      await Promise.all(['chapterResults', 'rangeJobs', 'works'].map((store) => requestResult(db.transaction(store, 'readwrite').objectStore(store).clear())));
+      await Promise.all(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works'].map((store) => requestResult(db.transaction(store, 'readwrite').objectStore(store).clear())));
     }
   };
 }
 
 export async function storyDataUsage(repository: StoryDataRepository): Promise<{ totalBytes: number; works: Array<{ workId: string; bytes: number }> }> {
   const byWork = new Map<string, number>();
-  for (const result of await repository.allChapterResults()) {
+  const versions = await repository.allChapterVersions();
+  const versionChapters = new Set(versions.map(({ workId, chapterId }) => chapterKey(workId, chapterId)));
+  const retained = [...versions, ...(await repository.allChapterResults()).filter(({ workId, chapterId }) => !versionChapters.has(chapterKey(workId, chapterId)))];
+  for (const result of retained) {
     byWork.set(result.workId, (byWork.get(result.workId) ?? 0) + byteLength(JSON.stringify(result)));
   }
   for (const job of await repository.rangeJobs()) byWork.set(job.workId, (byWork.get(job.workId) ?? 0) + byteLength(JSON.stringify(job)));
   for (const work of await repository.workRetentions()) byWork.set(work.workId, (byWork.get(work.workId) ?? 0) + byteLength(JSON.stringify(work)));
+  for (const counter of await repository.allVersionCounters()) byWork.set(counter.workId, (byWork.get(counter.workId) ?? 0) + byteLength(JSON.stringify(counter)));
+  for (const workId of [...byWork.keys()]) {
+    for (const selection of await repository.readingSelectionsForWork(workId)) byWork.set(workId, (byWork.get(workId) ?? 0) + byteLength(JSON.stringify(selection)));
+  }
   const works = [...byWork].map(([workId, bytes]) => ({ workId, bytes })).sort((a, b) => b.bytes - a.bytes);
   return { totalBytes: works.reduce((total, work) => total + work.bytes, 0), works };
 }
@@ -182,19 +403,17 @@ export async function ensureChapterResultCapacity(
   candidate: SavedChapterResult,
   limits: { workBytes: number; totalBytes: number } = { workBytes: MAX_RETAINED_WORK_BYTES, totalBytes: MAX_STORY_DATA_BYTES }
 ): Promise<void> {
-  const all = await repository.allChapterResults();
-  const retained = all.filter((result) => !(result.workId === candidate.workId && result.chapterId === candidate.chapterId));
   const candidateBytes = byteLength(JSON.stringify(candidate));
-  const workBytes = retained.filter(({ workId }) => workId === candidate.workId)
-    .reduce((total, result) => total + byteLength(JSON.stringify(result)), candidateBytes);
+  const usage = await storyDataUsage(repository);
+  const workBytes = (usage.works.find(({ workId }) => workId === candidate.workId)?.bytes ?? 0) + candidateBytes;
   if (workBytes > limits.workBytes) throw new Error('This chapter result would exceed CanonShifter’s per-work retained-data limit.');
-  const totalBytes = retained.reduce((total, result) => total + byteLength(JSON.stringify(result)), candidateBytes);
+  const totalBytes = usage.totalBytes + candidateBytes;
   if (totalBytes > limits.totalBytes) throw new Error('This chapter result would exceed CanonShifter’s total story-data limit.');
 }
 
 function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = factory.open('canonshifter-story-data', 2);
+    const request = factory.open('canonshifter-story-data', 4);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains('chapterResults')) {
@@ -205,6 +424,28 @@ function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
         : database.createObjectStore('rangeJobs', { keyPath: 'id' });
       if (!rangeJobs.indexNames.contains('workId')) rangeJobs.createIndex('workId', 'workId', { unique: true });
       if (!database.objectStoreNames.contains('works')) database.createObjectStore('works', { keyPath: 'workId' });
+      if (!database.objectStoreNames.contains('readingSelections')) {
+        const selections = database.createObjectStore('readingSelections', { keyPath: 'key' });
+        selections.createIndex('workId', 'workId');
+      }
+      if (!database.objectStoreNames.contains('versionCounters')) database.createObjectStore('versionCounters', { keyPath: 'key' });
+      if (!database.objectStoreNames.contains('chapterVersions')) {
+        const versions = database.createObjectStore('chapterVersions', { keyPath: 'versionId' });
+        versions.createIndex('workId', 'workId');
+        versions.createIndex('chapterKey', 'chapterKey');
+        if (database.objectStoreNames.contains('chapterResults')) {
+          const legacy = request.transaction!.objectStore('chapterResults').openCursor();
+          legacy.onsuccess = () => {
+            const cursor = legacy.result;
+            if (!cursor) return;
+            const { key: legacyKey, ...result } = cursor.value as SavedChapterResult & { key: string };
+            const versionId = `legacy-${result.workId}-${result.chapterId}`;
+            versions.put({ ...result, versionId, versionNumber: 1, chapterKey: legacyKey });
+            request.transaction!.objectStore('readingSelections').put({ key: legacyKey, workId: result.workId, chapterId: result.chapterId, versionId });
+            cursor.continue();
+          };
+        }
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('Unable to open CanonShifter story storage.'));
@@ -251,7 +492,56 @@ function withoutKey<T extends { key: string }>(value: T): Omit<T, 'key'> {
   delete rest.key;
   return rest as Omit<T, 'key'>;
 }
+function withoutChapterKey<T extends { chapterKey: string }>(value: T): Omit<T, 'chapterKey'> {
+  const rest: Partial<T> = { ...value };
+  delete rest.chapterKey;
+  return rest as Omit<T, 'chapterKey'>;
+}
+async function selectedVersion(database: Promise<IDBDatabase>, workId: string, chapterId: string): Promise<{ found: boolean; version?: ChapterVersion }> {
+  const selection = await get<ReadingSelection & { key: string }>(database, 'readingSelections', chapterKey(workId, chapterId));
+  if (!selection) return { found: false };
+  if (!selection.versionId) return { found: true };
+  const version = await get<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', selection.versionId);
+  return { found: true, version: version && withoutChapterKey(version) };
+}
+async function selectedVersionsForWork(database: Promise<IDBDatabase>, workId: string): Promise<ChapterVersion[]> {
+  const selections = await getAllFromIndex<ReadingSelection & { key: string }>(database, 'readingSelections', 'workId', workId);
+  const versions = await Promise.all(selections.flatMap((selection) => selection.versionId
+    ? [get<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', selection.versionId)]
+    : []));
+  return versions.flatMap((version) => version ? [withoutChapterKey(version)] : []);
+}
 function sortResults(results: SavedChapterResult[]): SavedChapterResult[] { return results.sort((a, b) => a.chapterId.localeCompare(b.chapterId, undefined, { numeric: true })); }
+function sortVersions(versions: ChapterVersion[]): ChapterVersion[] {
+  return versions.sort((a, b) => a.chapterId.localeCompare(b.chapterId, undefined, { numeric: true }) || a.versionNumber - b.versionNumber);
+}
+function inferredCounters(versions: ChapterVersion[]): VersionCounter[] {
+  const counters = new Map<string, VersionCounter>();
+  for (const version of versions) {
+    const key = chapterKey(version.workId, version.chapterId);
+    const nextVersionNumber = version.versionNumber + 1;
+    if ((counters.get(key)?.nextVersionNumber ?? 0) < nextVersionNumber) counters.set(key, { workId: version.workId, chapterId: version.chapterId, nextVersionNumber });
+  }
+  return [...counters.values()];
+}
+function newVersionId(): string { return globalThis.crypto?.randomUUID?.() ?? `version-${Date.now()}-${Math.random().toString(36).slice(2)}`; }
+function assertParent(versions: Map<string, ChapterVersion>, result: SavedChapterResult, parentVersionId?: string): void {
+  if (!parentVersionId) return;
+  const parent = versions.get(parentVersionId);
+  if (!parent || parent.workId !== result.workId || parent.chapterId !== result.chapterId) throw new Error('The transformation base does not belong to this chapter.');
+  if (parent.sourceFingerprint !== result.sourceFingerprint) throw new Error('A stale chapter version cannot be used as a transformation base.');
+}
+function descendantIds(versions: Map<string, ChapterVersion>, rootId: string): Set<string> {
+  const found = new Set([rootId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const version of versions.values()) if (version.parentVersionId && found.has(version.parentVersionId) && !found.has(version.versionId)) {
+      found.add(version.versionId); changed = true;
+    }
+  }
+  return found;
+}
 
 function isRangeJobRecord(value: unknown): value is { status: string; chapterStates: Record<string, unknown>; [key: string]: unknown } {
   return Boolean(value && typeof value === 'object' && typeof (value as { status?: unknown }).status === 'string'

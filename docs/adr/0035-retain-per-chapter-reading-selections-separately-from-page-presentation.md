@@ -1,0 +1,3 @@
+# Retain per-chapter reading selections separately from page presentation
+
+CanonShifter will retain one reading selection per chapter—Source or a fresh chapter version—and include those selections with version history in backups. Page presentation remains a browser-tab choice between temporarily showing source and showing the retained per-chapter selections: changing a selection updates the initiating tab and future visits, while other open tabs retain their current display until reloaded or explicitly changed. This preserves mixed chapter-by-chapter readings without making “Show source” erase version choices or forcing all tabs into lockstep.

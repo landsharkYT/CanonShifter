@@ -1,0 +1,3 @@
+# Review descendants against their transformation base
+
+Generation, adherence review, and repair will treat the selected parent version as a descendant's authoritative before-state, comparing the candidate against that base, the new instruction, enabled guardrails, and frozen current-reading continuity. AO3 Source remains the local lineage root and staleness reference but is not automatically supplied as a competing before-state, because source-based review could reject or undo intentional changes already accepted into the parent. The one-review/one-repair bound from ADR-0021 remains unchanged.

@@ -1,0 +1,3 @@
+# Checkpoint new chapter versions without replacing history
+
+Each accepted range output will be transactionally added as an immutable child of that chapter's frozen transformation base and become its reading selection, preserving every prior version rather than replacing a one-result slot. Preflight replaces destructive-replacement confirmation with a summary of version count, Source versus version bases, new branches, additional storage, calls, and cost; failure, cancellation, interruption, or skipping creates no version and preserves the prior selection. This retains the recoverability of ADR-0015 while making storage additive and version lineage explicit.

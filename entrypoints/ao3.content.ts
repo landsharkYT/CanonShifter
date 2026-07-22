@@ -5,7 +5,7 @@ import { Ao3Renderer } from '../src/ao3/render';
 import type { RuntimeMessage } from '../src/messages';
 import type { GenerationSession } from '../src/messages';
 import type { SavedTransformation } from '../src/retention/service';
-import type { SavedChapterResult } from '../src/storage/story-data';
+import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../src/storage/story-data';
 
 declare const __CANONSHIFTER_E2E__: boolean;
 
@@ -35,6 +35,8 @@ export default defineContentScript({
     if (!story) return;
     let saved: SavedTransformation | undefined;
     let chapterResults: SavedChapterResult[] = [];
+    let chapterVersions: ChapterVersion[] = [];
+    let readingSelections: ReadingSelection[] = [];
     let chapterResultsEnabled = true;
     let state: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved' = 'Source';
     let presentation: 'Source' | 'Transformed' = 'Source';
@@ -79,6 +81,8 @@ export default defineContentScript({
           displayHtml: state === 'Transformed' || state === 'Unsaved' ? renderer.currentHtml() : undefined,
           presentation,
           chapterResults,
+          chapterVersions,
+          readingSelections,
           chapterResultsEnabled
         });
         case 'apply-chapter-generation': {
@@ -92,6 +96,7 @@ export default defineContentScript({
         case 'apply-chapter-result': {
           if (message.result.workId !== workId) return Promise.resolve({ ok: true });
           chapterResults = [...chapterResults.filter(({ chapterId }) => chapterId !== message.result.chapterId), message.result];
+          if ('versionId' in message.result) chapterVersions = [...chapterVersions, message.result as ChapterVersion];
           renderer.setCanShowTransformed(chapterResultsEnabled && !paused);
           const sourceChapter = extractedChapters.find(({ chapterId }) => chapterId === message.result.chapterId);
           if (sourceChapter?.fingerprint === message.result.sourceFingerprint && chapterResultsEnabled && !paused && presentation === 'Transformed') {
@@ -99,6 +104,19 @@ export default defineContentScript({
           }
           setChapterStatus(message.result.chapterId, sourceChapter?.fingerprint === message.result.sourceFingerprint ? 'Transformed' : 'Stale');
           if (presentation === 'Transformed' && !paused) { renderer.setState('Transformed'); state = 'Transformed'; }
+          return Promise.resolve({ ok: true });
+        }
+        case 'chapter-selection-changed': {
+          if (message.workId !== workId) return Promise.resolve({ ok: true });
+          chapterResults = [...chapterResults.filter(({ chapterId }) => chapterId !== message.chapterId), ...(message.result ? [message.result] : [])];
+          readingSelections = [...readingSelections.filter(({ chapterId }) => chapterId !== message.chapterId), { workId, chapterId: message.chapterId, versionId: message.result?.versionId }];
+          const sourceChapter = extractedChapters.find(({ chapterId }) => chapterId === message.chapterId);
+          const chapterRenderer = chapterRenderers.get(message.chapterId);
+          if (presentation === 'Transformed' && chapterResultsEnabled && !paused) {
+            if (message.result && sourceChapter?.fingerprint === message.result.sourceFingerprint) chapterRenderer?.apply(message.result.transformedHtml);
+            else chapterRenderer?.restore();
+          }
+          setChapterStatus(message.chapterId, message.result ? (sourceChapter?.fingerprint === message.result.sourceFingerprint ? 'Transformed' : 'Stale') : 'Source');
           return Promise.resolve({ ok: true });
         }
         case 'apply':
@@ -217,12 +235,16 @@ export default defineContentScript({
       presentation?: 'Source' | 'Transformed';
       tabId?: number;
       chapterResults?: SavedChapterResult[];
+      chapterVersions?: ChapterVersion[];
+      readingSelections?: ReadingSelection[];
       chapterResultsEnabled?: boolean;
       rangeJob?: import('../src/range/service').RangeJob;
     };
     contentTab.id = restored.tabId;
     paused = restored.preferences.paused;
     chapterResults = restored.chapterResults ?? [];
+    chapterVersions = restored.chapterVersions ?? [];
+    readingSelections = restored.readingSelections ?? [];
     chapterResultsEnabled = restored.chapterResultsEnabled !== false;
     presentation = restored.presentation ?? (
       (restored.result.status === 'saved' && restored.result.record.enabled)
@@ -235,14 +257,14 @@ export default defineContentScript({
       applyAvailableChapterResults();
       if (chapterResults.length) state = 'Transformed';
     }
-    if (restored.result.status === 'saved') {
+    if (restored.result.status === 'saved' && !chapterResults.length) {
       saved = restored.result.record;
       renderer.setCanShowTransformed(Boolean(saved.enabled || (chapterResultsEnabled && chapterResults.length)) && !paused);
       if (!restored.preferences.paused && saved.enabled && presentation === 'Transformed') {
         renderer.apply(saved.transformedHtml);
         state = 'Transformed';
       }
-    } else if (restored.result.status === 'stale') {
+    } else if (restored.result.status === 'stale' && !chapterResults.length) {
       saved = restored.result.record;
       stale = true;
       renderer.setCanShowTransformed(false);

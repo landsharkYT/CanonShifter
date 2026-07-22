@@ -1,0 +1,3 @@
+# Bound provider context to the selected transformation base
+
+Generating a child version will send the selected transformation base, the new instruction and guardrails, and only the bounded continuity and style references needed for that call. Ancestor texts, sibling branches, previous transformation instructions, receipts, version metadata, and provider conversations remain local because the selected parent already embodies accepted prior edits; sending full lineage would inflate context, blur which prose is authoritative, and risk resurrecting abandoned changes. Lineage remains available for local selection, audit, backup, and deletion without becoming prompt history.

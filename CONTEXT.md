@@ -9,7 +9,7 @@ The story text published in a supported source chapter before CanonShifter chang
 _Avoid_: Original, canonical text
 
 **Transformation instruction**:
-The reader-selected direction describing how source text should be changed.
+The reader-selected direction describing how the transformation base should be changed. A child version does not inherit its parent's instruction, though that prior instruction remains retained as parent metadata.
 _Avoid_: Command, query
 
 **Preset**:
@@ -33,15 +33,39 @@ The extension surface where readers select a chapter range, review cost and call
 _Avoid_: Reader popup, transformed-work viewer, provider settings
 
 **Transformation**:
-A reader-requested relationship between source chapter text, a transformation instruction, and resulting transformed text, retained as a chapter result after acceptance.
-_Avoid_: Edit, revision
+A reader-requested relationship between a transformation base, a transformation instruction, and resulting transformed text retained as a chapter version after acceptance.
+_Avoid_: Request, provider call
+
+**Transformation base**:
+The source text or selected chapter version whose story text is directly transformed. A descendant version sends its selected parent's text rather than its ancestry as transformation input, while source text remains the immutable lineage root and local drift reference.
+_Avoid_: Generation baseline, context version, prompt context
+
+**Version lineage**:
+The immutable ancestry connecting source text to its descendant chapter versions through each version's transformation base.
+_Avoid_: Undo stack, mutable draft history, provider conversation
+
+**Version branch**:
+A lineage path created when a reader transforms an older selected chapter version while retaining descendants that were created from another version. Versions remain numbered by creation order and identify their parent; deleting a non-leaf version deletes its branch so descendants are never orphaned.
+_Avoid_: Overwritten history, forked work, duplicate chapter
+
+**Version number**:
+A stable, monotonically increasing display number assigned in chapter-local creation order across every branch and source fingerprint. Deleted or stale numbers are never reused, and retained versions are never renumbered.
+_Avoid_: Work revision, lineage depth, array index
 
 **Page presentation**:
-The reader-visible choice between source text and available transformed text for one AO3 work in one browser tab. A multi-chapter page may be mixed when only some visible chapters have chapter results.
+The temporary reader-visible choice between showing source text or each chapter's reading selection for one supported work in one browser tab. Showing source does not change retained reading selections, and a multi-chapter page may be mixed when chapters select different versions or Source.
 _Avoid_: Transformation enabled, saved view, Show source setting
 
+**Reading selection**:
+The retained per-chapter choice of Source or one fresh chapter version used for future visits, transformed presentation, and as that chapter's transformation base. An accepted new version becomes the selection atomically; changing it updates the initiating tab and future visits without forcing another already-open tab to change.
+_Avoid_: Page presentation, latest version, transformation enabled
+
+**Version history**:
+The storage-bounded, work-wide collection of immutable chapter versions and their lineage, retained until explicit deletion without a fixed version-count limit or silent eviction. Its dedicated reading surface permits exactly one Source or version selection per chapter and becomes available when any chapter in the work has multiple versions.
+_Avoid_: Work revision, provider chat history, undo buffer
+
 **Mixed presentation**:
-A multi-chapter page presentation in which completed chapters show transformed text while active, failed, stale, or unfinished chapters show their clearly labeled current state or source text.
+A multi-chapter page presentation in which chapters may show different reading selections while active, failed, stale, unfinished, or Source-selected chapters show their clearly labeled state or source text.
 _Avoid_: Partial transformed text, broken transformation, inconsistent view
 
 **Chapter status**:
@@ -49,19 +73,19 @@ The reader-visible state of one chapter in a multi-chapter presentation: Source,
 _Avoid_: Range progress, transformation enabled, page presentation
 
 **Adherence review**:
-A bounded AI evaluation of a candidate chapter result against its source chronology, transformation instruction, continuity brief, guardrails, and style-fidelity choice. It may trigger at most one repair attempt.
+A bounded AI evaluation of a candidate chapter version against its transformation base, transformation instruction, current-reading continuity, guardrails, and style-fidelity choice. It may trigger at most one repair attempt without treating AO3 Source as the before-state of a descendant version.
 _Avoid_: Agent loop, content moderation, proofreading
 
 **Needs review**:
-A paused chapter status indicating that a candidate chapter result still violates one or more adherence requirements after its permitted repair attempt and requires an explicit reader decision.
+A paused chapter status indicating that a candidate chapter version still violates one or more adherence requirements after its permitted repair attempt and requires an explicit reader decision.
 _Avoid_: Failed, Stale, provider refusal
 
 **Skipped chapter**:
 A selected chapter whose candidate was explicitly discarded so a range job could continue while that chapter remained source text.
-_Avoid_: Unselected chapter, Failed, deleted chapter result
+_Avoid_: Unselected chapter, Failed, deleted chapter version
 
 **Transformation enabled**:
-The retained per-work choice that determines whether a saved transformation is automatically presented on visits while keeping the transformation available for later use.
+The retained per-work choice that determines whether chapter reading selections are automatically presented on visits while keeping version history and selections available when disabled.
 _Avoid_: Page presentation, Paused, deleted
 
 **Transformation receipt**:
@@ -73,7 +97,7 @@ The reader-approved maximum estimated or provider-reported charge a range job ma
 _Avoid_: Account budget, provider credit limit, guaranteed final charge
 
 **Generation session**:
-The active attempt to produce one chapter result inside a range job, bound to its chapter identity and including its instruction, progress, and partial transformed text until it completes, fails, or is cancelled.
+The active attempt to produce one chapter version inside a range job, bound to its chapter identity and including its instruction, progress, and partial transformed text until it completes, fails, or is cancelled.
 _Avoid_: Request, popup state
 
 **Partial transformed text**:
@@ -89,7 +113,7 @@ The transformation instruction temporarily retained for one browser tab and work
 _Avoid_: Saved prompt, preset, generation request
 
 **Generation baseline**:
-The exact chapter presentation that existed when a generation session began: either source text or its last accepted chapter result. Cancellation or failure restores this presentation and discards partial transformed text.
+The exact chapter presentation that existed when a generation session began: either source text or its selected chapter version. Cancellation or failure restores this presentation and discards partial transformed text.
 _Avoid_: Source text, partial output, fallback text
 
 **Paused**:
@@ -121,32 +145,40 @@ An immutable, locally parsed view of an AO3 work's ordered chapters and eligible
 _Avoid_: AO3 download, cached work, provider payload
 
 **Range job**:
-One reader-initiated attempt to prepare context and transform a chapter range using a frozen instruction, guardrails, style-fidelity choice, provider model, work snapshot, and continuity brief. It tracks ordered chapter progress without making the range an all-or-nothing transaction.
+One reader-initiated attempt to prepare context and transform a chapter range using a frozen instruction, guardrails, style-fidelity choice, provider model, work snapshot, per-chapter transformation-base map, and continuity brief. It tracks ordered chapter progress without making the range an all-or-nothing transaction.
 _Avoid_: Atomic generation, whole-work request, queue
+
+**Transformation-base map**:
+The immutable range-job mapping from each selected chapter identity to the Source or chapter version frozen as its transformation base when the job starts. Version numbers and parents remain chapter-local rather than forming one work-wide revision.
+_Avoid_: Work version, synchronized revision, live reading selection
 
 **Range job phase**:
 A factual reader-visible stage of range processing: preparing a snapshot, planning context, transforming a chapter, reviewing, repairing, or saving. Overall progress is expressed with chapter and partition counts rather than a predicted percentage.
 _Avoid_: Completion percentage, spinner state, chapter status
 
 **Interrupted range job**:
-A retained range job paused because its active provider operation ended with a browser or extension restart. Completed chapter results remain available, partial streamed output is discarded, and continuation requires explicit reader action.
+A retained range job paused because its active provider operation ended with a browser or extension restart. Completed chapter versions remain available, partial streamed output is discarded, and continuation requires explicit reader action.
 _Avoid_: Failed job, automatically resumed request, cancelled job
 
 **Chaptered work**:
 A supported story represented as an ordered collection of stable chapter identities and eligible story bodies, independent of how a particular website publishes or displays those chapters.
 _Avoid_: AO3 work, multi-page scrape, chapter range
 
-**Chapter result**:
-A completed, independently retained transformation of one chapter within a range job. Completed chapter results survive cancellation or failure of another chapter in the same job.
-_Avoid_: Partial transformed text, range fragment, checkpoint file
+**Chapter version**:
+An immutable accepted transformation of one chapter, retaining its transformation base as a parent in the version lineage. Chapter versions survive cancellation or failure elsewhere in a range job and may become the transformation base for a descendant version.
+_Avoid_: Chapter result, revision, partial transformed text, checkpoint file
 
 **Transformed work**:
-The locally retained collection of chapter results for one AO3 work together with its work-level transformation enablement.
+The locally retained collection of chapter versions, their lineages, and reading selections for one supported work together with its work-level transformation enablement.
 _Avoid_: Whole-work output, merged transformation, range job
 
 **Current reading**:
-The causal chapter history visible to the reader, using a fresh accepted chapter result where one exists and AO3 source text otherwise. It may guide later range jobs but never replaces AO3 source as the input for a selected target chapter.
+The causal chapter history formed by each chapter's fresh reading selection, using source text for Source-selected or stale chapters. During a range job it advances with each newly accepted earlier chapter version while every selected target keeps its frozen transformation base.
 _Avoid_: Transformed source, alternate canon, work snapshot
+
+**Reading export**:
+A Markdown, PDF, or EPUB rendering of the composed current reading, using each chapter's Source or selected fresh version without embedding version lineage, instructions, receipts, or provider metadata.
+_Avoid_: Backup, version archive, provider transcript
 
 **Context chapter**:
 An unselected chapter preceding a chapter range that is supplied to the AI provider only to improve continuity and adherence. Its text is not rewritten or included in the transformed result; later unselected chapters are not context chapters.
@@ -157,7 +189,7 @@ A compact, AI-produced account of the identities, relationships, viewpoint, tens
 _Avoid_: Story summary, long-term memory, generated outline
 
 **Continuity ledger**:
-A strictly bounded, replace-in-place account of reader-version facts established by accepted chapter results and needed by later chapters in the same range job. It supplements but does not modify the source-derived continuity brief.
+A strictly bounded, replace-in-place account of reader-version facts established by accepted chapter versions and needed by later chapters in the same range job. It supplements but does not modify the source-derived continuity brief.
 _Avoid_: Append-only memory, partition brief, transformed chapter summary
 
 **Partition brief**:
@@ -185,20 +217,24 @@ Clearly extradiegetic author commentary embedded inside a story body, such as an
 _Avoid_: Author notes, narrative voice
 
 **Work identity**:
-The AO3 work ID used to associate chapter results and work-level transformation enablement across reloads, revisits, query parameters, and alternate URL forms.
+The AO3 work ID used to associate chapter versions, reading selections, and work-level transformation enablement across reloads, revisits, query parameters, and alternate URL forms.
 _Avoid_: Page identity, URL
 
 **Chapter identity**:
-The stable pair of an AO3 work ID and AO3 chapter ID used to associate a chapter result with its source chapter. A single-chapter work receives a stable synthetic chapter ID.
+The stable pair of an AO3 work ID and AO3 chapter ID used to associate a version lineage with its source chapter. A single-chapter work receives a stable synthetic chapter ID.
 _Avoid_: Chapter number, chapter URL, DOM position
 
 **Source fingerprint**:
-A stable digest of one chapter's normalized source segments eligible for transformation, used to recognize whether that chapter's source has changed since its chapter result was produced.
+A stable digest of one chapter's normalized source segments eligible for transformation, used to recognize whether that chapter's source has changed since its version lineage began without retaining historical published source bodies.
 _Avoid_: Page version, work ID
 
-**Stale transformation**:
-A chapter result whose source fingerprint no longer matches its current source chapter and therefore cannot be presented until replaced or deleted. Staleness in one chapter does not invalidate matching chapter results in the same transformed work.
-_Avoid_: Broken transformation, old version, stale work
+**Stale lineage**:
+A version lineage whose source fingerprint no longer matches its current source chapter. It remains available for explicit preview or deletion but cannot be a reading selection or transformation base; staleness in one chapter does not invalidate fresh lineages in the same transformed work.
+_Avoid_: Broken transformation, stale work, automatically rebased version
+
+**Removed chapter lineage**:
+A retained version lineage whose stable chapter identity no longer appears in the currently published work. It remains available for preview, deletion, and backup in a separate history section, but is excluded from presentation, reading selections, ranges, continuity context, and reading exports until the same chapter identity and source fingerprint reappear.
+_Avoid_: Deleted version, stale active chapter, orphaned result
 
 **AI provider**:
 The reader-selected external service that receives a transformation request and returns transformed text using the reader's own credential.
@@ -217,7 +253,7 @@ The single Firefox permission scope for the configured provider's scheme and hos
 _Avoid_: Allowed websites, provider allowlist
 
 **Backup**:
-A bounded, versioned, strictly validated, credential-free package of CanonShifter's retained chapter results, non-secret configuration, and preferences that can replace local extension data during restore. Imported backups are untrusted; supported older schemas receive documented defaults, while unknown versions and unsafe transformed markup are rejected.
+A bounded, versioned, strictly validated, credential-free package of CanonShifter's retained chapter versions, lineages, reading selections, non-secret configuration, and preferences that can replace local extension data during restore. Imported backups are untrusted; supported older schemas receive documented defaults, while unknown versions and unsafe transformed markup are rejected.
 _Avoid_: Story export, synchronization
 
 **Release-security baseline**:

@@ -10,7 +10,7 @@ import { chapterPlanningTokens, continuityPlanningInputBudget, createRangeJob, r
 import { runRangeJob } from '../src/range/runner';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
 import type { SavedChapterResult } from '../src/storage/story-data';
-import { createV4Backup, readV4Backup } from '../src/backup/archive';
+import { createV5Backup, readV4Backup, readV5Backup } from '../src/backup/archive';
 
 declare const __CANONSHIFTER_E2E__: boolean;
 
@@ -33,6 +33,7 @@ let rangeStarting = false;
 let activeRange: { controller: AbortController; job: RangeJob } | undefined;
 const cancelledRangeJobs = new Set<string>();
 const RANGE_WORKSPACE_KEY = 'canonshifter-range-workspace-v1';
+const VERSION_HISTORY_KEY = 'canonshifter-version-history-v1';
 
 export default defineBackground(() => {
   startup = migrateLegacyLocalState().then(async () => {
@@ -60,7 +61,12 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       }
       const preferences = await retention.preferences();
       const result = await retention.forSource(message.extraction.workId, message.extraction.fingerprint);
-      const chapterResults = await reconcileLegacyChapterResult(message.extraction);
+      const retainedChapterResults = await reconcileLegacyChapterResult(message.extraction);
+      const fingerprints = new Map(message.extraction.chapters.map(({ chapterId, fingerprint }) => [chapterId, fingerprint]));
+      for (const chapter of retainedChapterResults) if (fingerprints.has(chapter.chapterId) && fingerprints.get(chapter.chapterId) !== chapter.sourceFingerprint) {
+        await storyData.selectChapterVersion(message.extraction.workId, chapter.chapterId, undefined);
+      }
+      const chapterResults = retainedChapterResults.filter((chapter) => !fingerprints.has(chapter.chapterId) || fingerprints.get(chapter.chapterId) === chapter.sourceFingerprint);
       const chapterResultsEnabled = await storyData.workEnabled(message.extraction.workId);
       const generation = tabId ? await generationFor(tabId, message.extraction.workId) : undefined;
       let presentation = tabId ? await generationSessions.presentation(tabId, message.extraction.workId) : undefined;
@@ -68,7 +74,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         presentation = 'Source';
         await generationSessions.savePresentation(tabId, message.extraction.workId, 'Source');
       }
-      return { preferences, result, generation, presentation, tabId, chapterResults, chapterResultsEnabled, rangeJob: await rangeJobForWork(message.extraction.workId) };
+      return { preferences, result, generation, presentation, tabId, chapterResults, chapterVersions: await storyData.versionsForWork(message.extraction.workId), readingSelections: await storyData.readingSelectionsForWork(message.extraction.workId), chapterResultsEnabled, rangeJob: await rangeJobForWork(message.extraction.workId) };
     }
     case 'open-range-workspace': {
       await sessionStore.set(RANGE_WORKSPACE_KEY, {
@@ -77,6 +83,68 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         sourceTabId: message.sourceTabId ?? sender.tab?.id ?? 0
       });
       await browser.tabs.create({ url: (browser.runtime as unknown as { getURL(path: string): string }).getURL('/range.html') });
+      return { ok: true };
+    }
+    case 'open-version-history': {
+      await sessionStore.set(VERSION_HISTORY_KEY, {
+        workId: message.workId, workTitle: message.workTitle, currentChapterId: message.currentChapterId,
+        chapters: message.chapters.map(({ chapterId, ordinal, title, fingerprint }) => ({ chapterId, ordinal, title, fingerprint })),
+        sourceTabId: message.sourceTabId ?? sender.tab?.id ?? 0
+      });
+      await browser.tabs.create({ url: (browser.runtime as unknown as { getURL(path: string): string }).getURL('/version-history.html') });
+      return { ok: true };
+    }
+    case 'get-version-history-state': {
+      const draft = await sessionStore.get<{ workId: string; workTitle?: string; chapters: Array<{ chapterId: string; ordinal: number; title: string; fingerprint: string }>; currentChapterId: string; sourceTabId: number }>(VERSION_HISTORY_KEY);
+      if (!draft) return undefined;
+      const live = draft.sourceTabId ? await browser.tabs.sendMessage(draft.sourceTabId, { type: 'prepare-range-snapshot' }).catch(() => undefined) as { snapshot?: ChapteredWorkSnapshot } | undefined : undefined;
+      const liveSources = new Map(live?.snapshot?.workId === draft.workId ? live.snapshot.chapters.map(({ chapterId, sourceText }) => [chapterId, sourceText]) : []);
+      const chapters = draft.chapters.map((chapter) => ({ ...chapter, sourceText: liveSources.get(chapter.chapterId) }));
+      const job = await rangeJobForWork(draft.workId);
+      const versions = await storyData.versionsForWork(draft.workId);
+      const byId = new Map(versions.map((version) => [version.versionId, version]));
+      const fingerprintByChapter = new Map(draft.chapters.map(({ chapterId, fingerprint }) => [chapterId, fingerprint]));
+      for (const selection of await storyData.readingSelectionsForWork(draft.workId)) {
+        if (!fingerprintByChapter.has(selection.chapterId)) {
+          await storyData.deleteReadingSelection(draft.workId, selection.chapterId);
+          continue;
+        }
+        const selected = selection.versionId ? byId.get(selection.versionId) : undefined;
+        if (selected && fingerprintByChapter.has(selection.chapterId) && fingerprintByChapter.get(selection.chapterId) !== selected.sourceFingerprint) {
+          await storyData.selectChapterVersion(draft.workId, selection.chapterId, undefined);
+        }
+      }
+      const activeLocked = Boolean(active || generationStarting || rangeStarting || (activeRange && ['preparing', 'planning', 'active'].includes(activeRange.job.status)));
+      return { ...draft, chapters, versions, selections: await storyData.readingSelectionsForWork(draft.workId), selectionLocked: activeLocked, locked: Boolean(activeLocked || job) };
+    }
+    case 'select-chapter-version': {
+      if (active || generationStarting || rangeStarting || (activeRange && ['preparing', 'planning', 'active'].includes(activeRange.job.status))) throw new Error('Version selection is read-only while generation is active.');
+      const versions = await storyData.versionsForChapter(message.workId, message.chapterId);
+      const chosen = message.versionId ? versions.find(({ versionId }) => versionId === message.versionId) : undefined;
+      if (message.versionId && !chosen) throw new Error('That chapter version no longer exists.');
+      const history = await sessionStore.get<{ chapters: Array<{ chapterId: string; fingerprint: string }> }>(VERSION_HISTORY_KEY);
+      const source = history?.chapters.find(({ chapterId }) => chapterId === message.chapterId);
+      if (chosen && source?.fingerprint !== chosen.sourceFingerprint) throw new Error('A stale chapter version cannot be selected.');
+      await storyData.selectChapterVersion(message.workId, message.chapterId, message.versionId);
+      if (message.sourceTabId) await browser.tabs.sendMessage(message.sourceTabId, { type: 'chapter-selection-changed', workId: message.workId, chapterId: message.chapterId, result: chosen }).catch(() => undefined);
+      return { ok: true, result: chosen };
+    }
+    case 'delete-version-branch': {
+      if (active || activeRange || generationStarting || rangeStarting) throw new Error('Version deletion is locked while generation is active.');
+      const version = (await storyData.allChapterVersions()).find(({ versionId }) => versionId === message.versionId);
+      if (!version) return { ok: true, deleted: 0 };
+      if (await rangeJobForWork(version.workId)) throw new Error('Version deletion is locked while this work has a resumable job.');
+      const deleted = await storyData.deleteVersionBranch(message.versionId);
+      const selected = await storyData.chapterResult(version.workId, version.chapterId);
+      const history = await sessionStore.get<{ sourceTabId: number }>(VERSION_HISTORY_KEY);
+      if (history?.sourceTabId) await browser.tabs.sendMessage(history.sourceTabId, { type: 'chapter-selection-changed', workId: version.workId, chapterId: version.chapterId, result: selected && 'versionId' in selected ? selected as import('../src/storage/story-data').ChapterVersion : undefined }).catch(() => undefined);
+      return { ok: true, deleted };
+    }
+    case 'generate-from-version': {
+      if (active || activeRange || generationStarting || rangeStarting || await rangeJobForWork(message.workId)) throw new Error('New generation is locked while another job is active or resumable.');
+      await handleMessage({ type: 'select-chapter-version', workId: message.workId, chapterId: message.chapterId, versionId: message.versionId, sourceTabId: message.sourceTabId }, sender);
+      if (message.sourceTabId) await browser.tabs.update(message.sourceTabId, { active: true });
+      await (browser.action as unknown as { openPopup?: () => Promise<void> }).openPopup?.().catch(() => undefined);
       return { ok: true };
     }
     case 'get-range-workspace-state': {
@@ -89,6 +157,8 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         ...draft,
         job,
         results: await storyData.resultsForWork(draft.snapshot.workId),
+        versions: await storyData.versionsForWork(draft.snapshot.workId),
+        selections: await storyData.readingSelectionsForWork(draft.snapshot.workId),
         provider: provider ? omitProviderSecrets(provider) : undefined,
         storage
       };
@@ -140,11 +210,15 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-story-storage': {
       const usage = await storyDataUsage(storyData);
       const results = await storyData.allChapterResults();
+      const versions = await storyData.allChapterVersions();
       return {
         ...usage,
         works: usage.works.map((work) => ({
           ...work,
-          chapters: results.filter(({ workId }) => workId === work.workId).length
+          chapters: new Set([
+            ...results.filter(({ workId }) => workId === work.workId).map(({ chapterId }) => chapterId),
+            ...versions.filter(({ workId }) => workId === work.workId).map(({ chapterId }) => chapterId)
+          ]).size
         }))
       };
     }
@@ -181,13 +255,13 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       }
       return { ok: true, record: updated };
     }
-    case 'export-backup': return exportV4Backup();
+    case 'export-backup': return exportV5Backup();
     case 'inspect-backup': return typeof message.raw === 'string'
       ? retention.inspectBackup(message.raw)
-      : (await readV4Backup(message.raw)).summary;
+      : (await readArchiveBackup(message.raw)).summary;
     case 'restore-backup': return withPresetMutation(async () => {
       if (typeof message.raw === 'string') await restoreLegacyBackup(message.raw);
-      else await restoreV4Backup(message.raw);
+      else await restoreArchiveBackup(message.raw);
       return { ok: true };
     }, 'Backup restore is locked while a transformation is active.');
     case 'clear-data': return withPresetMutation(async () => {
@@ -237,10 +311,11 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
     return { ok: false, error: 'Provider permission was revoked. Test the connection again to grant access.' };
   }
 
+  const selectedBase = await storyData.chapterResult(message.extraction.workId, message.extraction.currentChapterId);
   const budget = estimateTransformationBudget({
     instruction: message.instruction,
     guardrails: message.guardrails,
-    sourceText: message.extraction.modelText,
+    sourceText: selectedBase?.sourceFingerprint === message.extraction.fingerprint ? selectedBase.transformedHtml : message.extraction.modelText,
     model: providerSettings.model,
     includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
     contextLimit: providerSettings.contextLimit,
@@ -320,7 +395,14 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
   } else if (!message.unknownPricingAcknowledged) {
     return { ok: false, error: 'Acknowledge that pricing is unknown and no reliable spending cap can be enforced.' };
   }
-  const preflightError = await validateRangePreflight(message, providerSettings);
+  const selectedByChapter = new Map((await storyData.resultsForWork(message.snapshot.workId)).map((result) => [result.chapterId, result]));
+  const transformationBases = Object.fromEntries(rangeSelection(message.snapshot, message.startChapterId, message.endChapterId).chapters.map((chapter) => {
+    const selected = selectedByChapter.get(chapter.chapterId);
+    return [chapter.chapterId, selected && selected.sourceFingerprint === chapter.fingerprint
+      ? { versionId: (selected as SavedChapterResult & { versionId?: string }).versionId, modelText: selected.transformedHtml, sourceFingerprint: chapter.fingerprint }
+      : { modelText: chapter.modelText, sourceFingerprint: chapter.fingerprint }];
+  }));
+  const preflightError = await validateRangePreflight(message, providerSettings, transformationBases);
   if (preflightError) return { ok: false, error: preflightError };
   const job = createRangeJob({
     snapshot: message.snapshot,
@@ -333,7 +415,8 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
     pricingSnapshot: providerSettings.pricing,
     spendingCapUsd: providerSettings.pricing ? message.spendingCapUsd : undefined,
     providerOrigin: new URL(providerSettings.baseUrl).origin,
-    model: providerSettings.model
+    model: providerSettings.model,
+    transformationBases
   });
   await notifyAo3Tabs({ type: 'page-presentation-changed', workId: job.workId, presentation: 'Transformed' });
   launchRangeJob(job, providerSettings);
@@ -345,7 +428,8 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
 
 async function validateRangePreflight(
   message: Extract<RuntimeMessage, { type: 'start-range-job' }>,
-  provider: NonNullable<Awaited<ReturnType<typeof retention.provider>>>
+  provider: NonNullable<Awaited<ReturnType<typeof retention.provider>>>,
+  transformationBases: Record<string, { modelText: string }>
 ): Promise<string | undefined> {
   if (!message.instruction.trim()) return 'Enter a transformation instruction first.';
   let selection: ReturnType<typeof rangeSelection>;
@@ -354,7 +438,7 @@ async function validateRangePreflight(
   const guardrails = normalizeTransformationGuardrails(message.guardrails);
   const budgets = selection.chapters.map((chapter) => estimateTransformationBudget({
     instruction: message.instruction,
-    sourceText: chapter.modelText,
+    sourceText: transformationBases[chapter.chapterId]?.modelText ?? chapter.modelText,
     model: provider.model,
     contextLimit: provider.contextLimit,
     maximumOutputTokens: provider.maxOutputTokens,
@@ -374,12 +458,9 @@ async function validateRangePreflight(
   const snapshotBytes = bytes(message.snapshot);
   if (snapshotBytes > MAX_WORK_SNAPSHOT_BYTES) return 'This work snapshot exceeds CanonShifter’s temporary storage limit.';
   const estimatedResultBytes = budgets.reduce((total, budget) => total + budget.reservedOutputTokens * 4 + 4_096, 0);
-  const replacements = await storyData.resultsForWork(message.snapshot.workId);
-  const selectedIds = new Set(selection.chapters.map(({ chapterId }) => chapterId));
-  const replacedBytes = replacements.filter(({ chapterId }) => selectedIds.has(chapterId)).reduce((total, result) => total + bytes(result), 0);
   const usage = await storyDataUsage(storyData);
   const workBytes = usage.works.find(({ workId }) => workId === message.snapshot.workId)?.bytes ?? 0;
-  const projectedDelta = snapshotBytes + estimatedResultBytes - replacedBytes;
+  const projectedDelta = snapshotBytes + estimatedResultBytes;
   if (workBytes + projectedDelta > MAX_RETAINED_WORK_BYTES) return 'This range would exceed CanonShifter’s per-work retained-data limit.';
   if (usage.totalBytes + projectedDelta > MAX_STORY_DATA_BYTES) return 'This range would exceed CanonShifter’s total story-data limit.';
   return undefined;
@@ -516,10 +597,12 @@ async function resolveRangeReview(message: Extract<RuntimeMessage, { type: 'reso
       receipt: state.receipt
     };
     await ensureChapterResultCapacity(storyData, result);
-    const checkpointed = recordChapterResult(job, chapter.chapterId, `${job.workId}:${chapter.chapterId}`);
-    await storyData.checkpointChapter(result, { id: checkpointed.id, workId: checkpointed.workId, value: checkpointed, updatedAt: checkpointed.updatedAt }, true);
+    const checkpointed = recordChapterResult(job, chapter.chapterId, `${job.id}:${chapter.chapterId}:${Date.now()}`);
+    const version = await storyData.checkpointChapterVersion(result, job.transformationBases?.[chapter.chapterId]?.versionId, { id: checkpointed.id, workId: checkpointed.workId, value: checkpointed, updatedAt: checkpointed.updatedAt }, true);
+    checkpointed.chapterStates[chapter.chapterId] = { status: 'transformed', resultId: version.versionId };
+    await storyData.saveRangeJob({ id: checkpointed.id, workId: checkpointed.workId, value: checkpointed, updatedAt: checkpointed.updatedAt });
     job = checkpointed;
-    await notifyAo3Tabs({ type: 'apply-chapter-result', result });
+    await notifyAo3Tabs({ type: 'apply-chapter-result', result: version });
   } else if (message.action === 'skip') {
     job = skipChapter(job, message.chapterId);
   } else {
@@ -579,6 +662,10 @@ async function runTransformation(
   let quickJobId: string | undefined;
   try {
     const extractedChapter = message.extraction.chapters.find(({ chapterId }) => chapterId === message.extraction.currentChapterId);
+    const selected = await storyData.chapterResult(message.extraction.workId, message.extraction.currentChapterId);
+    const transformationBase = selected && selected.sourceFingerprint === message.extraction.fingerprint
+      ? { versionId: (selected as SavedChapterResult & { versionId?: string }).versionId, modelText: selected.transformedHtml, sourceFingerprint: selected.sourceFingerprint }
+      : { modelText: message.extraction.modelText, sourceFingerprint: message.extraction.fingerprint };
     const snapshot: ChapteredWorkSnapshot = {
       workId: message.extraction.workId,
       acquiredAt: new Date().toISOString(),
@@ -593,7 +680,7 @@ async function runTransformation(
       }]
     };
     const budget = estimateTransformationBudget({
-      instruction: message.instruction, sourceText: message.extraction.modelText,
+      instruction: message.instruction, sourceText: transformationBase.modelText,
       model: providerSettings.model, contextLimit: providerSettings.contextLimit,
       maximumOutputTokens: providerSettings.maxOutputTokens, guardrails: message.guardrails
     });
@@ -612,6 +699,7 @@ async function runTransformation(
       spendingCapUsd,
       providerOrigin: new URL(providerSettings.baseUrl).origin,
       model: providerSettings.model,
+      transformationBases: { [message.extraction.currentChapterId]: transformationBase },
       now: new Date(generation.session.startedAt).toISOString()
     });
     quickJobId = job.id;
@@ -649,14 +737,8 @@ async function runTransformation(
       onChapterComplete: async (result) => {
         generation.latestHtml = result.transformedHtml;
         generation.session.characterCount = result.transformedHtml.length;
-        const record = {
-          workId: result.workId, sourceFingerprint: result.sourceFingerprint, transformedHtml: result.transformedHtml,
-          instruction: result.instruction, guardrails: result.guardrails, provider: result.provider, model: result.model,
-          createdAt: result.createdAt, enabled: true, receipt: result.receipt
-        };
-        await retention.save(record).catch(() => undefined);
         await generationSessions.savePresentation(message.tabId, message.extraction.workId, 'Transformed');
-        await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: result.transformedHtml, saved: record }).catch(() => undefined);
+        await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: result.transformedHtml }).catch(() => undefined);
         await notifyAo3Tabs({ type: 'apply-chapter-result', result });
       }
     });
@@ -797,21 +879,36 @@ async function notifyAo3Tabs(message: RuntimeMessage, excludeTabId?: number): Pr
   await Promise.all(tabs.flatMap((tab) => tab.id && tab.id !== excludeTabId ? [browser.tabs.sendMessage(tab.id, message).catch(() => undefined)] : []));
 }
 
-async function exportV4Backup(): Promise<ArrayBuffer> {
+async function exportV5Backup(): Promise<ArrayBuffer> {
   const settings = JSON.parse(await retention.exportBackup()) as {
     transformations: Array<import('../src/retention/service').SavedTransformation>;
     [key: string]: unknown;
   };
-  const retained = await storyData.allChapterResults();
-  const results = new Map(retained.map((result) => [`${result.workId}:${result.chapterId}`, result]));
+  const versions = await storyData.allChapterVersions();
+  const selections = (await Promise.all((await storyData.workRetentions()).map(({ workId }) => storyData.readingSelectionsForWork(workId)))).flat();
+  const represented = new Set(versions.map(({ workId, chapterId }) => `${workId}:${chapterId}`));
   const enablement = Object.fromEntries((await storyData.workRetentions()).map(({ workId, enabled }) => [workId, enabled]));
+  for (const legacyResult of await storyData.allChapterResults()) {
+    const key = `${legacyResult.workId}:${legacyResult.chapterId}`;
+    if (represented.has(key)) continue;
+    const versionId = `legacy-${legacyResult.workId}-${legacyResult.chapterId}`;
+    versions.push({ ...legacyResult, versionId, versionNumber: 1 });
+    selections.push({ workId: legacyResult.workId, chapterId: legacyResult.chapterId, versionId });
+    represented.add(key);
+  }
   for (const legacy of settings.transformations) {
     const migrated = legacyChapterResult(legacy);
-    if (![...results.values()].some((result) => result.workId === legacy.workId)) results.set(`${migrated.workId}:${migrated.chapterId}`, migrated);
+    const key = `${migrated.workId}:${migrated.chapterId}`;
+    if (!represented.has(key)) {
+      const versionId = `legacy-${migrated.workId}-${migrated.chapterId}`;
+      versions.push({ ...migrated, versionId, versionNumber: 1 });
+      selections.push({ workId: migrated.workId, chapterId: migrated.chapterId, versionId });
+      represented.add(key);
+    }
     if (enablement[legacy.workId] === undefined) enablement[legacy.workId] = legacy.enabled;
   }
   settings.transformations = [];
-  return createV4Backup(JSON.stringify(settings), [...results.values()], enablement);
+  return createV5Backup(JSON.stringify(settings), versions, selections, enablement, await storyData.allVersionCounters());
 }
 
 async function restoreLegacyBackup(raw: string): Promise<void> {
@@ -821,25 +918,38 @@ async function restoreLegacyBackup(raw: string): Promise<void> {
     const normalized = JSON.parse(await retention.exportBackup()) as { transformations: Array<import('../src/retention/service').SavedTransformation> };
     const chapterResults = normalized.transformations.map(legacyChapterResult);
     const workRetentions = normalized.transformations.map(({ workId, enabled }) => ({ workId, enabled }));
-    await storyData.replaceAll(chapterResults, workRetentions);
+    const versions = chapterResults.map((result) => ({ ...result, versionId: `legacy-${result.workId}-${result.chapterId}`, versionNumber: 1 }));
+    await storyData.replaceVersionHistory(versions, versions.map((version) => ({ workId: version.workId, chapterId: version.chapterId, versionId: version.versionId })), workRetentions);
   } catch (error) {
     await retention.restore(previousSettings, reconcileRestoredProviderPermission);
     throw error;
   }
 }
 
-async function restoreV4Backup(raw: ArrayBuffer): Promise<void> {
-  const restored = await readV4Backup(raw);
+async function readArchiveBackup(raw: ArrayBuffer): Promise<Awaited<ReturnType<typeof readV5Backup>> | Awaited<ReturnType<typeof readV4Backup>>> {
+  try { return await readV5Backup(raw); } catch (v5Error) {
+    try { return await readV4Backup(raw); } catch { throw v5Error; }
+  }
+}
+
+async function restoreArchiveBackup(raw: ArrayBuffer): Promise<void> {
+  const restored = await readArchiveBackup(raw);
   const previousResults = await storyData.allChapterResults();
+  const previousVersions = await storyData.allChapterVersions();
+  const previousCounters = await storyData.allVersionCounters();
+  const previousSelections = (await Promise.all((await storyData.workRetentions()).map(({ workId }) => storyData.readingSelectionsForWork(workId)))).flat();
   const previousWorks = await storyData.workRetentions();
-  await storyData.replaceAll(
-    restored.chapterResults,
-    Object.entries(restored.workEnablement).map(([workId, enabled]) => ({ workId, enabled }))
-  );
+  const works = Object.entries(restored.workEnablement).map(([workId, enabled]) => ({ workId, enabled }));
+  if ('versions' in restored) await storyData.replaceVersionHistory(restored.versions, restored.selections, works, restored.versionCounters);
+  else {
+    const versions = restored.chapterResults.map((result) => ({ ...result, versionId: `legacy-${result.workId}-${result.chapterId}`, versionNumber: 1 }));
+    await storyData.replaceVersionHistory(versions, versions.map((version) => ({ workId: version.workId, chapterId: version.chapterId, versionId: version.versionId })), works);
+  }
   try {
     await retention.restore(restored.settingsJson, reconcileRestoredProviderPermission);
   } catch (error) {
-    await storyData.replaceAll(previousResults, previousWorks);
+    if (previousVersions.length) await storyData.replaceVersionHistory(previousVersions, previousSelections, previousWorks, previousCounters);
+    else await storyData.replaceAll(previousResults, previousWorks);
     throw error;
   }
 }
@@ -874,7 +984,7 @@ async function migrateLegacyLocalState(): Promise<void> {
   const exported = JSON.parse(await retention.exportBackup()) as { transformations: Array<import('../src/retention/service').SavedTransformation> };
   for (const record of exported.transformations) {
     const existing = await storyData.resultsForWork(record.workId);
-    if (!existing.length) await storyData.saveChapterResult(legacyChapterResult(record));
+    if (!existing.length) await storyData.checkpointChapterVersion(legacyChapterResult(record), undefined, undefined, record.enabled);
     if (!(await storyData.workRetentions()).some(({ workId }) => workId === record.workId)) await storyData.setWorkEnabled(record.workId, record.enabled);
   }
 }
@@ -885,8 +995,9 @@ async function reconcileLegacyChapterResult(extraction: Extract<import('../src/a
   if (!synthetic) return results;
   const matches = extraction.chapters.filter(({ fingerprint }) => fingerprint === synthetic.sourceFingerprint);
   if (matches.length !== 1) return results;
-  const reconciled = { ...synthetic, chapterId: matches[0]!.chapterId };
-  await storyData.saveChapterResult(reconciled);
+  const legacy = { ...synthetic } as Partial<import('../src/storage/story-data').ChapterVersion>;
+  delete legacy.versionId; delete legacy.versionNumber; delete legacy.parentVersionId;
+  const reconciled = await storyData.checkpointChapterVersion({ ...legacy as SavedChapterResult, chapterId: matches[0]!.chapterId }, undefined, undefined, await storyData.workEnabled(extraction.workId));
   await storyData.deleteChapterResult(extraction.workId, synthetic.chapterId);
   return [...results.filter(({ chapterId }) => chapterId !== synthetic.chapterId), reconciled];
 }

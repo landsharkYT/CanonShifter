@@ -56,10 +56,22 @@ function keepLengthRangeOrdered(changed: 'min' | 'max'): void {
 
 const eligible = computed(() => page.value?.extraction.status === 'eligible');
 const extracted = computed(() => page.value?.extraction.status === 'eligible' ? page.value.extraction : null);
+const selectedChapterVersion = computed(() => {
+  const chapterId = extracted.value?.currentChapterId;
+  const selected = page.value?.chapterResults?.find((result) => result.chapterId === chapterId);
+  return selected && 'versionNumber' in selected ? selected as import('../../src/storage/story-data').ChapterVersion : undefined;
+});
+const displayedReceipt = computed(() => selectedChapterVersion.value ?? page.value?.saved);
+const transformationBaseText = computed(() => selectedChapterVersion.value?.transformedHtml ?? extracted.value?.modelText ?? '');
+const historyAvailable = computed(() => {
+  const counts = new Map<string, number>();
+  for (const version of page.value?.chapterVersions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
+  return [...counts.values()].some((count) => count >= 2);
+});
 const budget = computed(() => extracted.value && providerSummary.value?.provider
   ? estimateTransformationBudget({
       instruction: instruction.value,
-      sourceText: extracted.value.modelText,
+      sourceText: transformationBaseText.value,
       model: providerSummary.value.provider.model,
       includeUsage: isNanoGptEndpoint(providerSummary.value.provider.baseUrl),
       contextLimit: providerSummary.value.provider.contextLimit,
@@ -412,6 +424,18 @@ async function openRangeWorkspace(): Promise<void> {
   }
 }
 
+async function openVersionHistory(): Promise<void> {
+  if (!tabId.value || !extracted.value || !historyAvailable.value) return;
+  try {
+    const prepared = await browser.tabs.sendMessage(tabId.value, { type: 'prepare-range-snapshot' }) as { snapshot: import('../../src/range/service').ChapteredWorkSnapshot; currentChapterId: string };
+    await browser.runtime.sendMessage({
+      type: 'open-version-history', workId: prepared.snapshot.workId, workTitle: prepared.snapshot.workTitle,
+      chapters: prepared.snapshot.chapters.map(({ chapterId, ordinal, title, fingerprint }) => ({ chapterId, ordinal, title, fingerprint })),
+      currentChapterId: prepared.currentChapterId, sourceTabId: tabId.value
+    });
+  } catch (cause) { error.value = cause instanceof Error ? cause.message : 'CanonShifter could not prepare version history.'; }
+}
+
 function formatElapsed(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   const remainder = seconds % 60;
@@ -469,6 +493,7 @@ function usageText(usage: TokenUsage): string {
       </label>
       <div class="preset-meta"><span>{{ presetOrigin?.name || 'Custom' }}<span v-if="presetModified"> · Modified</span></span><span class="preset-actions"><button v-if="instruction.trim()" data-testid="save-as-preset" :disabled="controlsLocked" @click="openPresetLibrary('create')">Save as preset…</button><button v-if="presetOrigin?.kind === 'user' && presetModified" data-testid="update-preset" :disabled="controlsLocked" @click="openPresetLibrary('update')">Update preset…</button><button data-testid="manage-presets" :disabled="controlsLocked" @click="openPresetLibrary('manage')">Manage presets…</button></span></div>
       <label for="instruction">Transformation instruction</label>
+      <p class="status">Transformation base: {{ selectedChapterVersion ? `V${selectedChapterVersion.versionNumber}` : 'Source' }}</p>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <fieldset class="guardrails" :disabled="controlsLocked">
         <legend>Transformation guardrails</legend>
@@ -491,10 +516,10 @@ function usageText(usage: TokenUsage): string {
         <label><input v-model="strictGuardrail" data-testid="strict-guardrail" type="checkbox"> Change only what the instruction requires</label>
         <label><input v-model="styleFidelityGuardrail" data-testid="style-fidelity-guardrail" type="checkbox"> Preserve source writing style</label>
       </fieldset>
-      <div v-if="page?.saved?.receipt && !instruction.trim()" class="estimate receipt" aria-label="Saved transformation receipt">
-        <p>Saved receipt · {{ page.saved.provider }} · {{ page.saved.model }}</p>
-        <p>{{ usageText(page.saved.receipt.usage) || 'Token usage unavailable' }}</p>
-        <p v-if="page.saved.receipt.calculatedTokenCostUsd !== undefined">Calculated token cost: {{ formatUsd(page.saved.receipt.calculatedTokenCostUsd) }}</p>
+      <div v-if="displayedReceipt?.receipt && !instruction.trim()" class="estimate receipt" aria-label="Saved transformation receipt">
+        <p>Saved receipt · {{ displayedReceipt.provider }} · {{ displayedReceipt.model }}</p>
+        <p>{{ usageText(displayedReceipt.receipt.usage) || 'Token usage unavailable' }}</p>
+        <p v-if="displayedReceipt.receipt.calculatedTokenCostUsd !== undefined">Calculated token cost: {{ formatUsd(displayedReceipt.receipt.calculatedTokenCostUsd) }}</p>
         <p v-else>Charge unavailable.</p>
       </div>
       <div v-else class="estimate" aria-label="Generation estimate">
@@ -508,6 +533,7 @@ function usageText(usage: TokenUsage): string {
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
       <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || !instruction.trim() || !providerReady || providerSummary?.available === false || budget?.fits === false" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
+      <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>

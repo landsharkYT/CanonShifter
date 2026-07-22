@@ -36,7 +36,7 @@ const browserMock = vi.hoisted(() => {
 vi.mock('wxt/browser', () => ({ browser: browserMock }));
 
 describe('background provider access', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.useRealTimers();
     vi.resetAllMocks();
     vi.unstubAllGlobals();
@@ -46,6 +46,8 @@ describe('background provider access', () => {
     browserMock.tabs.sendMessage.mockResolvedValue(undefined);
     browserMock.permissions.contains.mockResolvedValue(true);
     background.main();
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'clear-data' });
   });
 
   it('revokes the previous provider origin when replacing or clearing the provider credential', async () => {
@@ -220,9 +222,11 @@ describe('background provider access', () => {
     })));
     streamController?.enqueue(encoder.encode('data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}\n\ndata: [DONE]\n\n'));
     streamController?.close();
-    await vi.waitFor(() => expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({
-      type: 'apply', saved: expect.objectContaining({ enabled: true, receipt: expect.objectContaining({ usage: expect.objectContaining({ totalTokens: 20 }) }) })
-    })));
+    await vi.waitFor(() => expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'apply', html: '<p>Changed.</p>' }));
+    await listener?.({ type: 'open-version-history', workId: '12345', chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64) }], currentChapterId: 'work-12345', sourceTabId: 7 });
+    await expect(listener?.({ type: 'get-version-history-state' })).resolves.toMatchObject({
+      versions: [{ versionNumber: 1, transformedHtml: '<p>Changed.</p>', receipt: { usage: { totalTokens: 20 } } }]
+    });
   });
 
   it('discards streamed partial text and restores the generation baseline when cancelled', async () => {
@@ -260,6 +264,23 @@ describe('background provider access', () => {
     }));
   });
 
+  it('uses the retained reading selection as the next parent even while the tab is showing Source', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({ type: 'verify-and-save-provider', provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000 } });
+    const outputs = ['<p>First.</p>', '<p>Second.</p>'];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async () => new Response(JSON.stringify({ choices: [{ message: { content: outputs.shift() } }] }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const extraction = { status: 'eligible' as const, workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false, sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: [] };
+    await listener?.({ type: 'transform', tabId: 7, extraction, instruction: 'First pass.', baselineState: 'Source' });
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-generation-session', tabId: 7, workId: '12345' })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    await listener?.({ type: 'transform', tabId: 7, extraction, instruction: 'Second pass.', baselineState: 'Source' });
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-generation-session', tabId: 7, workId: '12345' })).resolves.toMatchObject({ session: { status: 'completed', instruction: 'Second pass.' } }));
+    await listener?.({ type: 'open-version-history', workId: '12345', chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64) }], currentChapterId: 'work-12345', sourceTabId: 7 });
+    const history = await listener?.({ type: 'get-version-history-state' }) as { versions: Array<{ versionId: string; parentVersionId?: string }> };
+    expect(history.versions).toHaveLength(2);
+    expect(history.versions[1]!.parentVersionId).toBe(history.versions[0]!.versionId);
+  });
+
   it('aborts and reports a generation that reaches the 30-minute hard limit', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
@@ -290,7 +311,7 @@ describe('background provider access', () => {
     vi.useRealTimers();
   });
 
-  it('finishes an already-accepted atomic checkpoint when Pause lands during legacy mirroring', async () => {
+  it('keeps an accepted version when Pause follows its atomic checkpoint', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
     await listener?.({ type: 'acknowledge-onboarding' });
@@ -309,19 +330,6 @@ describe('background provider access', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
       choices: [{ message: { content: '<p>Replacement.</p>' } }]
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
-    let markSaveStarted: (() => void) | undefined;
-    let releaseSave: (() => void) | undefined;
-    const saveStarted = new Promise<void>((resolve) => { markSaveStarted = resolve; });
-    const saveReleased = new Promise<void>((resolve) => { releaseSave = resolve; });
-    browserMock.storage.local.set.mockImplementation(async (entries: Record<string, unknown>) => {
-      const next = entries['canonshifter-state-v1'] as { transformations?: Record<string, { transformedHtml?: string }> } | undefined;
-      if (next?.transformations?.['12345']?.transformedHtml === '<p>Replacement.</p>') {
-        markSaveStarted?.();
-        await saveReleased;
-      }
-      for (const [key, value] of Object.entries(entries)) browserMock.values.set(key, value);
-    });
-
     await listener?.({
       type: 'transform', tabId: 7,
       extraction: {
@@ -329,18 +337,16 @@ describe('background provider access', () => {
       },
       instruction: 'Rewrite it.', baselineState: 'Source'
     });
-    await saveStarted;
-    const pause = listener?.({ type: 'set-paused', paused: true });
-    releaseSave?.();
-    await pause;
-
     await vi.waitFor(async () => expect(listener?.({
       type: 'get-generation-session', tabId: 7, workId: '12345'
     })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    await listener?.({ type: 'set-paused', paused: true });
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({ type: 'apply' }));
     const stored = browserMock.values.get('canonshifter-state-v1') as { paused: boolean; transformations: Record<string, unknown> };
     expect(stored.paused).toBe(true);
-    expect(stored.transformations['12345']).toMatchObject({ transformedHtml: '<p>Replacement.</p>' });
+    expect(stored.transformations['12345']).toMatchObject({ transformedHtml: '<p>Prior.</p>' });
+    await listener?.({ type: 'open-version-history', workId: '12345', chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64) }], currentChapterId: 'work-12345', sourceTabId: 7 });
+    await expect(listener?.({ type: 'get-version-history-state' })).resolves.toMatchObject({ versions: [{ transformedHtml: '<p>Replacement.</p>' }] });
   });
 
   it('keeps an accepted checkpoint when Pause lands during best-effort page application', async () => {
@@ -367,7 +373,7 @@ describe('background provider access', () => {
     const applyStarted = new Promise<void>((resolve) => { markApplyStarted = resolve; });
     const applyReleased = new Promise<void>((resolve) => { releaseApply = resolve; });
     browserMock.tabs.sendMessage.mockImplementation(async (_tabId: number, message: RuntimeMessage) => {
-      if (message.type === 'apply' && message.saved?.transformedHtml === '<p>Replacement.</p>') {
+      if (message.type === 'apply' && message.html === '<p>Replacement.</p>') {
         markApplyStarted?.();
         await applyReleased;
       }
@@ -391,7 +397,9 @@ describe('background provider access', () => {
     expect(browserMock.tabs.sendMessage).not.toHaveBeenCalledWith(7, expect.objectContaining({ type: 'sync-saved-transformation' }));
     const stored = browserMock.values.get('canonshifter-state-v1') as { paused: boolean; transformations: Record<string, unknown> };
     expect(stored.paused).toBe(true);
-    expect(stored.transformations['12345']).toMatchObject({ transformedHtml: '<p>Replacement.</p>' });
+    expect(stored.transformations['12345']).toMatchObject({ transformedHtml: '<p>Prior.</p>' });
+    await listener?.({ type: 'open-version-history', workId: '12345', chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64) }], currentChapterId: 'work-12345', sourceTabId: 7 });
+    await expect(listener?.({ type: 'get-version-history-state' })).resolves.toMatchObject({ versions: [{ transformedHtml: '<p>Replacement.</p>' }] });
   });
 
   it('owns a two-chapter range job after the workspace closes and checkpoints both chapters', async () => {

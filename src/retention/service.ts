@@ -99,7 +99,7 @@ interface BackupPayloadV1 extends Omit<BackupPayloadV2, 'version' | 'transformat
 type SupportedBackup = BackupPayloadV1 | BackupPayloadV2 | BackupPayloadV3;
 
 export interface BackupSummary {
-  version: 1 | 2 | 3 | 4;
+  version: 1 | 2 | 3 | 4 | 5;
   transformations: number;
   userPresets: number;
 }

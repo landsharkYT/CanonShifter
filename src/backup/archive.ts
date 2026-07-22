@@ -1,7 +1,7 @@
 import { strFromU8, strToU8, unzipSync } from 'fflate';
 import { isTransformationGuardrails } from '../presets';
 import type { BackupSummary } from '../retention/service';
-import type { SavedChapterResult } from '../storage/story-data';
+import type { ChapterVersion, ReadingSelection, SavedChapterResult, VersionCounter } from '../storage/story-data';
 import { sanitizeTransformedHtml } from '../transformation/service';
 
 const MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
@@ -20,11 +20,86 @@ interface BackupManifest {
   entries: ManifestEntry[];
 }
 
+interface V5Manifest {
+  version: 5;
+  createdAt: string;
+  settingsPath: 'settings.json';
+  selectionsPath: 'selections.json';
+  workEnablement: Record<string, boolean>;
+  versionCounters: VersionCounter[];
+  entries: ManifestEntry[];
+}
+
 export interface ReadV4Backup {
   summary: BackupSummary;
   settingsJson: string;
   chapterResults: SavedChapterResult[];
   workEnablement: Record<string, boolean>;
+}
+
+export interface ReadV5Backup {
+  summary: BackupSummary;
+  settingsJson: string;
+  versions: ChapterVersion[];
+  selections: ReadingSelection[];
+  workEnablement: Record<string, boolean>;
+  versionCounters: VersionCounter[];
+}
+
+export async function createV5Backup(settingsJson: string, versions: ChapterVersion[], selections: ReadingSelection[], workEnablement: Record<string, boolean>, versionCounters: VersionCounter[] = countersFor(versions)): Promise<ArrayBuffer> {
+  validateVersionGraph(versions, selections);
+  validateVersionCounters(versionCounters, versions);
+  const files: Record<string, Uint8Array> = {
+    'settings.json': strToU8(settingsJson),
+    'selections.json': strToU8(JSON.stringify(selections))
+  };
+  if (files['settings.json']!.byteLength > MAX_SETTINGS_BYTES || files['selections.json']!.byteLength > MAX_SETTINGS_BYTES) throw new Error('V5 backup metadata exceeds its entry limit.');
+  const entries: ManifestEntry[] = [];
+  for (const version of versions) {
+    assertChapterVersion(version);
+    const path = versionPath(version);
+    if (files[path]) throw new Error('Duplicate chapter version identity in backup.');
+    const bytes = strToU8(JSON.stringify(version));
+    if (bytes.byteLength > MAX_ENTRY_BYTES) throw new Error('A chapter version exceeds the V5 backup entry limit.');
+    files[path] = bytes;
+  }
+  for (const [path, bytes] of Object.entries(files)) entries.push({ path, sha256: await sha256(bytes), bytes: bytes.byteLength });
+  if (Object.keys(files).length + 1 > MAX_ENTRIES) throw new Error('V5 backup contains too many entries.');
+  const manifest: V5Manifest = { version: 5, createdAt: new Date().toISOString(), settingsPath: 'settings.json', selectionsPath: 'selections.json', workEnablement, versionCounters, entries };
+  files['manifest.json'] = strToU8(JSON.stringify(manifest));
+  const archive = zipStored(files);
+  if (archive.byteLength > MAX_ARCHIVE_BYTES) throw new Error('V5 backup exceeds the archive size limit.');
+  return archive.buffer.slice(archive.byteOffset, archive.byteOffset + archive.byteLength) as ArrayBuffer;
+}
+
+export async function readV5Backup(input: ArrayBuffer | Uint8Array): Promise<ReadV5Backup> {
+  const archive = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (archive.byteLength > MAX_ARCHIVE_BYTES) throw new Error('V5 backup exceeds the archive size limit.');
+  const central = inspectCentralDirectory(archive);
+  const files = unzipSync(archive);
+  const manifestBytes = files['manifest.json'];
+  if (!manifestBytes) throw new Error('V5 backup manifest is missing.');
+  const manifest = parseV5Manifest(strFromU8(manifestBytes));
+  const expectedPaths = new Set(['manifest.json', ...manifest.entries.map(({ path }) => path)]);
+  if (Object.keys(files).length !== expectedPaths.size || Object.keys(files).some((path) => !expectedPaths.has(path))) throw new Error('V5 backup contains unknown or duplicate entries.');
+  for (const entry of manifest.entries) {
+    const bytes = files[entry.path];
+    if (!bytes || bytes.byteLength !== entry.bytes || await sha256(bytes) !== entry.sha256) throw new Error(`V5 backup hash or size mismatch for ${entry.path}.`);
+  }
+  if (central.expandedBytes !== Object.values(files).reduce((total, bytes) => total + bytes.byteLength, 0)) throw new Error('V5 backup expanded-size metadata is inconsistent.');
+  const settingsJson = strFromU8(files[manifest.settingsPath]!);
+  const settings = parseSettings(settingsJson);
+  const selections = JSON.parse(strFromU8(files[manifest.selectionsPath]!)) as unknown;
+  if (!Array.isArray(selections)) throw new Error('Invalid V5 reading selections.');
+  const versions = manifest.entries.filter(({ path }) => path.startsWith('version-')).map(({ path }) => {
+    const value: unknown = JSON.parse(strFromU8(files[path]!));
+    assertChapterVersion(value);
+    if (versionPath(value) !== path) throw new Error('V5 version entry identity does not match its path.');
+    return value;
+  }).sort((a, b) => a.chapterId.localeCompare(b.chapterId, undefined, { numeric: true }) || a.versionNumber - b.versionNumber);
+  validateVersionGraph(versions, selections as ReadingSelection[]);
+  validateVersionCounters(manifest.versionCounters, versions);
+  return { summary: { version: 5, transformations: versions.length, userPresets: Array.isArray(settings.userPresets) ? settings.userPresets.length : 0 }, settingsJson, versions, selections: selections as ReadingSelection[], workEnablement: manifest.workEnablement, versionCounters: manifest.versionCounters };
 }
 
 export async function createV4Backup(
@@ -129,8 +204,50 @@ function inspectCentralDirectory(archive: Uint8Array): { expandedBytes: number }
 }
 
 function assertEntryPath(path: string): void {
-  if (path === 'manifest.json' || path === 'settings.json' || /^chapter-\d{1,32}--(?:\d{1,32}|work-\d{1,32})\.json$/u.test(path)) return;
+  if (path === 'manifest.json' || path === 'settings.json' || path === 'selections.json'
+    || /^chapter-\d{1,32}--(?:\d{1,32}|work-\d{1,32})\.json$/u.test(path)
+    || /^version-\d{1,32}--(?:\d{1,32}|work-\d{1,32})--[a-zA-Z0-9._-]{1,128}\.json$/u.test(path)) return;
   throw new Error(`V4 backup contains an invalid entry path: ${path || '(empty)'}.`);
+}
+
+function parseV5Manifest(raw: string): V5Manifest {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error('Invalid V5 backup manifest JSON.'); }
+  if (!isRecord(parsed) || parsed.version !== 5 || parsed.settingsPath !== 'settings.json' || parsed.selectionsPath !== 'selections.json'
+    || typeof parsed.createdAt !== 'string' || !Array.isArray(parsed.entries) || !Array.isArray(parsed.versionCounters) || !isRecord(parsed.workEnablement)) throw new Error('Invalid V5 backup manifest schema.');
+  assertExactKeys(parsed, ['version', 'createdAt', 'settingsPath', 'selectionsPath', 'workEnablement', 'versionCounters', 'entries'], 'manifest');
+  for (const entry of parsed.entries) {
+    if (!isRecord(entry) || typeof entry.path !== 'string' || typeof entry.sha256 !== 'string' || !/^[a-f\d]{64}$/u.test(entry.sha256)
+      || !Number.isInteger(entry.bytes) || (entry.bytes as number) < 0) throw new Error('Invalid V5 backup manifest entries.');
+    assertExactKeys(entry, ['path', 'sha256', 'bytes'], 'manifest entry');
+    assertEntryPath(entry.path);
+  }
+  if (new Set((parsed.entries as ManifestEntry[]).map(({ path }) => path)).size !== parsed.entries.length) throw new Error('V5 backup manifest contains duplicate entries.');
+  if (!Object.entries(parsed.workEnablement).every(([workId, enabled]) => /^\d{1,32}$/u.test(workId) && typeof enabled === 'boolean')) throw new Error('Invalid V5 work enablement.');
+  return parsed as unknown as V5Manifest;
+}
+
+function countersFor(versions: ChapterVersion[]): VersionCounter[] {
+  const values = new Map<string, VersionCounter>();
+  for (const version of versions) {
+    const key = `${version.workId}:${version.chapterId}`;
+    const nextVersionNumber = version.versionNumber + 1;
+    if ((values.get(key)?.nextVersionNumber ?? 0) < nextVersionNumber) values.set(key, { workId: version.workId, chapterId: version.chapterId, nextVersionNumber });
+  }
+  return [...values.values()];
+}
+
+function validateVersionCounters(counters: VersionCounter[], versions: ChapterVersion[]): void {
+  const seen = new Set<string>();
+  for (const counter of counters) {
+    if (!counter || typeof counter.workId !== 'string' || typeof counter.chapterId !== 'string' || !Number.isSafeInteger(counter.nextVersionNumber) || counter.nextVersionNumber < 1) throw new Error('Invalid V5 version counter.');
+    assertExactKeys(counter as unknown as Record<string, unknown>, ['workId', 'chapterId', 'nextVersionNumber'], 'version counter');
+    const key = `${counter.workId}:${counter.chapterId}`;
+    if (seen.has(key)) throw new Error('Duplicate V5 version counter.');
+    seen.add(key);
+    if (versions.some((version) => version.workId === counter.workId && version.chapterId === counter.chapterId && version.versionNumber >= counter.nextVersionNumber)) throw new Error('V5 version counter would reuse a version number.');
+  }
+  if (versions.some((version) => !seen.has(`${version.workId}:${version.chapterId}`))) throw new Error('V5 backup is missing a version counter.');
 }
 
 function parseManifest(raw: string): BackupManifest {
@@ -175,7 +292,56 @@ function assertChapterResult(value: unknown): asserts value is SavedChapterResul
   if (value.receipt !== undefined) assertReceipt(value.receipt);
 }
 
+function assertChapterVersion(value: unknown): asserts value is ChapterVersion {
+  if (!isRecord(value) || typeof value.versionId !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/u.test(value.versionId)
+    || !Number.isInteger(value.versionNumber) || (value.versionNumber as number) < 1
+    || value.parentVersionId !== undefined && (typeof value.parentVersionId !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/u.test(value.parentVersionId))) {
+    throw new Error('Invalid V5 chapter version identity.');
+  }
+  const result = { ...value };
+  delete result.versionId; delete result.versionNumber; delete result.parentVersionId;
+  assertChapterResult(result);
+  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'receipt', 'versionId', 'versionNumber', 'parentVersionId'], 'chapter version');
+}
+
+function validateVersionGraph(versions: ChapterVersion[], selections: ReadingSelection[]): void {
+  const byId = new Map<string, ChapterVersion>();
+  const numbers = new Set<string>();
+  for (const version of versions) {
+    assertChapterVersion(version);
+    if (byId.has(version.versionId)) throw new Error('Duplicate V5 version ID.');
+    const numberKey = `${version.workId}:${version.chapterId}:${version.versionNumber}`;
+    if (numbers.has(numberKey)) throw new Error('Duplicate V5 chapter version number.');
+    numbers.add(numberKey); byId.set(version.versionId, version);
+  }
+  for (const version of versions) if (version.parentVersionId) {
+    const parent = byId.get(version.parentVersionId);
+    if (!parent) throw new Error('V5 version parent is missing.');
+    if (parent.workId !== version.workId || parent.chapterId !== version.chapterId || parent.sourceFingerprint !== version.sourceFingerprint) throw new Error('V5 version parent belongs to a different lineage.');
+    const seen = new Set([version.versionId]);
+    let cursor: ChapterVersion | undefined = parent;
+    while (cursor) {
+      if (seen.has(cursor.versionId)) throw new Error('V5 version graph contains a cycle.');
+      seen.add(cursor.versionId); cursor = cursor.parentVersionId ? byId.get(cursor.parentVersionId) : undefined;
+    }
+  }
+  const selectionKeys = new Set<string>();
+  for (const selection of selections) {
+    if (!isRecord(selection) || !/^\d{1,32}$/u.test(String(selection.workId)) || !/^(?:\d{1,32}|work-\d{1,32})$/u.test(String(selection.chapterId))
+      || selection.versionId !== undefined && typeof selection.versionId !== 'string') throw new Error('Invalid V5 reading selection.');
+    assertExactKeys(selection as unknown as Record<string, unknown>, ['workId', 'chapterId', 'versionId'], 'reading selection');
+    const key = `${selection.workId}:${selection.chapterId}`;
+    if (selectionKeys.has(key)) throw new Error('Duplicate V5 reading selection.');
+    selectionKeys.add(key);
+    if (selection.versionId) {
+      const selected = byId.get(selection.versionId);
+      if (!selected || selected.workId !== selection.workId || selected.chapterId !== selection.chapterId) throw new Error('V5 reading selection references a missing version.');
+    }
+  }
+}
+
 function chapterPath(workId: string, chapterId: string): string { return `chapter-${workId}--${chapterId}.json`; }
+function versionPath(version: Pick<ChapterVersion, 'workId' | 'chapterId' | 'versionId'>): string { return `version-${version.workId}--${version.chapterId}--${version.versionId}.json`; }
 function isRecord(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value); }
 function assertExactKeys(value: Record<string, unknown>, allowed: string[], label: string): void {
   const allowedSet = new Set(allowed);
@@ -209,7 +375,7 @@ async function sha256(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function zipStored(files: Record<string, Uint8Array>): Uint8Array {
+export function zipStored(files: Record<string, Uint8Array>): Uint8Array {
   const locals: Uint8Array[] = [];
   const centrals: Uint8Array[] = [];
   let localOffset = 0;

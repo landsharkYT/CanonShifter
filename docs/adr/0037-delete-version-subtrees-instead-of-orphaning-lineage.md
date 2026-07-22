@@ -1,0 +1,3 @@
+# Delete version subtrees instead of orphaning lineage
+
+CanonShifter will delete a leaf version individually but require an explicit branch deletion for a version with descendants, removing that version and every descendant rather than retaining tombstones or rewriting parentage. A reading selection inside the deleted subtree falls back to its nearest surviving ancestor or Source, and chapter/work deletion removes every version in scope. This keeps lineage truthful and bounded at the cost of making non-leaf deletion intentionally broader and confirmation-heavy; recovery is available only from a prior backup.

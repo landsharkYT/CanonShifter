@@ -182,12 +182,12 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Frozen configuration and context planning
 
-- A range job freezes its instruction, guardrails, style-fidelity choice, adherence choice, context basis, provider origin/model ID, pricing snapshot, work snapshot, planning artifacts, selected range, spending cap, and replacement baselines.
-- The frozen configuration cannot be edited midway. To change it, the reader cancels unfinished work and starts a new range job; accepted chapter results remain until replaced or deleted.
+- A range job freezes its instruction, guardrails, style-fidelity choice, adherence choice, context basis, provider origin/model ID, pricing snapshot, work snapshot, planning artifacts, selected range, spending cap, and per-chapter transformation-base map.
+- The frozen configuration cannot be edited midway. To change it, the reader cancels unfinished work and starts a new range job; accepted chapter versions remain until explicitly deleted.
 - CanonShifter first produces a compact continuity brief and identity-free style profile, then transforms selected chapters sequentially in chronological order.
 - Causal context includes every selected chapter plus as much preceding unselected history as safely fits. Later unselected chapters are never context input; an entire-work selection may analyze the whole work because all chapters are targets.
 - The continuity prompt forbids moving later selected facts, outcomes, development, or dialogue into earlier chapters.
-- Prior context uses each fresh accepted earlier chapter result when available and AO3 source otherwise; **Published source only** uses source throughout. Selected targets are always transformed from AO3 source, never from prior AI output.
+- Prior context uses each earlier chapter's fresh reading selection when available and AO3 source otherwise; **Published source only** uses source throughout. Each selected target is transformed from the Source or chapter version captured in its frozen transformation-base map.
 - When relevant context fits the safe planning budget, CanonShifter creates one continuity brief. Otherwise it partitions only at chapter boundaries, creates bounded partition briefs, and synthesizes them once into the job brief.
 - Hierarchical planning is deterministic and preflighted. Recursive planning and autonomous agent loops are prohibited.
 - The immutable source-derived brief is supplemented by a strictly token-capped continuity ledger containing only reader-version facts introduced by accepted results, such as renamed characters, pronouns, and altered terminology.
@@ -196,32 +196,33 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 ### Sequential transformation and adherence
 
 - Only one chapter generation session runs at a time and selected chapters run in source order; parallel generation and automatic queues are excluded.
-- Each current-chapter request receives the frozen instruction/guardrails, relevant bounded planning context, current AO3 source, and chapter-local image placeholders.
+- Each current-chapter request receives the frozen instruction/guardrails, relevant bounded planning context, its frozen Source-or-version transformation base, and chapter-local image placeholders.
 - Deterministic validation checks safe markup, reconstructive placeholders, completeness, and configured length bounds before any result may be accepted.
-- With adherence enabled, one structured review checks the candidate against source chronology, frozen instruction, continuity brief, dialogue guardrail, strict editing, and style fidelity.
+- With adherence enabled, one structured review checks the candidate against its frozen transformation base, source chronology represented by the continuity brief, frozen instruction, dialogue guardrail, strict editing, and style fidelity.
 - Concrete review violations permit at most one repair call followed by deterministic validation and a final adherence decision. Recursive repair is prohibited.
 - A candidate still violating adherence enters **Needs review** and pauses the range.
 - Needs-review actions are **Preview candidate**, **Accept anyway**, **Retry chapter**, **Keep source and skip**, and **Cancel remaining**.
 - **Accept anyway** retains an override marker and resumes. **Retry chapter** uses the same frozen configuration and one-review/one-repair bound. **Keep source and skip** discards the candidate, preserves any prior accepted result, marks the chapter Skipped, and continues.
 - Manual editing of candidate prose or planning artifacts is excluded.
 
-### Chapter checkpoints, replacement, and deletion
+### Chapter checkpoints, versioning, and deletion
 
-- Each chapter result is retained independently under its AO3 work ID and chapter ID with its own source fingerprint, transformed safe markup, effective instruction/guardrails, provider/model ID, timestamps, usage, pricing/charge receipt, range-job identity, and adherence outcome.
-- The transformed work groups chapter results and owns one work-level automatic-application switch. Per-chapter enablement switches are excluded.
+- Each accepted chapter version is retained independently under its AO3 work ID and chapter ID with an immutable version ID, parent identity, chapter-local creation number, source fingerprint, transformed safe markup, effective instruction/guardrails, provider/model ID, timestamps, usage, pricing/charge receipt, range-job identity, and adherence outcome.
+- The transformed work groups chapter-version lineages and reading selections and owns one work-level automatic-application switch. Per-chapter enablement switches are excluded.
 - A completed chapter becomes viewable and durable immediately; a range job is not an all-or-nothing transaction.
 - Failure pauses before the next chapter. Retry targets the failed chapter; Resume starts at the first unfinished chapter. Cancellation discards only the active partial output and preserves accepted results.
-- Selecting chapters with existing results requires replacement confirmation with the affected count. Each prior result remains its baseline and is replaced only after the new candidate passes review and storage.
-- Failure, cancellation, interruption, or skipping preserves a prior accepted result. V1 multi-chapter retains no result version history or undo stack.
-- Deletion supports **Delete this chapter result**, **Delete results in selected range**, and **Delete all transformed chapters for this work**, each with scope/count confirmation.
+- Starting a job with existing versions shows an additive preflight containing the number of new versions, Source-versus-version bases, new branches, required storage, provider calls, and estimated cost. Starting the job confirms this preflight; no replacement confirmation is shown.
+- A validated, accepted candidate is atomically added as an immutable child of its frozen transformation base and becomes that chapter's reading selection. Failure, cancellation, interruption, Needs review, or skipping creates no version and preserves the prior selection.
+- A leaf version may be deleted directly. Deleting a non-leaf requires **Delete branch** and removes that version and every descendant after a scope/count confirmation. Deleting a selected version falls back to its nearest surviving ancestor or Source. Source cannot be deleted.
+- Chapter, selected-range, and work deletion controls delete all version lineages in their confirmed scope. Accepted versions are never automatically evicted for storage pressure.
 - Deletion restores source for affected visible chapters and updates future Current-reading context. Accepted results are never automatically evicted for storage pressure.
 
 ### Mixed reading presentation and staleness
 
-- Entire Work may display a deliberate mixed presentation: completed chapters show transformed text, the active chapter may stream partial transformed text, and unfinished/skipped/failed/stale chapters show clearly labeled source or candidate state.
+- Entire Work may display a deliberate mixed presentation: chapters show their independently selected fresh versions, the active chapter may stream partial transformed text, and Source-selected, unfinished, skipped, failed, or stale chapters show clearly labeled source or candidate state.
 - Every visible chapter exposes Source, Generating, Transformed, Needs review, Skipped, Failed, or Stale status as applicable.
-- Work-level **Show source** restores every visible chapter. **Show transformed** displays fresh available chapter results and clearly leaves unavailable chapters as source.
-- Each chapter result is compared only with its chapter fingerprint. One changed AO3 chapter becomes Stale without invalidating other matching results.
+- Work-level **Show source** temporarily restores every visible chapter without changing retained reading selections. **Show transformed** displays each fresh reading selection and clearly leaves Source-selected or unavailable chapters as source.
+- Each version lineage is compared only with its chapter fingerprint. One changed AO3 chapter makes that lineage Stale without invalidating other matching lineages; its reading selection falls back to Source and its versions cannot be selected or transformed further.
 - A work snapshot is authoritative for its active job; CanonShifter never silently replaces its source mid-job. Later visits detect staleness against current AO3 chapters.
 
 ### Lifecycle, concurrency, and progress
@@ -250,34 +251,55 @@ This release is additive to the accepted V1 behavior and supersedes V1's single-
 
 ### Retention, storage, migration, and backup
 
-- Credentials and small settings remain in `storage.local`. Work snapshots, range jobs, planning artifacts, and chapter results use separate transactional IndexedDB records.
+- Credentials and small settings remain in `storage.local`. Work snapshots, range jobs, planning artifacts, and chapter versions use separate transactional IndexedDB records.
 - The extension requests `unlimitedStorage`, explains why during onboarding, displays exact CanonShifter storage usage, and handles disk/global quota failure despite the permission.
 - Initial application limits are 50 MiB per temporary work snapshot, 100 MiB retained per transformed work, and 500 MiB of CanonShifter story data overall. These are product constants, not settings.
 - Preflight blocks insufficient storage. The storage manager lists largest transformed works and provides explicit deletion controls.
 - Completion/cancellation removes work snapshots, partition briefs, continuity briefs, continuity ledgers, and unfinished job state. Crash-orphaned temporary records may be collected only after recovery checks.
-- Accepted chapter results, receipts, presets, and backup-owned data require explicit deletion and are never silently evicted.
-- Resumable range state is retained locally but excluded from backups. Finishing or cancelling removes it while keeping chapter results.
-- Local V1–V3 transformations migrate transactionally to provisional synthetic single-chapter results. On a later AO3 snapshot, a legacy result receives a real chapter identity only when exactly one chapter fingerprint matches; ambiguity remains Stale.
+- Accepted chapter versions, receipts, presets, and backup-owned data require explicit deletion and are never silently evicted. Version count has no separate fixed cap; the existing entry, work, and total byte limits apply.
+- Resumable range state is retained locally but excluded from backups. Finishing or cancelling removes it while keeping accepted versions.
+- Local V1–V3 transformations migrate transactionally to provisional synthetic V1 chapter versions rooted at Source. On a later AO3 snapshot, a legacy version receives a real chapter identity only when exactly one chapter fingerprint matches; ambiguity remains Stale.
 - V1–V3 JSON backups remain importable through the same fingerprint-reconciliation migration.
-- New V4 backups use one `.canonshifter` archive with a bounded manifest and separate bounded JSON entries for chapter results.
-- V4 includes chapter results, work-level enablement, receipts, exact instruction/guardrail snapshots, presets, non-secret provider configuration, and preferences. It excludes credentials, AO3 source snapshots, planning artifacts, continuity ledgers, resumable jobs, diagnostics, and temporary candidates.
-- V4 restore validates exact entry paths/schemas, identities, hashes, safe markup, counts, per-entry and total expanded sizes, duplicate entries, and compression ratios before transactional replacement. Traversal, unknown fields/entries, oversized data, and decompression bombs are rejected without mutation.
-- Failed storage or restore preserves previous accepted data. Backup recovery remains distinct from deferred Markdown/EPUB/PDF reader export.
+- New V5 backups use one `.canonshifter` archive with a bounded manifest and separate bounded JSON entries for chapter-version lineages and reading selections.
+- V5 includes immutable version and parent IDs, never-reused chapter-local numbers, source fingerprints, reading selections, work-level enablement, receipts, exact instruction/guardrail snapshots, presets, non-secret provider configuration, and preferences. It excludes credentials, AO3 source bodies, planning artifacts, continuity ledgers, resumable jobs, diagnostics, and temporary candidates.
+- V5 restore validates exact entry paths/schemas, identities and parent graphs, hashes, safe markup, counts, per-entry and total expanded sizes, duplicate entries, and compression ratios before transactional replacement. Traversal, cycles, dangling parents, unknown fields/entries, oversized data, and decompression bombs are rejected without mutation.
+- Failed storage or restore preserves previous accepted data. Backup recovery remains distinct from Markdown/EPUB/PDF current-reading export.
 
 ### Multi-chapter release verification
 
-- Unit tests cover range selection, token/output/storage budgets, hierarchical planning, prompt isolation, causal context, bounded ledgers, review/repair limits, retries, spending caps, replacement baselines, and every job/chapter state transition.
+- Unit tests cover range selection, frozen transformation-base maps, version numbering and branching, reading selections, token/output/storage budgets, hierarchical planning, prompt isolation, causal context, bounded ledgers, review/repair limits, retries, spending caps, and every job/chapter state transition.
 - Contract tests prove the range engine depends only on the site-neutral chaptered-work and rendering interfaces.
 - AO3 parser/render fixture tests cover all structures and failures listed under the adapter requirements without contacting live AO3.
-- IndexedDB tests cover atomic checkpoint/replacement, quota failure, schema upgrades, interruption recovery, garbage collection, one-job-per-work uniqueness, and concurrent operations.
-- Backup tests cover hostile V4 archives, transactional round trips, and every local/backup migration from V1 through V4.
-- Firefox E2E covers range selection through Entire Work, mixed presentation, popup/workspace closure and reconnection, streaming, cancellation, Pause, Needs review decisions, failed/retried chapters, restart/resume, stale chapters, replacement preservation, storage errors, and source/transformed work controls.
+- IndexedDB tests cover atomic version creation and selection, branch deletion, quota failure, schema upgrades, interruption recovery, garbage collection, one-job-per-work uniqueness, and concurrent operations.
+- Backup tests cover hostile V5 archives, exact branch-preserving transactional round trips, and every local/backup migration from V1 through V5.
+- Firefox E2E covers range selection through Entire Work, mixed per-chapter selections, popup/workspace/history closure and reconnection, streaming, cancellation, Pause, Needs review decisions, failed/retried chapters, restart/resume, stale and removed chapters, branch creation/deletion, storage errors, and source/transformed work controls.
 - Accessibility checks cover slider/select synchronization, chapter statuses, workspace phases, dialogs, Needs review, storage manager, keyboard use, and reduced motion.
 - Automated tests call neither live AO3 nor a paid provider. Release requires one recorded manual NanoGPT smoke test on a small public two-chapter AO3 work with model, calls, tokens, cost, and outcome but no story excerpt or credential.
 
 ### Multi-chapter acceptance scenario
 
 Given a public AO3 work with several chapters, when the reader opens the Range workspace, selects a contiguous range or the entire work, reviews the context/adherence and cost preflight, and starts the job, then CanonShifter prepares bounded continuity context and transforms chapters sequentially. Completed chapter results become readable in place while unfinished chapters remain clearly labeled source. Closing UI surfaces does not stop the job; failure, review, cancellation, and restart preserve accepted chapters and provide explicit retry/resume decisions. Reloading or revisiting presents every fresh enabled result without another provider call, while changed chapters alone become Stale.
+
+### Chapter version history
+
+This release supersedes the earlier single-result, replacement, Source-only target, no-history, and V4 backup rules wherever they conflict with this section.
+
+- A work-wide **Version history** extension page is launched from Quick controls and the Range workspace. Its launch control is disabled until any chapter in the work has at least two accepted versions.
+- The page lists every chapter in the work, initially focuses the chapter from which it was opened, and collapses chapters with only one version. It uses a chronological list with parent labels rather than a lineage tree.
+- Each version row shows its immutable chapter-local `Vn`, whether it is selected, **Based on Source** or **Based on Vm**, creation time, preset name or shortened instruction, provider/model, adherence outcome, charge, and stale state.
+- Exactly one Source or fresh version is the reading selection for each active chapter. Selecting it updates the initiating tab and future visits; other already-open tabs retain their presentation until reload or an explicit change.
+- Version numbers increase monotonically by creation order per chapter across branches and source fingerprints. Deletion never reuses a number or renumbers survivors.
+- **Generate from this version** selects that version as the intended base and opens or focuses Quick controls with an explicit `Transformation base: Vn` indicator. It does not call the provider until the reader supplies or selects a new instruction and presses Generate.
+- A descendant request sends only the selected parent text, the new instruction and guardrails, bounded current-reading continuity, and the identity-free style profile when enabled. Ancestor and sibling bodies, old instructions, prior conversations, lineage metadata, and receipts are not provider context.
+- Adherence validates the candidate against its selected transformation base, the new instruction/guardrails, and current-reading continuity. AO3 Source remains the local fingerprint root, not the before-state for a descendant.
+- Generating while Source is selected creates a new Source-rooted branch with the next version number. Generating from an older version creates a child branch and retains all existing descendants.
+- During a range job, each target's transformation base remains frozen. Current-reading continuity advances with newly accepted earlier children in the same job, but never changes an unfinished target's base; **Published source only** continues using Source for prior context.
+- A successful quick generation or accepted range checkpoint atomically creates one complete validated version and selects it. **Accept anyway** also creates a version after explicit acceptance. Partial, failed, cancelled, or unresolved Needs-review output creates none; identical accepted output still creates a distinct version with its own metadata.
+- While generation is Active, Version history is read-only. During Paused, Interrupted, or Needs-review state, browsing, preview, and reading selection remain available, but deletion and competing generation remain locked until the job completes or is cancelled; candidates stay in the Range workspace.
+- Work-level transformation enablement is independent of history and reading selections. Disabling a work shows Source without deleting either; re-enabling restores its retained selections. Selecting a version does not enable the work, while a successful explicit Generate enables and presents the initiating tab.
+- A source fingerprint change preserves the lineage as Stale, falls its reading selection back to Source, and prohibits using stale versions as selections or transformation bases. Preview and deletion remain available; rebasing and merging are excluded.
+- If a chapter disappears from the published work, its lineage moves to **Removed from published work**. It is excluded from presentation, selection, ranges, context, and reading export, but remains previewable, deletable, and backed up. The same chapter identity and fingerprint reconnect it; changed content leaves it stale.
+- Markdown, PDF, and EPUB exports render only the composed current reading—Source or the selected fresh version for each active chapter—and exclude version metadata, prompts, receipts, provider details, and alternate branches.
 
 ### Explicitly outside the multi-chapter release
 
@@ -287,12 +309,13 @@ Given a public AO3 work with several chapters, when the reader opens the Range w
 - Parallel chapter generation, automatic job queues, or automatic restart resume.
 - Manual editing of transformed prose, candidates, continuity briefs, style profiles, or ledgers.
 - Split-and-stitch transformation for individually oversized chapters.
-- Per-chapter automatic-application switches, result history, undo, cross-device sync, sharing, publishing, or collaboration.
-- Markdown, EPUB, and PDF reader exports.
+- Per-chapter automatic-application switches, cross-device sync, sharing, publishing, or collaboration.
+- Version diffs, version renaming, manual version editing, lineage merging/rebasing, tree visualization, annotations, or restoration of partial/failed candidates.
+- Exporting individual historical versions or branches; publication-oriented exports contain only the composed current reading.
 
 ### Delivery sequence
 
-- Introduce IndexedDB V4 storage, local/backup migrations, and V1–V3 compatibility first.
+- Introduce IndexedDB version-lineage storage, V5 backup/local migrations, and V1–V4 compatibility first.
 - Add the site-neutral range engine and migrate single-chapter generation to one-chapter jobs with parity tests.
 - Add the AO3 multi-chapter adapter and mixed rendering, then the Range workspace and checkpoint/resume workflow.
 - Add adherence review/repair and hierarchical planning after deterministic orchestration is proven.
@@ -409,7 +432,7 @@ Given a public AO3 work with several chapters, when the reader opens the Range w
 ### User interface surfaces
 
 - The toolbar popup contains page eligibility, global pause/resume, the current page's source/transformed toggle, Hide author notes, preset/custom transformation input, compact transformation guardrails, generate/cancel, progress, stale-result actions, and actionable errors.
-- When a saved transformation exists, the popup separately shows a tab-scoped **Show source** checkbox, a persistent **Apply automatically on future visits** checkbox, and a confirmed **Delete saved transformation** action.
+- When versions exist, the popup separately shows a tab-scoped **Show source** checkbox, a persistent **Apply automatically on future visits** checkbox, and a **Version history** launch action. Destructive version and branch deletion lives on the history page.
 - Before generation, the provider origin, model, token reservation, and available cost estimate remain visibly adjacent to Generate without another disclosure click. After completion, that area shows the saved transformation receipt and restores it whenever the popup is reopened for the work.
 - A compact persistent control near the AO3 work heading indicates Source, Generating, Transformed, or Stale and provides only the source/transformed presentation toggle; it does not change transformation enablement.
 - The options page contains provider setup and testing, privacy disclosure, backup and restore, credential clearing, deletion of all data, and infrequent preferences.
@@ -427,48 +450,44 @@ Given a public AO3 work with several chapters, when the reader opens the Range w
 ### Local retention
 
 - Source story text is persisted only inside a temporary work snapshot while a range job is resumable; completed chapter results retain fingerprints rather than AO3 source bodies, and finishing or cancelling removes the snapshot.
-- At most one accepted chapter result is saved for each chapter identity; a transformed work may group results for many chapters under one work-level enablement.
-- A successful new chapter result replaces only that chapter's previous saved result.
-- A successful explicit Generate saves the replacement as enabled and presents it in the initiating tab, regardless of whether the previous transformation was disabled or stale. Other open tabs retain their current presentation; future visits use the new enabled transformation.
-- The previous saved transformation remains intact while a replacement is pending and whenever the replacement fails or is cancelled.
-- Replacement failure or cancellation also preserves the previous transformation's enablement and receipt unchanged.
-- The first release has no transformation history, branching, or chaining.
-- A saved transformation contains the transformed text, exact effective transformation instruction and guardrails, AO3 work ID, source fingerprint, provider/model identifier, creation time, whether it is enabled, and an optional transformation receipt.
+- Each chapter retains an immutable, storage-bounded lineage of accepted versions and one reading selection. A transformed work may group lineages for many chapters under one work-level enablement.
+- A successful explicit Generate appends and selects a new version, enables the work, and presents it in the initiating tab. Other open tabs retain their current presentation; future visits use the retained reading selections while the work is enabled.
+- Existing versions, selections, enablement, and receipts remain intact while generation is pending and whenever it fails or is cancelled.
+- A saved chapter version contains transformed text, immutable version and parent identities, a chapter-local creation number, exact effective transformation instruction and guardrails, AO3 work/chapter identity, source fingerprint, provider/model identifier, creation time, adherence outcome, and an optional transformation receipt.
 - Saved transformations do not expire automatically in the first release.
-- Reloading or revisiting the same page reapplies the saved transformation while that transformation is enabled.
-- The reader can disable a saved transformation without deleting it.
-- The reader can delete a saved transformation and its locally retained text.
+- Reloading or revisiting the same page reapplies each fresh reading selection while that transformed work is enabled.
+- The reader can disable a transformed work without deleting its versions or reading selections.
+- The reader can delete a leaf version, a confirmed version branch, a chapter lineage, a selected range's lineages, or all transformed data for a work.
 - The reader can delete all locally retained CanonShifter data.
 - Provider configuration and API credentials are retained separately from transformations and can be cleared independently.
 - Provider configuration, credentials, and transformations use local extension storage only and are never placed in browser synchronization storage.
 - CanonShifter discloses that local browser extension storage is not a dedicated secrets vault.
 - Pausing CanonShifter does not delete retained data.
-- A saved transformation is reapplied only when both the AO3 work ID and source fingerprint match.
-- If the source fingerprint has changed, the saved transformation is marked stale, the current source remains visible, and the reader can regenerate or delete the transformation.
-- A stale transformation is never silently applied to revised source text.
+- A selected version is reapplied only when its AO3 work/chapter identity and source fingerprint match.
+- If the source fingerprint has changed, its version lineage is marked stale, its reading selection falls back to Source, and the reader can preview, regenerate from current Source, or delete the stale lineage.
+- A stale version is never silently applied to revised source text or used as a transformation base.
 - If a valid result cannot be persisted because storage is full, CanonShifter displays it in the current tab as Unsaved while preserving the previous saved transformation.
 - An unsaved result clearly warns that it will be lost when the page, browser, or extension closes.
 - The reader can manage retained transformations and retry saving the in-memory result without another AI request.
 - CanonShifter never deletes older transformations automatically to free space.
-- Reload restores the previous valid saved transformation when one exists; otherwise it shows source text.
+- Reload presents each fresh reading selection when the work is enabled; otherwise it shows source text.
 
 ### Data portability
 
-- The first release provides a manual export of one versioned JSON backup containing transformations, their enablement and transformation receipts, exact effective instructions and guardrails, User presets, non-secret provider configuration, and extension preferences.
+- The extension provides a manual V5 `.canonshifter` backup containing chapter-version lineages, reading selections, work enablement, transformation receipts, exact effective instructions and guardrails, User presets, non-secret provider configuration, and extension preferences.
 - API keys and other credentials are never included in a backup.
 - Restore validates the entire file and supported schema version before changing local data.
-- New backups use schema V3, including transformation enablement, optional receipts, and a `userPresets` collection.
-- V1 and V2 backups remain importable. V1 defaults each transformation to enabled with no receipt; V1 and V2 default User presets to an empty collection. Unknown versions and malformed data are rejected without partial import.
+- V1 through V4 backups remain importable through documented migrations. Each legacy transformation becomes a Source-rooted V1 chapter version after any required fingerprint reconciliation; unknown versions and malformed data are rejected without partial import.
 - Restore is transactional and replaces all backup-owned state, including User presets, only after the complete backup validates successfully. It does not merge presets or support preset-only import files in V1.
 - After validation and before mutation, restore shows the backup schema version plus transformation and User preset counts and states that current backup-owned data will be replaced. The reader must choose **Restore and replace** to proceed.
-- When a V1 or V2 backup is selected while current User presets exist, the confirmation explicitly warns that the older backup contains no User presets and continuing will remove the current ones.
-- Existing local V1 and V2 state is migrated with the same version-specific defaults before use, without deleting transformations or credentials.
+- When an older backup lacks User presets while current User presets exist, the confirmation explicitly warns that continuing will remove the current presets.
+- Existing legacy local state is migrated with the same version-specific defaults before use, without deleting transformations or credentials.
 - Pricing is accepted only when model metadata explicitly declares USD per million tokens and supplies finite non-negative prompt and completion prices. The selected model metadata is refreshed when the popup opens; refresh failure makes cost unknown without blocking generation.
 - Accepted pricing snapshots record their retrieval time. V1 has no manual price entry and no provider-specific pricing interpretation outside NanoGPT's documented contract.
 - A valid restore replaces all existing non-credential CanonShifter data only after explicit reader confirmation; the first release does not merge or partially import backups.
 - A failed validation changes nothing.
 - Restored transformations undergo normal work-ID and source-fingerprint checks when their AO3 pages are visited.
-- Backup export is distinct from deferred PDF, Markdown, or EPUB publication-oriented export.
+- Backup export is distinct from PDF, Markdown, or EPUB current-reading export.
 
 ### Diagnostics
 
@@ -501,7 +520,7 @@ Given a public AO3 work with several chapters, when the reader opens the Range w
 - Type checking, linting, and unit tests pass before release.
 - Synthetic AO3 fixture tests cover an eligible work, author notes, supported formatting, fixed images nested at multiple depths, multiple image placeholders in one text node, missing/duplicate/reordered/unknown placeholders, a revised source, warning and ineligible pages, a multi-chapter work, and malformed page structure.
 - Provider integration tests use a local fake OpenAI-compatible server and cover fragmented SSE success, final-only JSON fallback, cancellation, timeout, refusal, malformed or interrupted output, authentication failure, and rate limiting.
-- Storage tests cover replacement, deletion, quota failure, per-work enablement, per-tab presentation, transformation receipts, backup round-trip, invalid-backup rejection, and every supported schema migration.
+- Storage tests cover atomic version append/selection, branch deletion, quota failure, per-work enablement, per-tab presentation, transformation receipts, backup round-trip, invalid-backup rejection, and every supported schema migration.
 - Automated Firefox 140 ESR tests cover initial streaming transformation, popup close/reopen, same-work reload during streaming, cancellation baseline restoration, reload restoration, pause, source/transformed presentation, transformation enablement, stale detection, provider permission denial, and malicious-output sanitization.
 - Automated accessibility checks cover the toolbar popup, options page, and every state of the in-page control, including active progress and errors.
 - Production artifacts pass Mozilla `web-ext lint` against the declared minimum Firefox version.
@@ -519,8 +538,7 @@ Given a public AO3 work with several chapters, when the reader opens the Range w
 - Authenticated provider requests reject redirects. CanonShifter grants only the active provider's Firefox scheme-and-host permission scope, revokes the previous scope when the provider changes or its credential is cleared, and pins requests to the configured base URL because Firefox host permissions cannot restrict ports.
 - Provider credentials remain background-owned in local extension storage, are disclosed as non-vault storage, and never enter content-script messages, diagnostics, or backups. The options page provides a separate credential-clear action.
 - Model-produced and restored markup is reconstructed through a fixed grammar limited to paragraphs, line breaks, headings, emphasis, strong emphasis, block quotes, and horizontal rules. Elements outside that grammar contribute no attributes; executable and foreign-namespace subtrees are discarded.
-- Backup restore treats files as hostile input: backups are at most 10 MiB, contain at most 1,000 transformations and 2 MiB of markup per transformation, use the exact supported schema, contain no credentials or unknown fields, and satisfy all identifier, timestamp, length, and safe-markup constraints before replacement begins.
-- V4 archive restore applies the separate bounded-entry, total-expanded-size, hash, path, duplicate-entry, and compression-ratio rules in the multi-chapter requirements rather than the legacy all-in-one JSON limits.
+- Backup restore treats files as hostile input: legacy JSON backups retain their schema-specific limits, while V5 archives apply bounded entries, a total expanded-size limit, hashes, exact paths, duplicate-entry rejection, graph validation, and compression-ratio limits before replacement begins.
 - A release is blocked by any known reachable runtime vulnerability, any unknown high- or critical-severity build advisory, an expired exception, a credential/permission review failure, or a hostile-output test failure. Build-only exceptions have an owner, documented reachability assessment, and expiry of no more than 90 days.
 - Release candidates use Node 24.18.0, npm 11.16.0, `npm ci`, a clean Git commit, paired extension/source archives, and a machine-readable report containing tool versions, audit findings, commit, and SHA-256 artifact hashes.
 - Denying a provider-origin permission leaves its settings editable but prevents testing and transformation.

@@ -1,0 +1,3 @@
+# Freeze per-chapter transformation bases for range jobs
+
+A range job will freeze each selected chapter's current reading selection as an independent transformation base, allowing one job to create children from Source, V1, or later versions in different chapters without inventing a work-wide version number. Current-reading context starts from the frozen reading selections and advances with each newly accepted earlier child while every unfinished target retains its frozen base; published-source-only context instead uses AO3 Source for prior chapters without replacing targets' bases. This supersedes ADR-0026's source-only target rule so iterative edits remain reliable, while selection changes made after job start cannot mutate an active job.

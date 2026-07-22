@@ -1,0 +1,3 @@
+# Retain source fingerprints, not historical source bodies
+
+Completed version lineages will identify each Source root by chapter identity and source fingerprint without retaining the historical AO3 story body. Accepted AI versions remain previewable, while completed backups continue excluding published source and temporary work snapshots remain limited to resumable jobs before deletion on completion or cancellation. This prevents version history from becoming a high-volume archive of copyrighted source text and limits storage and privacy exposure, at the cost of being unable to reconstruct an old Source after AO3 changes it.

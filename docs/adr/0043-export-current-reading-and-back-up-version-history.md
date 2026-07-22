@@ -1,0 +1,3 @@
+# Export current reading and back up version history
+
+Markdown, PDF, and EPUB exports will render only the composed current reading chapter by chapter, using Source where selected or required by staleness and the selected fresh version elsewhere. They will not embed prompts, receipts, provider details, branches, or alternate versions; the credential-free V5 backup remains the lossless archive for version history and reading selections. This keeps publication-oriented files readable and limits accidental disclosure of private generation metadata while preserving complete recovery through backup.

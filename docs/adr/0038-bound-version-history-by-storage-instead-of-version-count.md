@@ -1,0 +1,3 @@
+# Bound version history by storage instead of version count
+
+CanonShifter will impose existing per-entry, per-work, and total retained-data byte limits on version history without an arbitrary versions-per-chapter cap. Every accepted child adds retained data instead of replacing and subtracting its parent; capacity is checked before a provider call when a safe upper bound is available, and insufficient capacity blocks generation with an explicit management path. Versions are never silently evicted, preserving reader intent and lineage at the cost of requiring readers to delete branches or works when storage fills.
