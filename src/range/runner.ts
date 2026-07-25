@@ -875,10 +875,41 @@ function parseSeamRepairResult(raw: string): SeamRepairResult {
 
 function parseObject(raw: string): Record<string, unknown> {
   const cleaned = raw.trim().replace(/^```(?:json)?\s*/u, '').replace(/\s*```$/u, '');
-  let parsed: unknown;
-  try { parsed = JSON.parse(cleaned); } catch { throw new Error('The provider returned malformed structured output.'); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('The provider returned malformed structured output.');
-  return parsed as Record<string, unknown>;
+  const parsed = completeJsonObjects(cleaned).at(-1);
+  if (!parsed) throw new Error('The provider returned malformed structured output.');
+  return parsed;
+}
+
+function completeJsonObjects(value: string): Record<string, unknown>[] {
+  const objects: Record<string, unknown>[] = [];
+  let start = -1;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index]!;
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') quoted = false;
+      continue;
+    }
+    if (character === '"' && depth > 0) { quoted = true; continue; }
+    if (character === '{') {
+      if (depth === 0) start = index;
+      depth += 1;
+    } else if (character === '}' && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        try {
+          const parsed: unknown = JSON.parse(value.slice(start, index + 1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) objects.push(parsed as Record<string, unknown>);
+        } catch { /* Keep looking for a later complete object. */ }
+        start = -1;
+      }
+    }
+  }
+  return objects;
 }
 
 function requireValidChapter(raw: string, chapter: ChapterSnapshot, guardrails: RangeJob['guardrails'], baseText = chapter.modelText): string {

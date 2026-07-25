@@ -269,7 +269,7 @@ describe('range runner', () => {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) {
           calls.push('chapter-plan');
-          return { text: JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' }), usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+          return { text: `Planning complete.\n${JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' })}\nUse that plan.`, usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
         }
         if (system.includes('seam reviewer')) {
           calls.push('seam-review');
