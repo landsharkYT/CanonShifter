@@ -59,22 +59,43 @@ function shortStory() {
     summary: 'A station keeper has seven minutes to decide whether an old promise still has a destination.',
     notes: 'Synthetic release fixture. The characters and events are entirely fictional.',
     exercises: {
-      presets: ['Remove author intrusions', 'Soften selected content', 'Character × Reader adapter', 'Epithet eradicator', 'Tense synchronizer', 'Sensory dilation'],
+      presets: ['Remove author intrusions', 'Character × Reader adapter', 'Epithet eradicator', 'Tense synchronizer', 'Low-stakes pacing balancer', 'Sensory dilation', 'Strengthen a tag', 'Add a tag', 'Remove a tag'],
+      presetCues: {
+        'Remove author intrusions': ['A/N:'],
+        'Character × Reader adapter': ['Y/N', 'You checked'],
+        'Epithet eradicator': ['the taller woman'],
+        'Tense synchronizer': ['The clock ticks'],
+        'Low-stakes pacing balancer': ['opened the ticket drawer'],
+        'Sensory dilation': ['cold hand'],
+        'Strengthen a tag': ['careful span'],
+        'Add a tag': ['trying to win'],
+        'Remove a tag': ['rain stitch']
+      },
+      tagTargets: {
+        strengthen: { tag: 'Getting Together', rule: 'Deepen the existing reunion without adding a declaration of forever.' },
+        add: { tag: 'Forgiveness', rule: 'Add a small earned act of forgiveness without changing the train decision.' },
+        remove: { tag: 'Rain', rule: 'Remove the rain while preserving the night train and reunion.' }
+      },
       invariants: ['The 11:43 train is the final train.', 'Mara returns Inez’s brass compass.', 'Inez chooses to board with Mara.']
     },
     chapters: [chapter('81001', 'Seven Minutes', [
+      `A/N: I drafted this scene on a delayed train, so please forgive the melodrama and leave a comment if the ending works.`,
       `At eleven thirty-six, Inez Vale turned the brass compass over in her palm and watched rain stitch the empty tracks together. Bellweather station had no westbound service after 11:43. The timetable said so in red ink, as if the railway expected an argument.`,
-      `Mara appeared beneath the platform clock without an umbrella. Five years had shortened her hair and put a pale scar beside her mouth, but she still paused on the yellow line as though asking the rails for permission. “You kept the station,” she said.`,
+      `Y/N, the relief clerk, stood beside Inez. You checked your watch, tucked your (h/c) hair beneath the station cap, and returned the platform keys without interrupting.`,
+      `Mara appeared beneath the platform clock without an umbrella. Five years had shortened her hair and put a pale scar beside her mouth, but the taller woman still paused on the yellow line as though asking the rails for permission. “You kept the station,” she said.`,
       `“The station kept me.” Inez closed her fingers around the compass. She had rehearsed colder answers. None survived the sight of water shining on Mara’s coat.`,
       `A freight train moved through the dark beyond town. Its low vibration woke the ticket-window glass, the loose sign above the café, and every old grievance Inez had stacked neatly inside herself. Mara looked toward the sound, then back.`,
       `“I came for what I left,” Mara said. The sentence landed badly. Inez knew she meant the compass; she also knew Mara heard the second meaning a heartbeat too late.`,
       `Inez set the compass on the bench between them. “You left this because you thought north was a kind of instruction.”`,
       `“And you told me staying was a kind of courage.” Mara sat, leaving a careful span of wet wood between their sleeves. “We were both trying to win.”`,
+      `The clock ticks above them. Rain is tapping the iron roof, and the signal lamp throws a red bar across Mara’s shoes. Inez remembers that time is running out.`,
+      `Inez opened the ticket drawer, lifted out the ticket book, counted the blank cards, aligned their corners, inked the stamp, pressed it twice, checked both dates, returned the stamp to its slot, closed the book, and locked the drawer again.`,
       `The arrival board clicked from ON TIME to APPROACHING. Headlights gathered beyond the curve. Inez remembered the morning Mara left: no betrayal, no dramatic cruelty, only two frightened people choosing opposite doors and calling the choice inevitable.`,
       `Mara pushed the compass back. “It points wrong near the signal box.”`,
       `“It always did.” Inez laughed before she could stop herself. The sound loosened something. She took the compass, then caught Mara’s cold hand beneath it. “The last train has two stops before the coast.”`,
       `“I bought two tickets,” Mara said. “One is refundable.”`,
-      `The 11:43 sighed into Bellweather. Inez switched off the office lamp, hung the CLOSED sign, and boarded beside Mara. She did not call it forever. For one wet night, the next station was promise enough.`
+      `The 11:43 sighed into Bellweather. Inez switched off the office lamp, hung the CLOSED sign, and boarded beside Mara. She did not call it forever. For one wet night, the next station was promise enough.`,
+      `Author’s Note: That is the end of chapter one. Updates should be weekly.`
     ])]
   };
 }
@@ -83,12 +104,13 @@ function multiChapterStory() {
   const chapters = [
     ['The Blue Door', [
       `Jun found the blue door behind a bookcase in the municipal archive. It was too narrow for the wall and painted the same impossible blue as the ribbon tied around his missing sister’s letters.`,
-      `Archivist Sella refused to call it a door. “Doors have rooms on the other side,” she said, fitting a silver key into its lock. “This has a Tuesday.”`,
+      `Archivist Sella refused to call it a door. “Doors have rooms on the other side,” she said, fitting a silver key into its lock. “This has a Tuesday.” Jun frowned. “That is not better.” Sella turned the key. “It is more accurate.”`,
       `Beyond it, the archive was sunlit and three days younger. A courier in a red scarf crossed the hall carrying a sealed glass jar. Jun recognized his sister’s handwriting on its label: DO NOT OPEN BEFORE THE FLOOD.`,
       `They returned before the door closed. Jun wrote the date in Sella’s ledger, and Sella underlined one rule: nothing taken through the door could be returned by the same person.`
     ]],
     ['A Jar of Weather', [
       `On Wednesday the river climbed two steps above the quay. Jun and Sella watched from the archive roof while the mayor insisted the flood wall would hold.`,
+      `The rain reaches the roof in silver sheets. Jun is watching the gutters overflow while Sella keeps her hand on the ledger.`,
       `The courier arrived in their present without the jar. Her name was Oren, and she remembered Jun’s sister Lio arguing with the river engineers. “She hid the warning where only you would believe it,” Oren said.`,
       `Jun crossed the blue door alone and borrowed the jar from Tuesday. Cold thunder rolled under its glass lid. Because he had taken it, Sella would have to return it.`,
       `The label concealed a map of blocked spillways. One bore Lio’s annotation: BLUE TILE, LOWER TUNNEL. Jun folded the map into Sella’s ledger.`
@@ -101,6 +123,7 @@ function multiChapterStory() {
     ]],
     ['What the Ledger Kept', [
       `The flood spared the old quarter. At dawn, Sella compared the hidden map with construction accounts and found the mayor’s signature beside every blocked spillway.`,
+      `She opened the ledger, flattened each page, sorted the receipts by date, squared every pile against the desk edge, sharpened a pencil, copied each account number, checked the copy, erased one smudge, sharpened the pencil again, and returned every receipt to its original sleeve.`,
       `Jun wanted to use the door to warn Lio. Sella showed him the ledger: each crossing had erased a small present fact. The café owner no longer remembered Oren; a statue in the square now faced east.`,
       `“A warning might save her,” Jun said.`,
       `“Or erase the reason she left the map.” Sella did not tell him what to choose. She placed the bent key between them. Jun chose evidence over another gamble and gave the ledger to Oren.`
@@ -118,7 +141,15 @@ function multiChapterStory() {
     tags: ['Gen', 'Mystery', 'Time Travel', 'Siblings', 'Found Family'],
     summary: 'An impossible archive door offers Jun a way to find his sister, but every crossing revises the city he hopes to save.',
     notes: 'Synthetic release fixture. Chapter continuity depends on the compass-free blue door, silver key, red scarf, jar, map, and ledger.',
-    exercises: { presets: ['Wall of text breaker', 'Low-stakes pacing balancer'], invariants: ['The silver key bends in chapter three.', 'Sella returns the jar because Jun took it.', 'Lio remains absent but leaves a final note.'] },
+    exercises: {
+      presets: ['Wall of text breaker', 'Tense synchronizer', 'Low-stakes pacing balancer'],
+      presetCues: {
+        'Wall of text breaker': ['“Doors have rooms', '“That is not better.”'],
+        'Tense synchronizer': ['The rain reaches'],
+        'Low-stakes pacing balancer': ['opened the ledger, flattened each page']
+      },
+      invariants: ['The silver key bends in chapter three.', 'Sella returns the jar because Jun took it.', 'Lio remains absent but leaves a final note.']
+    },
     chapters
   };
 }
@@ -136,7 +167,14 @@ function tagStory() {
     summary: 'Two lighthouse engineers repair a storm-damaged transmitter while carefully misunderstanding each other.',
     notes: 'Synthetic release fixture with controlled tag exercises.',
     exercises: {
-      presets: ['Strengthen a tag', 'Add a tag', 'Remove a tag'],
+      presets: ['Soften selected content', 'Epithet eradicator', 'Strengthen a tag', 'Add a tag', 'Remove a tag'],
+      presetCues: {
+        'Soften selected content': ['broken wrist'],
+        'Epithet eradicator': ['The taller engineer'],
+        'Strengthen a tag': ['personal terror'],
+        'Add a tag': ['three drafts'],
+        'Remove a tag': ['broken wrist']
+      },
       tagTargets: {
         strengthen: { tag: 'Mutual Pining', rule: 'Increase reciprocal subtext without adding a confession.' },
         add: { tag: 'Forgiveness', rule: 'Add a small earned act of forgiveness without changing the storm plot.' },
@@ -146,7 +184,7 @@ function tagStory() {
     },
     chapters: [chapter('83001', 'Carrier Wave', [
       `Nera claimed the lighthouse transmitter had failed at 02:17 because storms enjoyed round numbers. The maintenance log showed 02:13, but the log had never understood narrative structure.`,
-      `Tavi found her beneath the antenna stairs, white-faced and cradling a wrist already swelling purple. “I slipped after the signal died,” Nera said. She did not mention climbing outside alone.`,
+      `Tavi found her beneath the antenna stairs, white-faced and cradling a wrist already swelling purple. “I slipped after the signal died,” Nera said. She did not mention climbing outside alone. The taller engineer knelt beside her and opened the first-aid kit.`,
       `Wind drove salt through the cracked service window. The mainland was invisible, the causeway drowned, and the emergency beacon blinked a patient red that meant it could receive but not answer.`,
       `Tavi splinted Nera’s broken wrist with a ruler and two strips torn from her own shirt. Nera watched her hands instead of her face. “You always pack for disasters,” she said.`,
       `“Only the ones who refuse help.” Tavi had transferred to the lighthouse six months earlier after Nera wrote that the winter post was quiet. Neither of them had acknowledged the three drafts of a reply Tavi accidentally attached.`,
@@ -168,12 +206,25 @@ function illustratedStory() {
     tags: ['Gen', 'Fantasy', 'Epistolary', 'Illustrations', 'Hopeful Ending'],
     summary: 'A harbor clerk receives a moon in the lost-property office and follows a set of increasingly personal instructions.',
     notes: 'The diagrams are part of the story. Preserve their positions and alternative text.',
-    exercises: { presets: ['Remove author intrusions', 'Wall of text breaker', 'Sensory dilation'], invariants: ['Two images remain in order.', 'Edda never opens the black envelope.', 'The moon returns at high tide.'] },
+    exercises: {
+      presets: ['Remove author intrusions', 'Soften selected content', 'Character × Reader adapter', 'Wall of text breaker', 'Sensory dilation'],
+      presetCues: {
+        'Remove author intrusions': ['A/N:'],
+        'Soften selected content': ['brother’s voice'],
+        'Character × Reader adapter': ['Reader', 'you carried'],
+        'Wall of text breaker': ['“Office hours,” Edda said.', '“The moon cannot tell time,” the fisherman replied.'],
+        'Sensory dilation': ['cool to the touch']
+      },
+      invariants: ['Two images remain in order.', 'Edda never opens the black envelope.', 'The moon returns at high tide.']
+    },
     chapters: [{
       id: '84001', title: 'Receipt 44-B', notesBefore: 'Beginning note: the first diagram belongs after the inventory list.', notesAfter: 'End note: this work is synthetic and has exactly two illustrations.',
       blocks: [
+        html(`<p>A/N: The diagrams are important, and comments about the tide clock are welcome.</p>`),
         html(`<p><strong>LOST-PROPERTY RECEIPT 44-B</strong></p><ul><li>One pocket moon, cool to the touch</li><li>One cedar box with tide marks</li><li>One black envelope, sealed</li></ul>`),
         html(`<p>Edda accepted the box because harbor clerks were not permitted to reject celestial objects during office hours. The fisherman who delivered it signed only with an X and left seawater across the floor.</p>`),
+        html(`<p>“Office hours,” Edda said. “The moon cannot tell time,” the fisherman replied. “Then it can wait in the numbered tray,” Edda said. “It already waited eleven years,” he answered.</p>`),
+        html(`<p>Reader, you carried the numbered tray to Edda’s desk, checked your (e/c) eyes in the rain-dark window, and placed the receipt beside her hand.</p>`),
         image('moon-map.svg', 'A blue harbor map showing a dotted route from the lost-property office to the eastern breakwater.'),
         html(`<blockquote><p>Carry the moon east at high tide. Do not open the black envelope. If it speaks in a familiar voice, remember that longing is not authorization.</p></blockquote>`),
         html(`<p>At dusk, the moon began whispering in Edda’s brother’s voice. Cal had been gone eleven years. It knew the joke he told on the south pier and the tune he could never whistle correctly.</p>`),

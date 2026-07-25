@@ -4,6 +4,11 @@ import { extractAo3Work } from '../src/ao3/extract';
 import { buildEvidenceStoryFixtures, fixtureAssets, fixtureManifest, renderFixturePage, serializeFixtureFile } from '../scripts/evidence-story-fixtures.mjs';
 
 const fixtures = buildEvidenceStoryFixtures({ largeWordTargets: { '1m': 820, '262k': 520, '131k': 320 } });
+const requiredPresets = [
+  'Remove author intrusions', 'Soften selected content', 'Character × Reader adapter', 'Epithet eradicator',
+  'Wall of text breaker', 'Tense synchronizer', 'Low-stakes pacing balancer', 'Sensory dilation',
+  'Strengthen a tag', 'Add a tag', 'Remove a tag'
+];
 
 describe('evidence story fixtures', () => {
   it('provides five synthetic stories and three profile-sized Glass Orchard editions', () => {
@@ -28,6 +33,23 @@ describe('evidence story fixtures', () => {
     expect(illustrated?.chapters[0]?.notesBefore).toBeTruthy();
     expect(illustrated?.chapters[0]?.notesAfter).toBeTruthy();
     expect(illustrated?.chapters[0]?.blocks.filter(({ type }) => type === 'image')).toHaveLength(2);
+  });
+
+  it('provides two distinct target-bearing examples for every qualitative preset check', () => {
+    const ordinaryFixtures = fixtures.filter(({ fixtureKey }) => fixtureKey !== 'glass-orchard');
+    for (const preset of requiredPresets) {
+      const suitable = ordinaryFixtures.filter(({ exercises }) => (exercises as { presets?: string[] }).presets?.includes(preset));
+      expect(suitable.map(({ id }) => id), preset).toHaveLength(2);
+      for (const fixture of suitable) {
+        const storyBody = fixture.chapters.flatMap(({ blocks }) => blocks)
+          .filter((block) => block.type === 'html')
+          .map((block) => block.html)
+          .join('\n');
+        const cues = (fixture.exercises as { presetCues?: Record<string, string[]> }).presetCues?.[preset] ?? [];
+        expect(cues.length, `${preset} has no cues in work ${fixture.id}`).toBeGreaterThan(0);
+        for (const cue of cues) expect(storyBody, `${preset} cue missing in work ${fixture.id}`).toContain(cue);
+      }
+    }
   });
 
   it('renders pages that pass the real AO3 extractor with metadata intact', async () => {
