@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createRangeJob, type ChapteredWorkSnapshot } from '../src/range/service';
-import { runRangeJob, type RangeProvider } from '../src/range/runner';
+import { MAX_SECTIONED_PLANNING_CONTEXT, runRangeJob, type RangeProvider } from '../src/range/runner';
 import { createMemoryStoryDataRepository } from '../src/storage/story-data';
 import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
@@ -13,6 +13,9 @@ const snapshot: ChapteredWorkSnapshot = {
 };
 
 describe('range runner', () => {
+  it('caps oversized chapter-planning calls at the smallest selectable Context profile', () => {
+    expect(MAX_SECTIONED_PLANNING_CONTEXT).toBe(131_072);
+  });
   it('plans once, transforms sequentially, reviews, and checkpoints each accepted chapter', async () => {
     const calls: string[] = [];
     const provider: RangeProvider = {

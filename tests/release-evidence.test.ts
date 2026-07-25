@@ -60,6 +60,15 @@ describe('release evidence policy', () => {
     expect(evidencePolicyErrors(report())).toEqual([]);
   });
 
+  it('accepts multiple bounded chapter-planning calls for oversized chapters', () => {
+    const value = report();
+    value.live.sectionedExamples[0]!.callPhases.unshift('chapter-planning');
+    value.live.sectionedExamples[1]!.callPhases.unshift('chapter-planning');
+    value.live.sectionedExamples[2]!.callPhases.unshift('chapter-planning');
+    value.live.sectionedExamples[2]!.callPhases.splice(5, 0, 'chapter-planning');
+    expect(evidencePolicyErrors(value)).toEqual([]);
+  });
+
   it('requires all three Sectioned-generation scenarios and context profiles', () => {
     const value = report();
     value.live.sectionedExamples = value.live.sectionedExamples.slice(0, 2);

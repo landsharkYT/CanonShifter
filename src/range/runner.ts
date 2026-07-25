@@ -371,6 +371,7 @@ function partitionPlanningChapters(chapters: ChapterSnapshot[], maximumTokens: n
 }
 
 type Complete = (messages: ChatMessage[], maxOutputTokens: number, onText?: (text: string) => void, call?: Pick<TransformationCallReceipt, 'phase' | 'sectionOrdinal'>) => Promise<{ text: string; usage?: TokenUsage; providerReportedChargeUsd?: number; finishReason?: string }>;
+export const MAX_SECTIONED_PLANNING_CONTEXT = 131_072;
 
 async function generateSectionedChapter(
   chapter: ChapterSnapshot,
@@ -606,21 +607,22 @@ function chapterTransformationPlanRequest(job: RangeJob, chapter: ChapterSnapsho
 
 async function createChapterTransformationPlan(job: RangeJob, chapter: ChapterSnapshot, sections: TransformationSection[], complete: Complete, contextLimit: number, maximumOutputTokens: number): Promise<string> {
   const outputTokens = Math.min(4096, maximumOutputTokens);
+  const planningContextLimit = Math.min(contextLimit, MAX_SECTIONED_PLANNING_CONTEXT);
   const full = chapterTransformationPlanRequest(job, chapter, sections);
-  if (requestFits(full, outputTokens, contextLimit)) {
+  if (requestFits(full, outputTokens, planningContextLimit)) {
     return parseChapterTransformationPlan((await complete(full, outputTokens, undefined, { phase: 'chapter-planning' })).text);
   }
   const groups: TransformationSection[][] = [];
   let current: TransformationSection[] = [];
   for (const section of sections) {
     const proposed = [...current, section];
-    if (current.length && !requestFits(chapterTransformationPlanRequest(job, chapter, proposed), outputTokens, contextLimit)) {
+    if (current.length && !requestFits(chapterTransformationPlanRequest(job, chapter, proposed), outputTokens, planningContextLimit)) {
       groups.push(current);
       current = [section];
     } else {
       current = proposed;
     }
-    if (!requestFits(chapterTransformationPlanRequest(job, chapter, current), outputTokens, contextLimit)) {
+    if (!requestFits(chapterTransformationPlanRequest(job, chapter, current), outputTokens, planningContextLimit)) {
       throw new Error(`Section ${section.ordinal} cannot fit in bounded chapter planning.`);
     }
   }
@@ -634,7 +636,7 @@ async function createChapterTransformationPlan(job: RangeJob, chapter: ChapterSn
     { role: 'system', content: 'Synthesize these ordered partial chapter transformation plans into one compact plan. Do not write replacement prose or introduce new interventions. Return JSON only: {"chapterTransformationPlan":string}.' },
     { role: 'user', content: JSON.stringify({ instruction: job.instruction, guardrails: job.guardrails, partialPlans }) }
   ];
-  if (!requestFits(synthesis, outputTokens, contextLimit)) throw new Error('The partitioned chapter plans cannot fit in one bounded synthesis call.');
+  if (!requestFits(synthesis, outputTokens, planningContextLimit)) throw new Error('The partitioned chapter plans cannot fit in one bounded synthesis call.');
   return parseChapterTransformationPlan((await complete(synthesis, outputTokens, undefined, { phase: 'chapter-planning' })).text);
 }
 

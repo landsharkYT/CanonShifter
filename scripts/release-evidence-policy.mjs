@@ -78,16 +78,11 @@ export function evidencePolicyErrors(report) {
     }
     const phases = example?.callPhases ?? [];
     const generations = phases.filter((phase) => phase === 'section-generation').length;
-    const basicSequence = ['chapter-planning', ...Array(example.sectionCount).fill('section-generation'), 'seam-review'];
-    const expected = example?.scenario === 'targeted-seam-repair'
-      ? [...basicSequence.slice(0, -1), 'seam-review', 'seam-repair', 'seam-review']
-      : basicSequence;
     if (example?.scenario === 'smaller-section-retry') {
-      const encoded = phases.join(',');
-      if (generations <= example.sectionCount || !/^chapter-planning,(?:section-generation,)+chapter-planning,(?:section-generation,)+seam-review$/u.test(encoded)) {
+      if (generations <= example.sectionCount || !matchesSmallerSectionRetry(phases)) {
         errors.push('Smaller-section retry requires the ordered failed-generation, replan, retry, and seam-review calls.');
       }
-    } else if (phases.length !== expected.length || phases.some((phase, index) => phase !== expected[index])) {
+    } else if (!matchesCompletedSectionSequence(phases, example.sectionCount, example?.scenario === 'targeted-seam-repair')) {
       errors.push(`${example?.scenario ?? 'Sectioned example'} has an invalid ordered saved call sequence.`);
     }
   }
@@ -95,6 +90,32 @@ export function evidencePolicyErrors(report) {
   if (Math.abs(recordedCharge - live.aggregateChargeUsd) > .000001) errors.push('The aggregate provider charge does not equal the recorded paid-run charges.');
   if ((report.acceptedCosmeticDefects ?? []).some((defect) => !defect?.nonMisleading || !defect?.workaround)) errors.push('Every cosmetic defect requires a workaround and non-misleading determination.');
   return [...new Set(errors)];
+}
+
+function matchesCompletedSectionSequence(phases, sectionCount, repaired) {
+  let index = consume(phases, 0, 'chapter-planning');
+  if (index === 0) return false;
+  const generationEnd = consume(phases, index, 'section-generation');
+  if (generationEnd - index !== sectionCount) return false;
+  const tail = repaired ? ['seam-review', 'seam-repair', 'seam-review'] : ['seam-review'];
+  return phases.slice(generationEnd).join(',') === tail.join(',');
+}
+
+function matchesSmallerSectionRetry(phases) {
+  let index = consume(phases, 0, 'chapter-planning');
+  if (index === 0) return false;
+  const firstGenerationEnd = consume(phases, index, 'section-generation');
+  if (firstGenerationEnd === index) return false;
+  index = consume(phases, firstGenerationEnd, 'chapter-planning');
+  if (index === firstGenerationEnd) return false;
+  const secondGenerationEnd = consume(phases, index, 'section-generation');
+  return secondGenerationEnd > index && phases.length === secondGenerationEnd + 1 && phases.at(-1) === 'seam-review';
+}
+
+function consume(phases, start, phase) {
+  let index = start;
+  while (phases[index] === phase) index += 1;
+  return index;
 }
 
 export const releaseEvidenceRequirements = { scenarios: REQUIRED_SCENARIOS, contextProfiles: REQUIRED_PROFILES };
