@@ -1,0 +1,3 @@
+# Carry hardening evidence forward only across unchanged paths
+
+The completed AO3 hardening report closes the pre-refactor gate and promotes Sectioned generation into normal production behavior without its release flag. The final architecture commit then reruns deterministic verification, both supported Firefox versions, and one paid AO3 regression smoke; paid preset and Sectioned-generation evidence carries forward only when its prompts, provider requests, and generation behavior are unchanged. This avoids needless provider spend while keeping changed paths tied to current evidence and one reproducible release behavior.

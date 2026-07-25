@@ -1,0 +1,3 @@
+# Compose first-party adapters with declared capabilities
+
+CanonShifter will compile first-party Source adapters into a release-owned registry rather than loading community code or generic extraction rules. Each entry composes a Source manifest, mandatory Page adapter and Reading renderer, and optional Work acquisition and Tag-context roles; optional workflows report Unsupported, Unavailable with a stable reason, or Available. Every Supported source still provides the reliable minimum of identity, extraction, rendering, Quick generation, Version history, current-chapter Reading export, retention, and backup behavior, while source-specific features never use best-effort fallbacks.

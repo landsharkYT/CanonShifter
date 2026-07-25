@@ -128,8 +128,68 @@ _Avoid_: New original, published revision
 The reconstructive markup format permitted for transformed text: a fixed set of structural and emphasis elements with no attributes, URLs, styles, executable elements, foreign namespaces, or unknown elements.
 _Avoid_: Sanitized HTML, trusted AI output
 
+**Source adapter**:
+The source-owned boundary that recognizes eligible pages, supplies stable identities, extracts story structure, and renders transformed reading for one Source identity. It declares optional capabilities rather than simulating features its source cannot support safely.
+_Avoid_: Generic scraper, site plugin, format adapter
+
+**Source manifest**:
+The compiled identity, display name, permission patterns, and capability declarations for one Adapter registry entry. It contains no page state or remotely supplied configuration.
+_Avoid_: Extension manifest, source settings, adapter code
+
+**Page adapter**:
+The mandatory source-specific component that recognizes a Supported page and produces its normalized Page snapshot and current-chapter export data.
+_Avoid_: Generic scraper, Work acquisition adapter, DOM snapshot
+
+**Reading renderer**:
+The mandatory source-specific component that owns live DOM anchors and applies Source, generating, stale, and transformed presentation to a Supported page using sanitized CanonShifter content.
+_Avoid_: HTML sanitizer, Export renderer, page scraper
+
+**Work acquisition adapter**:
+The optional source-specific component that acquires one complete ordered Work snapshot for Range and Entire-work export workflows. Failure produces no partial Work snapshot.
+_Avoid_: Page adapter, chapter crawler, cached work
+
+**Tag-context adapter**:
+The optional source-specific component that maps a publication source's safely extractable labeled taxonomy into Tag context.
+_Avoid_: Universal tag parser, metadata scraper, preset
+
+**Adapter registry**:
+The release-owned catalog of compiled first-party Source adapters keyed by Source identity. It is fixed by the signed extension build and never loads adapter code or extraction rules from a website, provider, backup, or community package.
+_Avoid_: Plugin marketplace, adapter discovery, remote registry
+
+**Reference adapter**:
+A fixture-only Source adapter with non-AO3 identities, markup, capabilities, and permission states used to prove shared behavior without registering or granting access to another production source.
+_Avoid_: Demo source, generic adapter, beta integration
+
+**Target-source dossier**:
+The pre-implementation record for one named prospective source covering representative page structures, stable native identities, available capabilities, ambiguous or unsupported states, and sanitized contract fixtures. It grants no Source access and does not make the source supported.
+_Avoid_: Source adapter, generic research, production integration
+
+**Adapter-boundary gate**:
+The automated import, vocabulary, contract, and build checks that keep source-specific types, selectors, URL rules, and behavior inside approved adapter locations. Both AO3 and the Reference adapter must pass it.
+_Avoid_: Architecture review, naming convention, adapter lint suggestion
+
+**Source access**:
+The reader-granted host permission and active content-script registration that allow CanonShifter to operate on one optional Supported source. Revocation immediately interrupts provider-owning work for that source and disables its adapter without deleting accepted data or resumable state.
+_Avoid_: Provider-origin permission, source deletion, account connection
+
+**Dormant source data**:
+Strictly validated retained work from a Source identity that has no adapter in the current build. It may be listed, previewed safely, backed up, or deleted, but cannot be refreshed, transformed, rendered into a source page, or exported.
+_Avoid_: Corrupt backup, disabled source, orphaned data
+
+**Adapter capability**:
+An explicit promise that a Source adapter can safely provide an optional CanonShifter workflow, such as Range acquisition, Tag context, Entire-work export, structured Author notes, or Fixed images. Missing capability never triggers a best-effort fallback.
+_Avoid_: Feature detection, experimental support, adapter setting
+
+**Capability availability**:
+The work-specific state of an optional Adapter capability: **Unsupported** by the source, **Unavailable** for this work with a stable reason, or **Available**. It distinguishes a missing source feature from a temporarily or structurally ineligible work.
+_Avoid_: Enabled flag, feature detection, capability error
+
+**Supported source**:
+A publication source with a registered Source adapter that meets CanonShifter's minimum identity, extraction, rendering, Quick generation, Version history, current-chapter Reading export, retention, and backup contract.
+_Avoid_: Supported page, compatible website, arbitrary source
+
 **Supported page**:
-A publicly accessible AO3 work page whose single-chapter or Entire Work structure CanonShifter can identify with sufficient confidence to extract and render safely.
+A public work page from a Supported source that its Source adapter can identify with sufficient confidence to extract and render safely.
 _Avoid_: Any webpage, compatible website
 
 **Story body**:
@@ -153,16 +213,28 @@ A transformation that strengthens, introduces, or removes manifestations of one 
 _Avoid_: Tag editing, retagging, whole-work guarantee
 
 **Chapter range**:
-A reader-selected, contiguous sequence of chapters from one AO3 work that a range job may transform. A range containing the work's first through last chapters is the entire work, not a separate generation mode.
+A reader-selected, contiguous sequence of chapters from one supported work that a range job may transform. A range containing the work's first through last chapters is the entire work, not a separate generation mode.
 _Avoid_: Batch, chapter list, whole-work mode
 
+**Page snapshot**:
+A structured-clone-safe account of one Supported page containing source-qualified identities, normalized story structure, fingerprints, and Capability availability. Source DOM, selectors, acquisition URLs, and rendering anchors never cross this adapter boundary.
+_Avoid_: DOM snapshot, page HTML, adapter state
+
+**Page registration**:
+The browser-session association between a tab and its successfully extracted Source, Work, and current Chapter identities. It routes work updates to exact pages, is replaced on navigation, and contains no story content.
+_Avoid_: Page snapshot, retained work, tab broadcast
+
 **Work snapshot**:
-An immutable, locally parsed view of an AO3 work's ordered chapters and eligible story bodies acquired for one range job. Every selection, context input, and source fingerprint in that job derives from the same snapshot.
-_Avoid_: AO3 download, cached work, provider payload
+An immutable, locally parsed view of a supported work's ordered chapters and eligible story bodies acquired by its Source adapter for one range job. Every selection, context input, and source fingerprint in that job derives from the same snapshot.
+_Avoid_: Source download, cached work, provider payload
 
 **Range job**:
 One reader-initiated attempt to prepare context and transform a chapter range using a frozen instruction, guardrails, style-fidelity choice, provider model, work snapshot, per-chapter transformation-base map, and continuity brief. It tracks ordered chapter progress without making the range an all-or-nothing transaction.
 _Avoid_: Atomic generation, whole-work request, queue
+
+**Active provider job**:
+The single Quick or Range job currently permitted to own provider calls across all Supported sources. Other works may retain dormant resumable jobs, but CanonShifter never streams or spends for two jobs concurrently.
+_Avoid_: Active tab, per-source job, provider queue
 
 **Transformation-base map**:
 The immutable range-job mapping from each selected chapter identity to the Source or chapter version frozen as its transformation base when the job starts. Version numbers and parents remain chapter-local rather than forming one work-wide revision.
@@ -253,7 +325,7 @@ The source-specific boundary that acquires a supported work and maps its identit
 _Avoid_: Generic scraper, format adapter, AO3 exporter
 
 **Export metadata**:
-The required work title and ordered displayed authors plus canonical source URL, grouped source tags, summary, and work-level notes rendered as the Reading export preamble. Missing optional sections are omitted, tag groups retain their source-specific meaning, and formats may additionally encode fields in their native document metadata; export is unavailable when required identity metadata cannot be parsed.
+The required work title plus any source-provided authors, canonical source URL, grouped source tags, summary, and work-level notes rendered as the Reading export preamble. Missing optional sections are omitted, tag groups retain their source-specific meaning, and formats may additionally encode fields in their native document metadata; export is unavailable when required identity metadata cannot be parsed.
 _Avoid_: Export header, flattened tags, version metadata
 
 **Export tag group**:
@@ -352,17 +424,33 @@ _Avoid_: Story text, content warning
 Clearly extradiegetic author commentary embedded inside a story body, such as an update, apology, review request, or author-to-reader aside. Intentional narrator or character fourth-wall breaks are not author intrusions by default.
 _Avoid_: Author notes, narrative voice
 
+**Source identity**:
+The stable CanonShifter key for one supported publication source, independent of its current hostname or page URL. An adapter owns exactly one Source identity, such as AO3's `ao3` identity.
+_Avoid_: Site URL, hostname, adapter name
+
+**Native work ID**:
+The bounded, nonempty canonical string that a Source adapter obtains from its publication source to distinguish one work within that source. Shared code compares it exactly but never parses, normalizes, or embeds it raw in an archive path.
+_Avoid_: Work identity, work URL, numeric work ID
+
+**Native chapter ID**:
+The bounded, nonempty canonical string that a Source adapter obtains or deterministically synthesizes to distinguish one chapter within a work. Shared code treats its format as opaque.
+_Avoid_: Chapter identity, chapter number, chapter URL
+
 **Work identity**:
-The AO3 work ID used to associate chapter versions, reading selections, and work-level transformation enablement across reloads, revisits, query parameters, and alternate URL forms.
-_Avoid_: Page identity, URL
+The structured pair of a Source identity and Native work ID, used to associate chapter versions, reading selections, and work-level transformation enablement without collisions between sources.
+_Avoid_: Page identity, URL, namespaced string
 
 **Chapter identity**:
-The stable pair of an AO3 work ID and AO3 chapter ID used to associate a version lineage with its source chapter. A single-chapter work receives a stable synthetic chapter ID.
+The structured combination of a Work identity and Native chapter ID used to associate a version lineage with its source chapter. An adapter may supply a stable synthetic Native chapter ID for a single-chapter work.
 _Avoid_: Chapter number, chapter URL, DOM position
 
 **Chapter descriptor**:
 The backed-up last-seen published ordinal and title associated with a chapter identity so its version lineage remains recognizable after the chapter disappears. A legacy lineage without one falls back to its stable chapter ID until observed live; the descriptor contains no story text and does not affect source fingerprints or provider context.
 _Avoid_: Chapter identity, cached chapter, source metadata snapshot
+
+**Work descriptor**:
+The backed-up Source identity, native work ID, and last-seen published title that keep retained work data recognizable without Source access. It excludes authors, tags, URLs, summaries, notes, and story text, and never enters provider context.
+_Avoid_: Work identity, cached work, Export metadata
 
 **Source fingerprint**:
 A stable digest of one chapter's normalized source segments eligible for transformation, used to recognize whether that chapter's source has changed since its version lineage began without retaining historical published source bodies.
@@ -423,6 +511,10 @@ _Avoid_: Release-security gate, unit tests, smoke test
 **Multi-chapter verification gate**:
 The automated adapter, orchestration, storage, migration, backup, rendering, and Firefox evidence plus one recorded live NanoGPT two-chapter smoke test required before multi-chapter behavior is published.
 _Avoid_: V1 verification gate, parser tests, manual browsing
+
+**Evidence carry-forward**:
+The reuse of recorded paid qualitative evidence across a later commit only when the prompts, provider requests, and generation behavior exercised by that evidence are unchanged. The later commit still requires its own deterministic verification, supported-Firefox results, and live regression smoke.
+_Avoid_: Skipped retest, permanent attestation, unchanged version number
 
 **Release build**:
 A clean, reproducible build from one identified commit and pinned Node, npm, and lockfile inputs, producing extension and source archives accompanied by artifact hashes, verification results, and vulnerability-acceptance evidence.

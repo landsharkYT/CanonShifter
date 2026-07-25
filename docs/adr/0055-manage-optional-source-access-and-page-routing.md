@@ -1,0 +1,3 @@
+# Manage optional Source access and exact page routing
+
+AO3 remains required, while each additional compiled source begins disabled and requires a reader-initiated optional host permission before content-script registration. Successfully extracted tabs create session-owned Page registrations, and background updates target exact structured Work identities instead of broadcasting to every source tab. Revocation aborts the source's in-flight provider request, preserves accepted data and resumable checkpoints, and requires reauthorization plus snapshot refresh before continuing; this adds lifecycle UX but prevents silent permission growth and post-revocation provider activity.

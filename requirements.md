@@ -1,6 +1,6 @@
 # CanonShifter Requirements
 
-Status: V1, AO3 multi-chapter, and AO3 hardening requirements accepted
+Status: V1, AO3 multi-chapter, AO3 hardening, and multi-site architecture preparation requirements accepted
 
 ## Product intent
 
@@ -196,6 +196,67 @@ Before another website is promoted, CanonShifter will complete a hardening-only 
 4. Pass the complete automated matrix on Firefox 140 ESR and current stable Firefox on Linux.
 5. Run the full built-in-preset qualitative audit through the primary MiMo route, refine prompt-related failures, and rerun both examples for every affected preset.
 6. From a clean commit, run the final five-work live matrix and commit the credential-free JSON report and Markdown summary. Paid qualitative and live evidence runs last so later code changes do not invalidate it.
+
+## Multi-site architecture preparation
+
+After the AO3 hardening report validates, the same delivery pass will prepare CanonShifter's shared architecture for additional publication sources. It will not ship a second production Source adapter, request access to another website, or claim another Supported source.
+
+### Delivery boundary
+
+- The AO3 hardening gate closes first on an identified commit. Sectioned generation then becomes normal release behavior and its build-time feature branch is removed.
+- Architecture work follows on later commits and must preserve accepted AO3 behavior.
+- The final architecture commit reruns the complete deterministic matrix, Firefox 140 ESR, current stable Firefox, and one paid AO3 regression smoke covering Quick generation, a two-chapter Range job, reload, Version history, backup restore, and Reading export.
+- Paid preset and Sectioned-generation evidence may carry forward only when the prompts, provider requests, and generation logic it exercised are unchanged. A changed path reruns its affected paid examples.
+- The pass ends with a Target-source dossier for one named prospective source. It contains representative permitted page structures, stable identity findings, capability mapping, ambiguous and unsupported states, and sanitized contract fixtures, but no production permission or adapter behavior.
+
+### Source-qualified identity and retention
+
+- A Source identity is a stable compiled key such as `ao3`, independent of hostname and page URL.
+- Work and Chapter identities are structured values containing Source identity plus opaque, bounded native IDs. Shared code compares native IDs exactly and never parses, normalizes, concatenates, or embeds them raw in archive paths.
+- Story storage advances to schema 6 and Backup advances to V7. Existing local schemas and V1 through V6 backups migrate transactionally as AO3 data; failure leaves the previous accepted data unchanged.
+- Backup V7 archive paths use safe generated record keys or digests. Identity values remain validated record data rather than path components.
+- Each retained work owns one bounded Work descriptor containing Source identity, native work ID, and last-seen title. It excludes authors, tags, canonical URLs, summaries, notes, and story text and never enters provider context.
+- Backup V7 preserves strictly validated records for an unrecognized Source identity as Dormant source data. Dormant data may be listed, safely previewed, backed up again, or deleted, but cannot be refreshed, transformed, rendered into a source page, or exported.
+
+### Adapter registry and contracts
+
+- Source adapters are compiled first-party integrations in one release-owned Adapter registry. CanonShifter does not download adapter code, execute community extraction rules, or scrape arbitrary pages.
+- Each registry entry composes a Source manifest, mandatory Page adapter and Reading renderer, and optional Work acquisition and Tag-context adapters.
+- A Supported source must provide stable identity, confident extraction, safe transformed rendering, Quick generation, Version history, current-chapter PDF/EPUB/Markdown/TXT Reading export, retention, and backup behavior.
+- Work acquisition, Range generation, Entire-work export, Tag context, structured Author notes, and Fixed images are explicit capabilities. Missing capability never triggers a best-effort fallback.
+- Optional capability availability is **Unsupported**, **Unavailable** for the current work with a stable reason code, or **Available**. Release-owned UI maps codes to short source-aware explanations.
+- Missing optional author, tag, summary, or note metadata is omitted from current-chapter export. Entire-work export requires a complete ordered Work snapshot and never produces a silent partial artifact.
+- Content-script adapters alone recognize source pages, interpret DOM, retain rendering anchors, and perform source acquisition. Shared background, storage, range, export, backup, provider, and workspace code receives only structured-clone-safe normalized snapshots and imports no AO3 types.
+- Extraction uncertainty, unsupported markup, and acquisition failure stop the affected workflow. CanonShifter never falls back to a generic reader or cached source body.
+
+### Source access and runtime behavior
+
+- AO3 remains the required built-in source. Every later production source starts disabled and requires a reader-initiated optional host-permission grant before its compiled content script is registered.
+- Revoking optional Source access interrupts its active provider request, discards partial unaccepted output, preserves completed checkpoints and resumable state, and makes no further calls until access is restored and required snapshots refresh.
+- Revocation UI uses short conversational copy. For this case it says **Source access was removed. Turn it back on to continue.** New source-management UI does not use em dashes or formal system-sounding explanations.
+- Retained works, versions, selections, descriptors, and backups survive permission revocation and remain explicitly deletable.
+- Each successfully extracted page creates a browser-session Page registration containing Tab, Source, Work, and current Chapter identity but no story content. Navigation or closure replaces or removes it.
+- Work updates target only Page registrations for the exact structured Work identity. The receiving adapter verifies identity again before changing its DOM. Source-wide tab broadcasting is removed.
+- CanonShifter retains one globally Active provider job across all sources. Different source-qualified works may retain dormant resumable jobs, with at most one per Work identity, but CanonShifter never runs concurrent provider-owning jobs or an automatic queue.
+
+### Architecture verification
+
+- A fixture-only Reference adapter uses a non-AO3 Source identity, slug native IDs, different markup and note boundaries, no Tag-context or Work acquisition capability, current-chapter export, optional permission states, and multiple tabs.
+- The Reference adapter appears only in unit, integration, and Firefox fixture builds. It is excluded from the production Adapter registry and adds no release host permission.
+- AO3 and the Reference adapter pass one shared core adapter contract suite covering identity, extraction boundaries, capability states, rendering, export, permission lifecycle, exact page routing, and rejection behavior.
+- An Adapter-boundary gate fails verification when shared modules import AO3 types or contain AO3 selectors, URL rules, source-specific wording, or behavior outside approved adapter, manifest, and fixture locations.
+- Schema-6 tests cover fresh storage, migration from every prior local schema, atomic checkpoint and rollback behavior, concurrent numbering, Source-identity collisions, Work descriptors, Dormant source data, and permission-independent retention.
+- Backup tests cover V1 through V7 import, V7 round trips, unsafe native IDs, generated archive paths, unknown sources, duplicate or cross-source lineage, invalid descriptors and selections, hostile markup, size and compression limits, and transactional failure.
+- Firefox E2E covers optional Source access grant and revocation, background restart recovery of Page registrations, exact cross-source tab routing, Reference-adapter capability UI, AO3 regression behavior, and all previously required hardening scenarios.
+- Production manifests and archives remain AO3-only throughout this pass. The exact host-permission and content-script inventory is asserted in release verification.
+
+### Explicitly outside this pass
+
+- A production adapter or host permission for a second website.
+- Runtime or community adapters, remote extraction rules, user scripts, and generic page scraping.
+- Concurrent provider jobs, automatic queues, or source-specific provider configurations.
+- Requiring every source to reproduce AO3's complete metadata taxonomy or Entire Work behavior.
+- Changing prompts, Presets, provider protocols, or generation behavior unless an AO3 regression requires a narrow fix and affected evidence is rerun.
 
 ## AO3 multi-chapter release
 

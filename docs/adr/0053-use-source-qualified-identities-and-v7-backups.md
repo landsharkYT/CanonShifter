@@ -1,0 +1,3 @@
+# Use source-qualified identities and V7 backups
+
+CanonShifter will identify works and chapters with structured Source identity plus opaque native IDs, then migrate existing AO3 local data transactionally to story schema 6 and Backup V7. Backup paths use safe generated keys rather than native IDs; bounded Work descriptors retain only source, native work ID, and last-seen title; validated records for an unavailable adapter remain inert Dormant source data. This storage and compatibility cost prevents cross-source collisions, unsafe archive paths, and data loss when adapter availability changes.
