@@ -244,6 +244,17 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       }
       return new OpenAiCompatibleProvider(message.provider).listModels();
     case 'refresh-provider-model': return refreshProviderModel();
+    case 'get-provider-context-profile': {
+      const provider = await retention.provider();
+      return { configured: Boolean(provider), contextProfile: provider?.contextProfile ?? '1m' };
+    }
+    case 'set-provider-context-profile': {
+      if (active || activeRange || generationStarting || rangeStarting) throw new Error('Context profile is locked while generation is active.');
+      const provider = await retention.provider();
+      if (!provider) throw new Error('Configure and test an AI provider first.');
+      await retention.saveProvider({ ...provider, contextProfile: message.contextProfile });
+      return { ok: true };
+    }
     case 'set-notes-hidden': await retention.setNotesHidden(message.hidden); return { ok: true };
     case 'delete-transformation':
       await retention.remove(message.workId);

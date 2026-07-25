@@ -1,6 +1,7 @@
 import type { Ao3Extraction } from './ao3/extract';
 import type { ProviderSettings, SavedTransformation, TransformationReceipt } from './retention/service';
 import type { TransformationGuardrails } from './transformation/service';
+import type { ContextProfile } from './provider/context-profile';
 import type { UserPresetInput } from './presets';
 import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from './storage/story-data';
@@ -79,6 +80,8 @@ export type RuntimeMessage =
   | { type: 'clear-provider-credential' }
   | { type: 'list-models'; provider: ProviderSettings }
   | { type: 'refresh-provider-model' }
+  | { type: 'get-provider-context-profile' }
+  | { type: 'set-provider-context-profile'; contextProfile: ContextProfile }
   | { type: 'transform'; extraction: Extract<Ao3Extraction, { status: 'eligible' }>; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean; tabId: number; baselineState: 'Source' | 'Transformed' | 'Unsaved'; baselineHtml?: string }
   | { type: 'cancel-transformation'; tabId?: number }
   | { type: 'get-generation-session'; tabId: number; workId: string }

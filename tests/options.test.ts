@@ -16,6 +16,7 @@ describe('settings security controls', () => {
       if (message.type === 'get-preferences') return { onboarded: true };
       if (message.type === 'get-diagnostics') return [];
       if (message.type === 'get-story-storage') return { totalBytes: 1536, works: [{ workId: '12345', bytes: 1024, chapters: 2 }] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
       return { ok: true };
     });
   });
@@ -77,6 +78,27 @@ describe('settings security controls', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: 'verify-and-save-provider', provider: expect.objectContaining({ contextProfile: '131k' })
     }));
+  });
+
+  it('loads and changes the saved Context profile without requesting the credential again', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: true, contextProfile: '262k' };
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    const profile = wrapper.get<HTMLSelectElement>('[data-testid="context-profile"]');
+    expect(profile.element.value).toBe('262k');
+
+    await profile.setValue('131k');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'set-provider-context-profile', contextProfile: '131k' });
+    expect(wrapper.get<HTMLInputElement>('input[type="password"]').element.value).toBe('');
+    expect(wrapper.text()).toContain('Context profile saved.');
   });
 
   it('sends structured-cloneable pricing after selecting a catalog model', async () => {

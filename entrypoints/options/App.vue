@@ -19,20 +19,32 @@ const acknowledged = ref(false);
 const models = shallowRef<ProviderModel[]>([]);
 const diagnostics = shallowRef<DiagnosticRecord[]>([]);
 const catalogVerified = ref(false);
+const providerConfigured = ref(false);
 const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: string; bytes: number; chapters: number }> }>({ totalBytes: 0, works: [] });
 
 onMounted(async () => {
-  const [preferences, retainedDiagnostics, storage] = await Promise.all([
+  const [preferences, retainedDiagnostics, storage, savedProfile] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean }>,
     browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
-    browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>
+    browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>,
+    browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>
   ]);
   acknowledged.value = preferences.onboarded;
   diagnostics.value = retainedDiagnostics;
   storyStorage.value = storage && Array.isArray(storage.works)
     ? storage
     : { totalBytes: 0, works: [] };
+  providerConfigured.value = savedProfile?.configured === true;
+  if (savedProfile?.contextProfile) contextProfile.value = savedProfile.contextProfile;
 });
+
+async function saveContextProfile(): Promise<void> {
+  if (!providerConfigured.value) return;
+  try {
+    await browser.runtime.sendMessage({ type: 'set-provider-context-profile', contextProfile: contextProfile.value });
+    message.value = 'Context profile saved.';
+  } catch (error) { message.value = error instanceof Error ? error.message : 'Could not save the Context profile.'; }
+}
 
 async function deleteStoryWork(workId: string): Promise<void> {
   if (!confirm(`Delete all retained transformed chapters for AO3 work ${workId}?`)) return;
@@ -187,7 +199,7 @@ async function copyDiagnostics(): Promise<void> {
       <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @input="editModel" @change="selectModel"></label>
       <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
       <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
-      <label>Context profile<select v-model="contextProfile" data-testid="context-profile"><option value="1m">1M — Default</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
+      <label>Context profile<select v-model="contextProfile" data-testid="context-profile" @change="saveContextProfile"><option value="1m">1M (Default)</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
       <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
       <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
       <button :disabled="!baseUrl" @click="loadModels">Load available models</button>

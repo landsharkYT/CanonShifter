@@ -71,6 +71,21 @@ describe('background provider access', () => {
     expect(browserMock.permissions.remove).toHaveBeenCalledWith({ origins: ['https://new.example/*'] });
   });
 
+  it('changes Context profiles without exposing or replacing the saved credential', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 1_000_000, contextProfile: '1m' }
+    });
+
+    await expect(listener?.({ type: 'get-provider-context-profile' })).resolves.toEqual({ configured: true, contextProfile: '1m' });
+    await expect(listener?.({ type: 'set-provider-context-profile', contextProfile: '262k' })).resolves.toEqual({ ok: true });
+    const stored = browserMock.values.get('canonshifter-state-v1') as { provider: { apiKey: string; contextProfile: string } };
+    expect(stored.provider).toMatchObject({ apiKey: 'secret', contextProfile: '262k' });
+  });
+
   it('owns User preset persistence and consumes popup handoffs only once', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
