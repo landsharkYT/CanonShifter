@@ -3,4 +3,6 @@ node_modules
 .wxt
 .opencode
 .evidence/stories/
+.evidence/firefox-profile/
+.evidence/*.mjs
 handoff.md
