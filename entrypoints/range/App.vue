@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
 import type { RuntimeMessage } from '../../src/messages';
+import { estimateRangeCharge } from '../../src/range/cost';
 import { chapterPlanningTokens, continuityPlanningInputBudget, partitionContinuityChapters, type ChapteredWorkSnapshot, type RangeJob } from '../../src/range/service';
 import type { ProviderSettings } from '../../src/retention/service';
 import { effectiveContextCapacity } from '../../src/provider/context-profile';
@@ -171,31 +172,16 @@ const possibleCalls = computed(() => guaranteedCalls.value + budgets.value.reduc
 const chargeRange = computed(() => {
   const pricing = workspace.value?.provider?.pricing;
   if (!pricing) return undefined;
-  const transformInput = budgets.value.reduce((total, budget, index) => total + (sectionPlans.value[index]
-    ? Math.ceil((budget.inputTokens + sectionPlans.value[index]!.sections.length * 5_000) * 1.1)
-    : budget.inputTokens), 0);
-  const planningInput = planningCalls.value ? Math.ceil(sourceTokens.value * 1.1) + planningCalls.value * 2_000 : 0;
-  const planningOutput = planningPartitions.value <= 1 ? planningCalls.value * 8_192 : planningPartitions.value * 4_096 + 8_192;
-  const maximumProviderOutput = workspace.value?.provider?.maxOutputTokens ?? 4_096;
-  const chapterPlanMinimumInput = sectionPlans.value.reduce((total, plan) => total + (plan ? plan.sections.reduce((sum, section) => sum + section.sourceTokens, 0) + 5_000 : 0), 0);
-  const chapterPlanMinimumOutput = sectionPlans.value.reduce((total, plan) => total + (plan ? Math.min(4_096, maximumProviderOutput) : 0), 0);
-  const chapterPlanExtraCalls = sectionPlans.value.reduce((total, plan) => total + (plan ? plan.sections.length : 0), 0);
-  const chapterPlanExtraInput = chapterPlanExtraCalls * 5_000 + sourceTokens.value;
-  const chapterPlanExtraOutput = chapterPlanExtraCalls * Math.min(4_096, maximumProviderOutput);
-  const reviewInput = verifyAdherence.value
-    ? budgets.value.reduce((total, budget, index) => total + budget.inputTokens + chapterOutputReserves.value[index]! + (sectionPlans.value[index]?.sections.length ?? 1) * 5_000, 0)
-    : 0;
-  const minimumInput = transformInput + planningInput + chapterPlanMinimumInput + reviewInput;
-  const minimumOutput = reservedOutput.value + planningOutput + chapterPlanMinimumOutput + (verifyAdherence.value
-    ? sectionPlans.value.reduce((total, plan) => total + (plan?.sections.length ?? 1) * 2_048, 0)
-    : 0) + sectionPlans.value.reduce((total, plan) => total + (plan ? 2_048 : 0), 0);
-  const seamCount = sectionPlans.value.reduce((total, plan) => total + Math.max(0, (plan?.sections.length ?? 0) - 1), 0);
-  const seamRepairInput = sectionPlans.value.reduce((total, plan, index) => total + (plan ? chapterOutputReserves.value[index]! * 2 + Math.max(0, plan.sections.length - 1) * 5_000 : 0), 0);
-  const seamRepairOutput = seamCount * (Math.min(4_096, maximumProviderOutput) + Math.min(2_048, maximumProviderOutput));
-  const repairInput = (verifyAdherence.value ? reviewInput : 0) + seamRepairInput + chapterPlanExtraInput;
-  const repairOutput = (verifyAdherence.value ? reservedOutput.value : 0) + seamRepairOutput + chapterPlanExtraOutput;
-  const cost = (input: number, output: number) => (input * pricing.inputPerMillion + output * pricing.outputPerMillion) / 1_000_000;
-  return { minimum: cost(minimumInput, minimumOutput), maximum: cost(minimumInput + repairInput, minimumOutput + repairOutput) };
+  return estimateRangeCharge({
+    budgets: budgets.value,
+    sectionPlans: sectionPlans.value,
+    chapterOutputReserves: chapterOutputReserves.value,
+    sourceTokens: sourceTokens.value,
+    planningPartitions: planningPartitions.value,
+    verifyAdherence: verifyAdherence.value,
+    maximumOutputTokens: workspace.value?.provider?.maxOutputTokens,
+    pricing
+  });
 });
 const maximumCharge = computed(() => chargeRange.value?.maximum);
 const snapshotBytes = computed(() => {

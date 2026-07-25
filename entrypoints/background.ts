@@ -9,6 +9,7 @@ import { effectiveContextCapacity } from '../src/provider/context-profile';
 import { createRetentionService } from '../src/retention/service';
 import { estimateTokens, estimateTransformationBudget, normalizeTransformationGuardrails } from '../src/transformation/service';
 import { chapterPlanningTokens, continuityPlanningInputBudget, createRangeJob, rangeSelection, recordChapterResult, retryChapter, skipChapter, type ChapteredWorkSnapshot, type RangeJob } from '../src/range/service';
+import { estimateRangeCharge } from '../src/range/cost';
 import { runRangeJob } from '../src/range/runner';
 import { planTransformationSections, replanRemainingSectionsAtBudget, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, transformationContentSegments } from '../src/range/sectioning';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
@@ -464,8 +465,6 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
         ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.'
         : 'This work cannot safely fit in the configured model context limit.' };
   }
-  const maxOutputTokens = budget.fits ? budget.reservedOutputTokens : providerSettings.maxOutputTokens!;
-
   const now = Date.now();
   const session: GenerationSession = {
     id: globalThis.crypto?.randomUUID?.() ?? `${now}-${Math.random()}`,
@@ -496,7 +495,7 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
     active = undefined;
     return { ok: false, error: 'Unable to create temporary generation state.' };
   }
-  void runTransformation(message, providerSettings, maxOutputTokens, controller, generation);
+  void runTransformation(message, providerSettings, controller, generation);
   return { ok: true, session };
 }
 
@@ -891,7 +890,6 @@ async function consumePresetLibraryHandoff(token?: string): Promise<unknown> {
 async function runTransformation(
   message: Extract<RuntimeMessage, { type: 'transform' }>,
   providerSettings: NonNullable<Awaited<ReturnType<typeof retention.provider>>>,
-  maxOutputTokens: number,
   controller: AbortController,
   generation: StoredGeneration
 ): Promise<void> {
@@ -918,21 +916,38 @@ async function runTransformation(
         segments: quickRangeSegments(message.extraction.segments)
       }]
     };
+    const guardrails = normalizeTransformationGuardrails(message.guardrails);
     const budget = estimateTransformationBudget({
       instruction: message.instruction, sourceText: transformationBase.modelText,
       model: providerSettings.model, contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
-      maximumOutputTokens: providerSettings.maxOutputTokens, guardrails: message.guardrails,
+      maximumOutputTokens: providerSettings.maxOutputTokens, guardrails,
       tagContext: message.includeTagContext ? message.extraction.tagContext : undefined
     });
+    const sectionPlan = !budget.fits && providerSettings.maxOutputTokens !== undefined
+      ? planTransformationSections({
+          segments: transformationContentSegments(
+            transformationBase.modelText,
+            transformationBase.modelText === message.extraction.modelText ? snapshot.chapters[0]!.segments : undefined
+          ),
+          maximumSourceTokens: sectionSourceTokenBudget(providerSettings.maxOutputTokens, guardrails.length)
+        })
+      : undefined;
+    const chapterOutputReserve = sectionPlan && providerSettings.maxOutputTokens !== undefined
+      ? sectionPlan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.length, providerSettings.maxOutputTokens!), 0)
+      : budget.reservedOutputTokens;
     const spendingCapUsd = providerSettings.pricing
-      ? ((budget.inputTokens * providerSettings.pricing.inputPerMillion + maxOutputTokens * providerSettings.pricing.outputPerMillion) / 1_000_000) * 1.05
+      ? estimateRangeCharge({
+          budgets: [budget], sectionPlans: [sectionPlan], chapterOutputReserves: [chapterOutputReserve],
+          sourceTokens: estimateTokens(transformationBase.modelText), planningPartitions: 0, verifyAdherence: false,
+          maximumOutputTokens: providerSettings.maxOutputTokens, pricing: providerSettings.pricing
+        }).maximum * 1.05
       : undefined;
     const job = createRangeJob({
       snapshot,
       startChapterId: message.extraction.currentChapterId,
       endChapterId: message.extraction.currentChapterId,
       instruction: message.instruction,
-      guardrails: normalizeTransformationGuardrails(message.guardrails),
+      guardrails,
       verifyAdherence: false,
       contextBasis: 'published-source',
       pricingSnapshot: providerSettings.pricing,
@@ -990,8 +1005,14 @@ async function runTransformation(
     const completed = finished.status === 'completed';
     if (!completed) {
       const failed = Object.values(finished.chapterStates).find((state) => state.status === 'failed');
+      const sectionedReceipt = Object.values(finished.sectionedChapters ?? {}).find((state) => state.receipt)?.receipt;
       if (failed?.status === 'failed' && failed.receipt) generation.session.receipt = failed.receipt;
-      throw new Error(failed?.status === 'failed' ? failed.error : 'Transformation interrupted.');
+      else if (sectionedReceipt) generation.session.receipt = sectionedReceipt;
+      throw new Error(failed?.status === 'failed'
+        ? failed.error
+        : finished.status === 'paused'
+          ? 'Transformation stopped at its spending cap.'
+          : 'Transformation interrupted.');
     }
     generation.session.status = 'completed';
     generation.session.updatedAt = Date.now();

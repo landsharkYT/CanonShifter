@@ -397,6 +397,48 @@ describe('background provider access', () => {
     }));
   });
 
+  it('budgets quick sectioned generation for planning and every section call', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 10_000, maxOutputTokens: 200,
+        pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-25T00:00:00.000Z' }
+      }
+    });
+    let section = 0;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+      const system = request.messages[0]?.content ?? '';
+      const content = system.includes('chapter transformation planner')
+        ? JSON.stringify({ chapterTransformationPlan: 'Polish each section once.' })
+        : system.includes('seam reviewer')
+          ? JSON.stringify({ passed: true, violations: [] })
+          : `<p>Polished section ${++section} keeps every numbered fact and event in its original order with clear sentences and steady pacing throughout this complete passage.</p>`;
+      return new Response(JSON.stringify({
+        choices: [{ message: { content } }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    const paragraphs = Array.from({ length: 4 }, (_, index) => `<p>Scene ${index + 1} ${'word '.repeat(28)}</p>`);
+
+    await listener?.({
+      type: 'transform', tabId: 7,
+      extraction: {
+        status: 'eligible', workId: 'sectioned-quick', chapters: [], currentChapterId: 'work-sectioned-quick', entireWork: false,
+        sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: 'd'.repeat(64), notes: [],
+        segments: paragraphs.map((html) => ({ kind: 'html' as const, html }))
+      },
+      instruction: 'Lightly polish it.', baselineState: 'Source'
+    });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-generation-session', tabId: 7, workId: 'sectioned-quick'
+    })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    expect(section).toBeGreaterThan(1);
+  });
+
   it('keeps an accepted version when Pause follows its atomic checkpoint', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
