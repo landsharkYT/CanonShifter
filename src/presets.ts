@@ -192,11 +192,11 @@ export const TRANSFORMATION_PRESETS: readonly TransformationPreset[] = [
     label: 'Sensory dilation',
     guardrails: { length: { aiChoice: false, minPercent: 110, maxPercent: 175 }, dialogue: 'verbatim', strict: true },
     instruction: [
-      'Expand the existing scene through temporal dilation and closely observed tactile, somatic, sensory, and emotional detail without advancing the plot or timeline.',
+      'Slow the existing scene slightly with selective, concrete sensory, physical, and emotional detail without advancing the plot or timeline. Aim for roughly 125% to 150% of the source length.',
       'The result must begin and end at the exact same chronological points as the source.',
       'Do not introduce new events, complete or resolve existing actions, or move characters into new situations. Do not add new dialogue.',
-      'Stretch the spaces between existing actions by attending to breath, temperature, pressure, texture and fabric friction, scent, sound, posture, and internal physical and emotional responses.',
-      'Do not invent memories, beliefs, desires, or sensations unsupported by the scene and viewpoint. Integrate additions seamlessly around the original actions and dialogue. Avoid repetitive or ornamental filler; every addition must deepen the existing moment.'
+      'Add at most one or two relevant details around each existing action rather than cataloguing every sense.',
+      'Do not invent memories, beliefs, desires, or sensations unsupported by the scene and viewpoint. Preserve the original actions and dialogue, integrate additions naturally, and avoid repetition or ornamental filler.'
     ].join(' ')
   },
   {

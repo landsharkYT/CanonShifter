@@ -75,7 +75,8 @@ describe('transformation presets', () => {
     const preset = TRANSFORMATION_PRESETS.find((candidate) => candidate.id === 'sensory-dilation');
     expect(preset?.instruction).toContain('exact same chronological points');
     expect(preset?.instruction).toContain('Do not add new dialogue');
-    expect(preset?.instruction).toContain('somatic');
+    expect(preset?.instruction).toContain('125% to 150%');
+    expect(preset?.instruction).toContain('one or two relevant details');
   });
 
   it('validates direction-only User preset data', () => {
