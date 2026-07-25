@@ -17,7 +17,7 @@ import {
   type RangeJob,
   type ReviewIssueKind
 } from './service';
-import { planTransformationSections, sectionOutputTokenBudget, sectionSourceTokenBudget, transformationContentSegments, type TransformationSection } from './sectioning';
+import { planTransformationSections, sectionOutputTokenBudget, sectionSourceTokenBudgetForCapacity, transformationContentSegments, type TransformationSection } from './sectioning';
 
 export interface RangeProvider {
   complete(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void, options?: { responseFormat?: 'json_object' }): Promise<{ text: string; usage?: TokenUsage; providerReportedChargeUsd?: number; finishReason?: string }>;
@@ -387,9 +387,10 @@ async function generateSectionedChapter(
   let job = readJob();
   const guardrails = normalizeTransformationGuardrails(job.guardrails);
   const existing = job.sectionedChapters?.[chapter.chapterId];
+  const variableContextTokens = estimateTokens(job.instruction + JSON.stringify(job.tagContext));
   const sections = existing?.sections ?? planTransformationSections({
     segments: transformationContentSegments(baseText, baseText === chapter.modelText ? chapter.segments : undefined),
-    maximumSourceTokens: sectionSourceTokenBudget(maximumOutputTokens, guardrails.length)
+    maximumSourceTokens: sectionSourceTokenBudgetForCapacity(maximumOutputTokens, guardrails.length, options.contextLimit, variableContextTokens)
   }).sections;
   if (sections.length < 2) throw new Error(`Chapter ${chapter.ordinal} cannot be divided into multiple safe sections.`);
 

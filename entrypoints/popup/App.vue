@@ -15,7 +15,7 @@ import {
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
 import { effectiveContextCapacity } from '../../src/provider/context-profile';
-import { planTransformationSections, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, transformationContentSegments } from '../../src/range/sectioning';
+import { planTransformationSections, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../../src/range/sectioning';
 import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import type { RangeJob } from '../../src/range/service';
 import { tagCount } from '../../src/tag-context';
@@ -106,12 +106,12 @@ const sectionPlan = computed(() => {
     const sourceSegments = extraction.segments.map((segment) => segment.kind === 'html'
       ? segment
       : { kind: 'image' as const, imageIndex: imageIndex++ });
-    const plan = planTransformationSections({
-      segments: transformationContentSegments(transformationBaseText.value, transformationBaseText.value === extraction.modelText ? sourceSegments : undefined),
-      maximumSourceTokens: sectionSourceTokenBudget(provider.maxOutputTokens, selectedGuardrails().length)
-    });
     const contextCapacity = effectiveContextCapacity(provider.contextProfile, provider.contextLimit);
     const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? extraction.tagContext : undefined));
+    const plan = planTransformationSections({
+      segments: transformationContentSegments(transformationBaseText.value, transformationBaseText.value === extraction.modelText ? sourceSegments : undefined),
+      maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens, selectedGuardrails().length, contextCapacity, variableTokens)
+    });
     return plan.sections.every((section) => sectionRequestFitsCapacity(
       section,
       sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, provider.maxOutputTokens!),

@@ -6,7 +6,7 @@ import { estimateRangeCharge } from '../../src/range/cost';
 import { chapterPlanningTokens, continuityPlanningInputBudget, partitionContinuityChapters, type ChapteredWorkSnapshot, type RangeJob } from '../../src/range/service';
 import type { ProviderSettings } from '../../src/retention/service';
 import { effectiveContextCapacity } from '../../src/provider/context-profile';
-import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, transformationContentSegments } from '../../src/range/sectioning';
+import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../../src/range/sectioning';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../../src/storage/story-data';
 import { MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES } from '../../src/storage/story-data';
 import { tagCount } from '../../src/tag-context';
@@ -124,11 +124,11 @@ const sectionPlans = computed(() => selected.value.map((chapter, index) => {
   if (!workspace.value?.sectionedGenerationAvailable || provider?.maxOutputTokens === undefined) return undefined;
   try {
     const base = transformationBase(chapter);
+    const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined));
     const plan = planTransformationSections({
       segments: transformationContentSegments(base, base === chapter.modelText ? chapter.segments : undefined),
-      maximumSourceTokens: sectionSourceTokenBudget(provider.maxOutputTokens, guardrails.value.length)
+      maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens, guardrails.value.length, contextCapacity.value, variableTokens)
     });
-    const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined));
     return plan.sections.every((section) => sectionRequestFitsCapacity(
       section,
       sectionOutputTokenBudget(section.sourceTokens, guardrails.value.length, provider.maxOutputTokens!),

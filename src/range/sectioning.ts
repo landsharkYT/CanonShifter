@@ -45,6 +45,23 @@ export function sectionSourceTokenBudget(maximumOutputTokens: number, length: Le
   return Math.max(1, Math.floor((safeOutputTokens - markupReserve) / (outputMultiplier * 1.25)));
 }
 
+export function sectionSourceTokenBudgetForCapacity(maximumOutputTokens: number, length: LengthGuardrail, contextCapacity: number, variableContextTokens = 0): number {
+  const outputBound = sectionSourceTokenBudget(maximumOutputTokens, length);
+  let low = 1;
+  let high = outputBound;
+  let safe = 0;
+  while (low <= high) {
+    const sourceTokens = Math.floor((low + high) / 2);
+    const section = { id: 'budget', ordinal: 1, sourceText: '', sourceTokens, imageIds: [] };
+    const outputTokens = sectionOutputTokenBudget(sourceTokens, length, maximumOutputTokens);
+    if (sectionRequestFitsCapacity(section, outputTokens, contextCapacity, variableContextTokens)) {
+      safe = sourceTokens;
+      low = sourceTokens + 1;
+    } else high = sourceTokens - 1;
+  }
+  return Math.max(1, safe);
+}
+
 export function sectionOutputTokenBudget(sourceTokens: number, length: LengthGuardrail, maximumOutputTokens: number): number {
   const multiplier = length.aiChoice ? 2 : length.maxPercent / 100;
   const safeMaximum = Math.floor(maximumOutputTokens * .75);

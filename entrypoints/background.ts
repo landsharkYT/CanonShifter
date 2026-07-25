@@ -11,7 +11,7 @@ import { estimateTokens, estimateTransformationBudget, normalizeTransformationGu
 import { chapterPlanningTokens, continuityPlanningInputBudget, createRangeJob, rangeSelection, recordChapterResult, retryChapter, skipChapter, type ChapteredWorkSnapshot, type RangeJob } from '../src/range/service';
 import { estimateRangeCharge } from '../src/range/cost';
 import { runRangeJob } from '../src/range/runner';
-import { planTransformationSections, replanRemainingSectionsAtBudget, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, transformationContentSegments } from '../src/range/sectioning';
+import { planTransformationSections, replanRemainingSectionsAtBudget, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../src/range/sectioning';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
 import type { ChapterDescriptor, ChapterVersion, SavedChapterResult } from '../src/storage/story-data';
 import { createV6Backup, readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
@@ -595,11 +595,11 @@ async function validateRangePreflight(
     const chapter = selection.chapters[index]!;
     const base = transformationBases[chapter.chapterId]?.modelText ?? chapter.modelText;
     try {
+      const variableTokens = estimateTokens(message.instruction + JSON.stringify(message.includeTagContext ? message.snapshot.tagContext : undefined));
       const plan = planTransformationSections({
         segments: transformationContentSegments(base, base === chapter.modelText ? chapter.segments : undefined),
-        maximumSourceTokens: sectionSourceTokenBudget(provider.maxOutputTokens!, guardrails.length)
+        maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens!, guardrails.length, contextCapacity, variableTokens)
       });
-      const variableTokens = estimateTokens(message.instruction + JSON.stringify(message.includeTagContext ? message.snapshot.tagContext : undefined));
       return plan.sections.every((section) => sectionRequestFitsCapacity(
         section,
         sectionOutputTokenBudget(section.sourceTokens, guardrails.length, provider.maxOutputTokens!),
@@ -929,7 +929,11 @@ async function runTransformation(
             transformationBase.modelText,
             transformationBase.modelText === message.extraction.modelText ? snapshot.chapters[0]!.segments : undefined
           ),
-          maximumSourceTokens: sectionSourceTokenBudget(providerSettings.maxOutputTokens, guardrails.length)
+          maximumSourceTokens: sectionSourceTokenBudgetForCapacity(
+            providerSettings.maxOutputTokens, guardrails.length,
+            effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
+            estimateTokens(message.instruction + JSON.stringify(message.includeTagContext ? message.extraction.tagContext : undefined))
+          )
         })
       : undefined;
     const chapterOutputReserve = sectionPlan && providerSettings.maxOutputTokens !== undefined

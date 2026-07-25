@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionSourceTokenBudget } from '../src/range/sectioning';
+import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity } from '../src/range/sectioning';
 
 describe('Transformation section planning', () => {
   it('uses exclusive structural ranges and assigns every image once', () => {
@@ -62,6 +62,17 @@ describe('Transformation section planning', () => {
   it('reserves twenty-five percent of provider output capacity', () => {
     expect(sectionSourceTokenBudget(10_000, { aiChoice: false, minPercent: 90, maxPercent: 150 })).toBe(3_965);
     expect(sectionOutputTokenBudget(3_965, { aiChoice: false, minPercent: 90, maxPercent: 150 }, 10_000)).toBeLessThanOrEqual(7_500);
+  });
+
+  it('reduces the source budget when input and output must share a 131k context', () => {
+    const length = { aiChoice: true, minPercent: 90, maxPercent: 110 };
+    const outputOnly = sectionSourceTokenBudget(131_072, length);
+    const bounded = sectionSourceTokenBudgetForCapacity(131_072, length, 131_072, 100);
+    const section = { id: 'bounded', ordinal: 1, sourceText: '', sourceTokens: bounded, imageIds: [] };
+
+    expect(bounded).toBeLessThan(outputOnly);
+    expect(sectionRequestFitsCapacity(section, sectionOutputTokenBudget(bounded, length, 131_072), 131_072, 100)).toBe(true);
+    expect(sectionRequestFitsCapacity({ ...section, sourceTokens: bounded + 1 }, sectionOutputTokenBudget(bounded + 1, length, 131_072), 131_072, 100)).toBe(false);
   });
 
   it('keeps completed boundaries while replanning unfinished content into smaller sections', () => {

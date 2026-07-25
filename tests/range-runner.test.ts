@@ -264,7 +264,7 @@ describe('range runner', () => {
       providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false
     });
     const finished = await runRangeJob(job, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 80, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 80, sectionedGeneration: true,
       provider: { async complete(messages, _maxOutputTokens, _signal, _onText, options) {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) {
@@ -312,7 +312,7 @@ describe('range runner', () => {
     const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false });
     let generationCall = 0;
     const paused = await runRangeJob(created, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }), usage: { promptTokens: 10, completionTokens: 2 } };
@@ -329,7 +329,7 @@ describe('range runner', () => {
     const resumedRecord = await repository.rangeJob(created.id);
     let resumedGenerations = 0;
     const resumed = await runRangeJob(resumedRecord!.value as typeof paused, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }), usage: { promptTokens: 10, completionTokens: 2 } };
         resumedGenerations += 1;
@@ -365,7 +365,7 @@ describe('range runner', () => {
     let generation = 0;
 
     const paused = await runRangeJob(created, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }), usage: { promptTokens: 10, completionTokens: 2 } };
         generation += 1;
@@ -393,7 +393,7 @@ describe('range runner', () => {
     let repairs = 0;
     let seamReviews = 0;
     const finished = await runRangeJob(created, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
@@ -432,7 +432,7 @@ describe('range runner', () => {
       guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, length: { aiChoice: false, minPercent: 100, maxPercent: 100 } }
     });
     const paused = await runRangeJob(created, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 80, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 80, sectionedGeneration: true,
       provider: { async complete(messages) {
         if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
         if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [], failingSeams: [] }) };
@@ -456,7 +456,7 @@ describe('range runner', () => {
     let reviewed = 0;
     let repaired = 0;
     const finished = await runRangeJob(created, {
-      repository, contextLimit: 10_000, maximumOutputTokens: 160, sectionedGeneration: true,
+      repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };

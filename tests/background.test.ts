@@ -404,7 +404,7 @@ describe('background provider access', () => {
     await listener?.({
       type: 'verify-and-save-provider',
       provider: {
-        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 10_000, maxOutputTokens: 200,
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 100_000, maxOutputTokens: 200,
         pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-25T00:00:00.000Z' }
       }
     });
