@@ -139,9 +139,12 @@ async function buildDriver(profile) {
     .setPreference('xpinstall.signatures.required', false);
   if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
   const builder = new Builder().forBrowser('firefox').setFirefoxOptions(options);
-  if (process.env.GECKODRIVER_PATH) builder.setFirefoxService(new ServiceBuilder(process.env.GECKODRIVER_PATH));
+  const firefoxService = process.env.GECKODRIVER_PATH
+    ? new ServiceBuilder(process.env.GECKODRIVER_PATH)
+    : new ServiceBuilder();
+  builder.setFirefoxService(firefoxService.addArguments('--allow-system-access'));
   const browser = await builder.build();
-  await browser.installAddon(extensionArchive, true);
+  await browser.installAddon(extensionArchive, process.env.CANONSHIFTER_REQUIRE_FIREFOX_140_ESR !== '1');
   await browser.manage().setTimeouts({ implicit: 2_000, pageLoad: 15_000, script: 15_000 });
   const version = (await browser.getCapabilities()).getBrowserVersion();
   assert.ok(Number.parseInt(version, 10) >= 140, `Firefox 140+ is required; got ${version}.`);
@@ -150,11 +153,58 @@ async function buildDriver(profile) {
 }
 
 async function configureBrowser(browser, acknowledge = true) {
-  await browser.get('about:blank');
-  await browser.get(extensionUrl);
+  try {
+    await switchToWindowWithUrl(browser, extensionUrl, 3_000);
+  } catch {
+    // A permanent ESR test install survives the deliberate browser restart,
+    // so Firefox does not open its Options page a second time.
+    await browser.get(extensionUrl);
+  }
+  await ensureFixtureHostPermission(browser);
   if (acknowledge) await browser.wait(until.elementLocated(By.xpath("//button[normalize-space()='I understand']")), 10_000).click();
   else await browser.wait(until.elementLocated(By.xpath("//h1[normalize-space()='CanonShifter settings']")), 10_000);
   return browser.getWindowHandle();
+}
+
+async function ensureFixtureHostPermission(browserDriver) {
+  const granted = await browserDriver.executeAsyncScript((done) => {
+    browser.permissions.contains({ origins: ['http://127.0.0.1/*'] }).then(done).catch(() => done(false));
+  });
+  if (granted) return;
+
+  await browserDriver.executeScript(() => {
+    const button = document.createElement('button');
+    button.id = 'canonshifter-e2e-host-permission';
+    button.hidden = true;
+    button.addEventListener('click', async () => {
+      try {
+        button.dataset.granted = String(await browser.permissions.request({ origins: ['http://127.0.0.1/*'] }));
+      } catch (error) {
+        button.dataset.error = error instanceof Error ? error.message : String(error);
+      }
+    });
+    document.body.append(button);
+  });
+  const button = await browserDriver.findElement(By.css('#canonshifter-e2e-host-permission'));
+  await browserDriver.executeScript((element) => { element.hidden = false; }, button);
+  await button.click();
+  await browserDriver.wait(async () => {
+    const result = await button.getAttribute('data-granted');
+    const error = await button.getAttribute('data-error');
+    if (error) throw new Error(`Could not grant the local fixture permission: ${error}`);
+    return result === 'true';
+  }, 10_000);
+  await browserDriver.executeScript((element) => element.remove(), button);
+}
+
+async function switchToWindowWithUrl(browser, url, timeout) {
+  await browser.wait(async () => {
+    for (const handle of await browser.getAllWindowHandles()) {
+      await browser.switchTo().window(handle);
+      if (await browser.getCurrentUrl() === url) return true;
+    }
+    return false;
+  }, timeout);
 }
 
 async function saveProvider(browser, contextProfile) {

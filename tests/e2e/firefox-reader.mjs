@@ -9,14 +9,17 @@ const extensionId = 'canonshifter@example.invalid';
 const extensionUuid = '01234567-89ab-cdef-0123-456789abcdef';
 const extensionUrl = `moz-extension://${extensionUuid}/options.html`;
 const popupUrl = `moz-extension://${extensionUuid}/popup.html`;
-const extensionArchive = resolve('.output/e2e/canonshifter-0.1.0-firefox.zip');
+const extensionArchive = resolve(process.env.CANONSHIFTER_EXTENSION_ARCHIVE ?? '.output/e2e/canonshifter-0.1.0-firefox.zip');
 const axeSource = await readFile('node_modules/axe-core/axe.min.js', 'utf8');
+let multiWorkRemoved = false;
 
 console.log('Firefox reader E2E: starting local fixture');
 const server = createServer((request, response) => {
   if (request.url?.startsWith('/works/54321')) {
+    if (request.url.includes('removed=1')) multiWorkRemoved = true;
     response.writeHead(200, { 'content-type': 'text/html' });
-    response.end(`<!doctype html><html lang="en"><head><title>Multi fixture</title></head><body><main><h1>Multi fixture</h1><div id="workskin"><div id="chapters"><div class="chapter" id="chapter-101"><h2 class="title"><a href="/works/54321/chapters/101">One</a></h2><div class="userstuff" role="article"><p>Multi chapter one source.</p></div></div><div class="chapter" id="chapter-102"><h2 class="title"><a href="/works/54321/chapters/102">Two</a></h2><div class="userstuff" role="article"><p>Multi chapter two source.</p></div></div></div></div></main></body></html>`);
+    const secondChapter = multiWorkRemoved ? '' : '<div class="chapter" id="chapter-102"><h2 class="title"><a href="/works/54321/chapters/102">Two</a></h2><div class="userstuff" role="article"><p>Multi chapter two source.</p></div></div>';
+    response.end(`<!doctype html><html lang="en"><head><title>Multi fixture</title></head><body><main><h1>Multi fixture</h1><dl class="work meta"><dt>Chapters:</dt><dd class="chapters">${multiWorkRemoved ? '1/2' : '2/2'}</dd></dl><div id="workskin"><div id="chapters"><div class="chapter" id="chapter-101"><h2 class="title"><a href="/works/54321/chapters/101">One</a></h2><div class="userstuff" role="article"><p>Multi chapter one source.</p></div></div>${secondChapter}</div></div></main></body></html>`);
     return;
   }
   if (request.url?.startsWith('/works/12345')) {
@@ -42,7 +45,7 @@ const server = createServer((request, response) => {
         return;
       }
       if (messages.includes('Multi chapter')) {
-        const chapter = messages.includes('Multi chapter one source.') ? 'one' : 'two';
+        const chapter = messages.includes('Multi chapter two source.') ? 'two' : 'one';
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
         response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: `<p>Multi chapter ${chapter} transformed.</p>` } }] })}\n\ndata: [DONE]\n\n`);
         return;
@@ -94,9 +97,12 @@ const keepAlive = setInterval(() => undefined, 1_000);
 
 try {
   const builder = new Builder().forBrowser('firefox').setFirefoxOptions(options);
-  if (process.env.GECKODRIVER_PATH) builder.setFirefoxService(new ServiceBuilder(process.env.GECKODRIVER_PATH));
+  const firefoxService = process.env.GECKODRIVER_PATH
+    ? new ServiceBuilder(process.env.GECKODRIVER_PATH)
+    : new ServiceBuilder();
+  builder.setFirefoxService(firefoxService.addArguments('--allow-system-access'));
   driver = await builder.build();
-  await driver.installAddon(extensionArchive, true);
+  await driver.installAddon(extensionArchive, process.env.CANONSHIFTER_REQUIRE_FIREFOX_140_ESR !== '1');
   await driver.manage().setTimeouts({ implicit: 2_000, pageLoad: 10_000, script: 10_000 });
   const browserVersion = (await driver.getCapabilities()).getBrowserVersion();
   assert.ok(Number.parseInt(browserVersion, 10) >= 140, `Firefox 140+ is required; got ${browserVersion}.`);
@@ -104,8 +110,8 @@ try {
     assert.equal(Number.parseInt(browserVersion, 10), 140, `The release gate requires Firefox 140 ESR; got ${browserVersion}.`);
   }
   console.log(`Firefox reader E2E: browser started (${browserVersion})`);
-  await withTimeout(driver.get('about:blank'), 5_000, 'open a control page');
-  await withTimeout(driver.get(extensionUrl), 5_000, 'open extension options');
+  await openInstalledOptions(driver);
+  await ensureFixtureHostPermission(driver);
   await driver.wait(until.elementLocated(By.xpath("//button[normalize-space()='I understand']")), 10_000).click();
   const baseUrlInput = await driver.findElement(By.css('input[type="url"]'));
   await baseUrlInput.clear();
@@ -196,8 +202,7 @@ try {
   await extensionMessage(driver, { type: 'delete-user-preset', id: createdPreset.id });
   const deletedOriginPopup = await openBackgroundPopup(driver, readerTabId);
   await driver.switchTo().window(deletedOriginPopup);
-  await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
-  assert.equal(await driver.findElement(By.css('#instruction')).getAttribute('value'), 'Keep this copied draft.');
+  await driver.wait(async () => await driver.findElement(By.css('#instruction')).getAttribute('value') === 'Keep this copied draft.', 10_000);
   assert.equal(await driver.findElement(By.css('[data-testid="transformation-preset"]')).getAttribute('value'), '');
   assert.equal((await driver.findElements(By.css('[data-testid="update-preset"]'))).length, 0);
   await driver.close();
@@ -349,6 +354,12 @@ try {
   assert.deepEqual(await Promise.all((await driver.findElements(By.css('.canonshifter-chapter-status'))).map((element) => element.getText())), ['CanonShifter: Transformed', 'CanonShifter: Transformed']);
   await assertAccessible(driver, 'mixed chapter reader');
 
+  await driver.switchTo().newWindow('tab');
+  const multiPeerHandle = await driver.getWindowHandle();
+  await driver.get(multiFixtureUrl);
+  stage = 'second tab retained reading';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one transformed.'), 10_000);
+
   await driver.switchTo().window(optionsHandle);
   const beforeHistory = new Set(await driver.getAllWindowHandles());
   await extensionMessage(driver, {
@@ -365,9 +376,97 @@ try {
   await driver.wait(until.elementTextContains(driver.findElement(By.css('main')), '2. Two'), 10_000);
   assert.match(await driver.findElement(By.css('main')).getText(), /1\. One[\s\S]*2\. Two/u);
   await assertAccessible(driver, 'version history');
-  await driver.close();
-  await driver.switchTo().window(multiReaderHandle);
 
+  let historyRadios = await driver.findElements(By.css('section[aria-label="Active chapters"] input[type="radio"]'));
+  await historyRadios[0].click();
+  await driver.switchTo().window(multiReaderHandle);
+  stage = 'source selection initiating tab';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one source.'), 10_000);
+  await driver.switchTo().window(multiPeerHandle);
+  assert.match(await driver.findElement(By.css('#chapter-101 .userstuff')).getText(), /Multi chapter one transformed\./u);
+  await driver.navigate().refresh();
+  stage = 'source selection peer reload';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one source.'), 10_000);
+
+  await driver.switchTo().window(historyHandle);
+  historyRadios = await driver.findElements(By.css('section[aria-label="Active chapters"] input[type="radio"]'));
+  await historyRadios[1].click();
+  await driver.switchTo().window(multiReaderHandle);
+  stage = 'version selection initiating tab';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one transformed.'), 10_000);
+  await driver.switchTo().window(multiPeerHandle);
+  assert.match(await driver.findElement(By.css('#chapter-101 .userstuff')).getText(), /Multi chapter one source\./u);
+  await driver.navigate().refresh();
+  stage = 'version selection peer reload';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one transformed.'), 10_000);
+  await driver.close();
+
+  await driver.switchTo().window(historyHandle);
+  const initialHistory = await extensionMessage(driver, { type: 'get-version-history-state' });
+  const branchParent = initialHistory.versions.find((version) => version.chapterId === '101');
+  assert.ok(branchParent, 'Chapter one has no version to branch from');
+  await driver.close();
+
+  await driver.switchTo().window(optionsHandle);
+  stage = 'first child branch';
+  await extensionMessage(driver, { type: 'select-chapter-version', workId: '54321', chapterId: '101', versionId: branchParent.versionId, sourceTabId: multiTabId });
+  assert.equal((await transformTab(driver, multiTabId, 'Create the first branch.')).ok, true);
+  await waitForGenerationStatus(driver, multiTabId, '54321', 'completed');
+  let branchedHistory = await extensionMessage(driver, { type: 'get-version-history-state' });
+  const firstChild = branchedHistory.versions.find((version) => version.chapterId === '101' && version.parentVersionId === branchParent.versionId);
+  assert.ok(firstChild, 'The first child branch was not retained');
+
+  stage = 'sibling branch';
+  await extensionMessage(driver, { type: 'select-chapter-version', workId: '54321', chapterId: '101', versionId: branchParent.versionId, sourceTabId: multiTabId });
+  assert.equal((await transformTab(driver, multiTabId, 'Create a sibling branch.')).ok, true);
+  await waitForGenerationStatus(driver, multiTabId, '54321', 'completed');
+  branchedHistory = await extensionMessage(driver, { type: 'get-version-history-state' });
+  const siblings = branchedHistory.versions.filter((version) => version.chapterId === '101' && version.parentVersionId === branchParent.versionId);
+  assert.equal(siblings.length, 2, 'Branching from V1 did not retain two sibling versions');
+  await extensionMessage(driver, { type: 'delete-version-branch', versionId: firstChild.versionId });
+  branchedHistory = await extensionMessage(driver, { type: 'get-version-history-state' });
+  assert.equal(branchedHistory.versions.some((version) => version.versionId === firstChild.versionId), false);
+  assert.equal(branchedHistory.versions.filter((version) => version.chapterId === '101').length, 2);
+
+  stage = 'versioned backup round trip';
+  const versionedBackup = await extensionMessage(driver, { type: 'export-backup' });
+  await extensionMessage(driver, { type: 'delete-story-work', workId: '54321' });
+  assert.equal((await extensionMessage(driver, { type: 'get-version-history-state' })).versions.length, 0);
+  await extensionMessage(driver, { type: 'restore-backup', raw: versionedBackup });
+  const restoredHistory = await extensionMessage(driver, { type: 'get-version-history-state' });
+  assert.equal(restoredHistory.versions.filter((version) => version.chapterId === '101').length, 2);
+  assert.equal(restoredHistory.versions.filter((version) => version.chapterId === '102').length, 1);
+
+  await driver.switchTo().window(multiReaderHandle);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapter-101 .userstuff')), 'Multi chapter one transformed.'), 10_000);
+
+  const removedFixtureUrl = `http://127.0.0.1:${port}/works/54321?removed=1`;
+  await driver.get(removedFixtureUrl);
+  stage = 'removed chapter source page';
+  await driver.wait(until.elementsLocated(By.css('.canonshifter-chapter-status')), 10_000);
+  assert.equal((await driver.findElements(By.css('.canonshifter-chapter-status'))).length, 1);
+  await driver.switchTo().window(optionsHandle);
+  const removedTabId = await tabIdForUrl(driver, removedFixtureUrl);
+  const removedPage = await contentMessage(driver, removedTabId, { type: 'page-info' });
+  assert.equal(removedPage.extraction.chapters.length, 1);
+  const beforeRemovedHistory = new Set(await driver.getAllWindowHandles());
+  await extensionMessage(driver, {
+    type: 'open-version-history', workId: removedPage.extraction.workId, workTitle: removedPage.extraction.workTitle,
+    currentChapterId: removedPage.extraction.currentChapterId, sourceTabId: removedTabId,
+    chapters: removedPage.extraction.chapters.map(({ chapterId, ordinal, title, fingerprint }) => ({ chapterId, ordinal, title, fingerprint }))
+  });
+  await driver.wait(async () => (await driver.getAllWindowHandles()).some((handle) => !beforeRemovedHistory.has(handle)), 10_000);
+  const removedHistoryHandle = (await driver.getAllWindowHandles()).find((handle) => !beforeRemovedHistory.has(handle));
+  assert.ok(removedHistoryHandle);
+  await driver.switchTo().window(removedHistoryHandle);
+  stage = 'removed chapter history';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('main')), 'Removed from published work'), 10_000);
+  assert.match(await driver.findElement(By.css('main')).getText(), /Removed from published work[\s\S]*Two/u);
+  await assertAccessible(driver, 'removed chapter history');
+  await driver.close();
+
+  await driver.switchTo().window(multiReaderHandle);
   await driver.get(revisedFixtureUrl);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Revised source sentence.'), 10_000);
   await driver.wait(async () => (await indicatorText(driver)).includes('Stale'), 10_000);
@@ -444,9 +543,77 @@ async function openBackgroundPopup(driver, readerTabId) {
   return created;
 }
 
+async function switchToWindowWithUrl(driver, url, timeout) {
+  await driver.wait(async () => {
+    for (const handle of await driver.getAllWindowHandles()) {
+      await driver.switchTo().window(handle);
+      if (await driver.getCurrentUrl() === url) return true;
+    }
+    return false;
+  }, timeout);
+}
+
+async function openInstalledOptions(driver) {
+  try {
+    await switchToWindowWithUrl(driver, extensionUrl, 3_000);
+    return;
+  } catch {
+    // Temporary add-on installation may leave Firefox focused on Add-ons Manager.
+  }
+  for (const handle of await driver.getAllWindowHandles()) {
+    await driver.switchTo().window(handle);
+    if ((await driver.getCurrentUrl()).startsWith('about:addons')) {
+      await driver.findElement(By.xpath("//button[normalize-space()='Preferences']")).click();
+      await switchToWindowWithUrl(driver, extensionUrl, 10_000);
+      return;
+    }
+  }
+  throw new Error('Firefox did not open its Add-ons Manager after installing CanonShifter.');
+}
+
+async function ensureFixtureHostPermission(driver) {
+  const granted = await driver.executeAsyncScript((done) => {
+    browser.permissions.contains({ origins: ['http://127.0.0.1/*'] }).then(done).catch(() => done(false));
+  });
+  if (granted) return;
+
+  await driver.executeScript(() => {
+    const button = document.createElement('button');
+    button.id = 'canonshifter-e2e-host-permission';
+    button.hidden = true;
+    button.addEventListener('click', async () => {
+      try {
+        button.dataset.granted = String(await browser.permissions.request({ origins: ['http://127.0.0.1/*'] }));
+      } catch (error) {
+        button.dataset.error = error instanceof Error ? error.message : String(error);
+      }
+    });
+    document.body.append(button);
+  });
+  const button = await driver.findElement(By.css('#canonshifter-e2e-host-permission'));
+  await driver.executeScript((element) => { element.hidden = false; }, button);
+  await button.click();
+  await driver.wait(async () => {
+    const result = await button.getAttribute('data-granted');
+    const error = await button.getAttribute('data-error');
+    if (error) throw new Error(`Could not grant the local fixture permission: ${error}`);
+    return result === 'true';
+  }, 10_000);
+  await driver.executeScript((element) => element.remove(), button);
+}
+
 async function transformReader(driver, fixtureUrl, instruction = 'Rewrite the story.') {
   const input = await transformationInput(driver, fixtureUrl, instruction);
   return extensionMessage(driver, input);
+}
+
+async function transformTab(driver, tabId, instruction) {
+  const page = await contentMessage(driver, tabId, { type: 'page-info' });
+  return extensionMessage(driver, {
+    type: 'transform', tabId, extraction: page.extraction, instruction,
+    baselineState: page.state === 'Transformed' || page.state === 'Unsaved' ? page.state : 'Source',
+    baselineHtml: page.displayHtml
+  });
 }
 
 async function transformationInput(driver, fixtureUrl, instruction) {

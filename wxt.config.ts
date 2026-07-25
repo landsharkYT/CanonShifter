@@ -22,6 +22,10 @@ export default defineConfig({
     ],
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     incognito: 'not_allowed',
+    // Firefox's temporary-add-on test path does not consistently grant MV3
+    // host permissions on ESR. This test-only manifest flag makes the local
+    // fixture behave like an accepted install permission prompt.
+    ...(isE2eBuild ? { granted_host_permissions: true } : {}),
     action: {
       default_title: 'CanonShifter'
     },
