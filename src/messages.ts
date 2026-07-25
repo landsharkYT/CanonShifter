@@ -1,5 +1,5 @@
 import type { Ao3Extraction } from './ao3/extract';
-import type { ProviderSettings, SavedTransformation } from './retention/service';
+import type { ProviderSettings, SavedTransformation, TransformationReceipt } from './retention/service';
 import type { TransformationGuardrails } from './transformation/service';
 import type { UserPresetInput } from './presets';
 import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
@@ -30,6 +30,7 @@ export interface GenerationSession {
   updatedAt: number;
   characterCount: number;
   error?: string;
+  receipt?: TransformationReceipt;
   presetOrigin?: PresetDraftOrigin;
   includeTagContext?: boolean;
 }

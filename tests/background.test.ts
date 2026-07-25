@@ -346,6 +346,42 @@ describe('background provider access', () => {
     vi.useRealTimers();
   });
 
+  it('exposes the paid receipt when a provider response fails a guardrail', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000,
+        pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-25T00:00:00.000Z' }
+      }
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '<p>Far too short.</p>' } }],
+      usage: { prompt_tokens: 100, completion_tokens: 4, total_tokens: 104 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+    const source = Array.from({ length: 100 }, (_, index) => `word${index}`).join(' ');
+    await listener?.({
+      type: 'transform', tabId: 7,
+      extraction: {
+        status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false,
+        sourceText: source, modelText: source, fingerprint: 'a'.repeat(64), notes: [], segments: []
+      },
+      instruction: 'Rewrite it.', baselineState: 'Source',
+      guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, length: { aiChoice: false, minPercent: 90, maxPercent: 110 } }
+    });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-generation-session', tabId: 7, workId: '12345'
+    })).resolves.toMatchObject({
+      session: {
+        status: 'failed', error: 'Provider output rejected: length-out-of-bounds',
+        receipt: { usage: { promptTokens: 100, completionTokens: 4, totalTokens: 104 }, calculatedTokenCostUsd: 0.000108 }
+      }
+    }));
+  });
+
   it('keeps an accepted version when Pause follows its atomic checkpoint', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;

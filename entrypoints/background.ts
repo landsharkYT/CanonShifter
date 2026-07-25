@@ -979,6 +979,7 @@ async function runTransformation(
     const completed = finished.status === 'completed';
     if (!completed) {
       const failed = Object.values(finished.chapterStates).find((state) => state.status === 'failed');
+      if (failed?.status === 'failed' && failed.receipt) generation.session.receipt = failed.receipt;
       throw new Error(failed?.status === 'failed' ? failed.error : 'Transformation interrupted.');
     }
     generation.session.status = 'completed';

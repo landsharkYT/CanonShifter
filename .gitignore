@@ -5,4 +5,5 @@ node_modules
 .evidence/stories/
 .evidence/firefox-profile/
 .evidence/*.mjs
+.evidence/*.json
 handoff.md

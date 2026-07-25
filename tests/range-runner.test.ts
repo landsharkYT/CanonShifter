@@ -151,10 +151,14 @@ describe('range runner', () => {
       guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, length: { aiChoice: false, minPercent: 90, maxPercent: 110 } }
     });
     const paused = await runRangeJob(job, {
-      provider: { async complete() { return { text: '<p>Far too short.</p>' }; } },
+      provider: { async complete() { return { text: '<p>Far too short.</p>', usage: { promptTokens: 100, completionTokens: 4, totalTokens: 104 } }; } },
       repository, contextLimit: 1_000_000, maximumOutputTokens: 20_000
     });
     expect(paused.status).toBe('paused');
+    expect(paused.chapterStates['1']).toMatchObject({
+      status: 'failed',
+      receipt: { usage: { promptTokens: 100, completionTokens: 4, totalTokens: 104 } }
+    });
     await expect(repository.resultsForWork('12345')).resolves.toHaveLength(0);
   });
 

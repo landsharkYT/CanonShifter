@@ -288,7 +288,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
           await persistJob(job, options);
           return job;
         }
-        job = recordChapterFailure(job, chapter.chapterId, error instanceof Error ? error.message : 'Chapter transformation failed.');
+        job = recordChapterFailure(job, chapter.chapterId, error instanceof Error ? error.message : 'Chapter transformation failed.', chapterReceipt);
         await persistJob(job, options);
         return job;
       }

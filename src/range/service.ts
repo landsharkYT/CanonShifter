@@ -45,7 +45,7 @@ export type RangeChapterState =
   | { status: 'source' }
   | { status: 'generating' }
   | { status: 'transformed'; resultId: string }
-  | { status: 'failed'; error: string }
+  | { status: 'failed'; error: string; receipt?: TransformationReceipt }
   | { status: 'skipped' }
   | { status: 'needs-review'; candidateHtml: string; violations: string[]; issueKinds?: ReviewIssueKind[]; retryFromSection?: number; receipt?: TransformationReceipt };
 
@@ -278,12 +278,12 @@ export function recordChapterResult(job: RangeJob, chapterId: string, resultId: 
   return { ...job, chapterStates, status: complete ? 'completed' : 'active', phase: 'saving', updatedAt: new Date().toISOString() };
 }
 
-export function recordChapterFailure(job: RangeJob, chapterId: string, error: string): RangeJob {
+export function recordChapterFailure(job: RangeJob, chapterId: string, error: string, receipt?: TransformationReceipt): RangeJob {
   return {
     ...job,
     status: 'paused',
     phase: 'transforming',
-    chapterStates: { ...job.chapterStates, [chapterId]: { status: 'failed', error } },
+    chapterStates: { ...job.chapterStates, [chapterId]: { status: 'failed', error, ...(receipt ? { receipt } : {}) } },
     updatedAt: new Date().toISOString()
   };
 }

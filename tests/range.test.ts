@@ -95,4 +95,11 @@ describe('range job service', () => {
     expect(failed.chapterStates).toMatchObject({ '1': { status: 'transformed', resultId: 'result-1' }, '2': { status: 'failed', error: 'network failed' }, '3': { status: 'source' } });
     expect(failed.status).toBe('paused');
   });
+
+  it('retains a paid receipt when a chapter fails after the provider responds', () => {
+    const job = createRangeJob({ snapshot, startChapterId: '1', endChapterId: '1', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo' });
+    const receipt = { usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 }, calculatedTokenCostUsd: 0.00014 };
+    const failed = recordChapterFailure(job, '1', 'Provider output rejected: length-out-of-bounds', receipt);
+    expect(failed.chapterStates['1']).toEqual({ status: 'failed', error: 'Provider output rejected: length-out-of-bounds', receipt });
+  });
 });
