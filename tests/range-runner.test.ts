@@ -265,17 +265,20 @@ describe('range runner', () => {
     });
     const finished = await runRangeJob(job, {
       repository, contextLimit: 10_000, maximumOutputTokens: 80, sectionedGeneration: true,
-      provider: { async complete(messages) {
+      provider: { async complete(messages, _maxOutputTokens, _signal, _onText, options) {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) {
+          expect(options).toEqual({ responseFormat: 'json_object' });
           calls.push('chapter-plan');
           return { text: `Planning complete.\n${JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' })}\nUse that plan.`, usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
         }
         if (system.includes('seam reviewer')) {
+          expect(options).toEqual({ responseFormat: 'json_object' });
           calls.push('seam-review');
           return { text: JSON.stringify({ passed: true, violations: [] }), usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
         }
         generated += 1;
+        expect(options).toBeUndefined();
         calls.push(`section-${generated}`);
         return { text: `<p>Polished scene ${generated}.</p>`, usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
       } }

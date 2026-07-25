@@ -25,6 +25,10 @@ export interface ProviderModel {
   pricing?: PricingSnapshot;
 }
 
+export interface ProviderCompletionOptions {
+  responseFormat?: 'json_object';
+}
+
 export class OpenAiCompatibleProvider {
   private readonly endpoint: string;
 
@@ -42,12 +46,12 @@ export class OpenAiCompatibleProvider {
     if (typeof response.choices?.[0]?.message?.content !== 'string') throw new Error('Provider returned an incompatible completion response.');
   }
 
-  async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void): Promise<{
+  async transform(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void, options?: ProviderCompletionOptions): Promise<{
     html: string;
     usage: TokenUsage;
     finishReason?: string;
   }> {
-    const response = await this.fetcher(this.endpoint, this.requestInit(messages, maxOutputTokens, signal, true));
+    const response = await this.fetcher(this.endpoint, this.requestInit(messages, maxOutputTokens, signal, true, options));
     if (!response.ok) throw await responseError(response);
     if (response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
       return readEventStream(response, onText);
@@ -95,7 +99,7 @@ export class OpenAiCompatibleProvider {
     return payload;
   }
 
-  private requestInit(messages: ChatMessage[], maxTokens: number, signal: AbortSignal | undefined, stream: boolean): RequestInit {
+  private requestInit(messages: ChatMessage[], maxTokens: number, signal: AbortSignal | undefined, stream: boolean, options?: ProviderCompletionOptions): RequestInit {
     return {
       method: 'POST',
       redirect: 'error',
@@ -110,6 +114,7 @@ export class OpenAiCompatibleProvider {
         max_tokens: maxTokens,
         stream,
         tools: [],
+        ...(options?.responseFormat ? { response_format: { type: options.responseFormat } } : {}),
         ...generationParameters(this.config),
         ...(isNanoGptEndpoint(this.config.baseUrl) && stream ? { stream_options: { include_usage: true } } : {})
       })

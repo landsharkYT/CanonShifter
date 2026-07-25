@@ -85,6 +85,19 @@ describe('OpenAI-compatible provider', () => {
     expect(onText).not.toHaveBeenCalled();
   });
 
+  it('requests JSON object output for structured completion calls', async () => {
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '{"passed":true,"violations":[]}' } }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const provider = new OpenAiCompatibleProvider({
+      baseUrl: 'https://nano-gpt.com/api/v1', apiKey: 'secret', model: 'xiaomi/mimo-v2.5:thinking', contextLimit: 1_000_000
+    }, fetcher);
+
+    await provider.transform([{ role: 'user', content: 'review' }], 100, undefined, undefined, { responseFormat: 'json_object' });
+
+    expect(JSON.parse(fetcher.mock.calls[0]?.[1]?.body as string).response_format).toEqual({ type: 'json_object' });
+  });
+
   it('reports output-limit completion for JSON and streaming responses', async () => {
     const jsonFetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       choices: [{ message: { content: '<p>Partial.</p>' }, finish_reason: 'length' }]

@@ -668,8 +668,8 @@ function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<Ret
     signal: controller.signal,
     currentReading,
     provider: {
-      async complete(messages, maxOutputTokens, signal, onText) {
-        const output = await provider.transform(messages, maxOutputTokens, signal, onText);
+      async complete(messages, maxOutputTokens, signal, onText, options) {
+        const output = await provider.transform(messages, maxOutputTokens, signal, onText, options);
         return { text: output.html, usage: output.usage, finishReason: output.finishReason };
       }
     },
@@ -960,8 +960,8 @@ async function runTransformation(
       providerName: providerSettings.providerName ?? 'NanoGPT',
       signal: controller.signal,
       provider: {
-        async complete(messages, outputTokens, signal, onText) {
-          const output = await provider.transform(messages, outputTokens, signal, onText);
+        async complete(messages, outputTokens, signal, onText, options) {
+          const output = await provider.transform(messages, outputTokens, signal, onText, options);
           return { text: output.html, usage: output.usage, finishReason: output.finishReason };
         }
       },
