@@ -2,7 +2,7 @@ import { sanitizeTransformedHtml } from '../transformation/service';
 import { createApp, h, ref } from 'vue';
 import type { GenerationSession } from '../messages';
 
-export class Ao3Renderer {
+export class ReadingRenderer {
   private readonly originalNodes: Node[];
   private readonly images: HTMLImageElement[];
   private readonly indicatorState = ref<'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved'>('Source');
@@ -13,7 +13,7 @@ export class Ao3Renderer {
   constructor(
     private readonly story: HTMLElement,
     private readonly document: Document,
-    private readonly actions: { cancelGeneration?: () => void; showSource?: () => void; showTransformed?: () => void; openWorkspace?: () => void; createIndicator?: boolean } = {}
+    private readonly actions: { cancelGeneration?: () => void; showSource?: () => void; showTransformed?: () => void; openWorkspace?: () => void; createIndicator?: boolean; indicatorContainer?: HTMLElement | null } = {}
   ) {
     this.originalNodes = [...story.childNodes].map((node) => node.cloneNode(true));
     this.images = [...story.querySelectorAll('img')].map((image) => image.cloneNode(true) as HTMLImageElement);
@@ -44,12 +44,6 @@ export class Ao3Renderer {
     this.setState('Source');
   }
 
-  setNotesHidden(hidden: boolean): void {
-    this.document.querySelectorAll<HTMLElement>('#chapters .notes').forEach((note) => {
-      note.hidden = hidden;
-    });
-  }
-
   setState(state: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved'): void {
     this.indicatorState.value = state;
   }
@@ -71,8 +65,7 @@ export class Ao3Renderer {
     style.textContent = `.pill { position: sticky; top: .5rem; z-index: 2147483647; display: flex; align-items: center; gap: .55rem; width: max-content; margin: .5rem 0 .5rem auto; border: 1px solid #666; border-radius: 999px; background: #171717; color: #fff; padding: .45rem .7rem; font: 13px system-ui; box-shadow: 0 2px 8px #0004; } button { color: inherit; background: transparent; border: 0; padding: 0; font: inherit; cursor: pointer; text-decoration: underline; }`;
     const mount = this.document.createElement('div');
     shadow.append(style, mount);
-    const work = this.document.querySelector('#workskin');
-    if (work) work.prepend(host);
+    if (this.actions.indicatorContainer) this.actions.indicatorContainer.prepend(host);
     else this.story.before(host);
     setInterval(() => { this.clock.value = Date.now(); }, 1_000);
     createApp({

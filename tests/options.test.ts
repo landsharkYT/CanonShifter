@@ -17,6 +17,7 @@ describe('settings security controls', () => {
       if (message.type === 'get-diagnostics') return [];
       if (message.type === 'get-story-storage') return { totalBytes: 1536, works: [{ workId: '12345', bytes: 1024, chapters: 2 }] };
       if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') return { granted: true, active: false };
       return { ok: true };
     });
   });
@@ -32,6 +33,21 @@ describe('settings security controls', () => {
     await wrapper.get('[data-testid="delete-story-work-12345"]').trigger('click');
     await flushPromises();
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'delete-story-work', workId: '12345' });
+  });
+
+  it('shows optional Source access and revokes it without deleting retained data', async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('FanFiction.net');
+    expect(wrapper.text()).toContain('Enabled');
+    await wrapper.get('[data-testid="revoke-fanfiction-net"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'revoke-source-access', sourceId: 'fanfiction-net'
+    });
+    expect(wrapper.text()).toContain('Source access was removed. Turn it back on to continue.');
   });
 
   afterEach(() => vi.unstubAllGlobals());

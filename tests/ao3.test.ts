@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { acquireAo3EntireWork, extractAo3Work } from '../src/ao3/extract';
-import { Ao3Renderer } from '../src/ao3/render';
+import { ReadingRenderer } from '../src/adapters/reading-renderer';
 
 function page(markup: string): Document {
   const document = new DOMParser().parseFromString(markup, 'text/html');
@@ -173,8 +173,8 @@ describe('AO3 adapter', () => {
     const story = document.querySelector<HTMLElement>('#chapters .userstuff');
     expect(story).not.toBeNull();
 
-    new Ao3Renderer(story!, document);
-    new Ao3Renderer(story!, document);
+    new ReadingRenderer(story!, document);
+    new ReadingRenderer(story!, document);
 
     expect(document.querySelectorAll('#canonshifter-indicator')).toHaveLength(1);
   });
@@ -182,7 +182,7 @@ describe('AO3 adapter', () => {
   it('inserts only reconstructed safe markup into the story body', () => {
     const document = page('<div id="chapters"><div class="userstuff" role="article"><p>Source.</p></div></div>');
     const story = document.querySelector<HTMLElement>('#chapters .userstuff');
-    const renderer = new Ao3Renderer(story!, document);
+    const renderer = new ReadingRenderer(story!, document);
 
     renderer.apply('<p onclick="steal()">Changed <em>text</em>.</p><svg><script>steal()</script></svg>');
 

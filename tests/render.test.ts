@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Ao3Renderer } from '../src/ao3/render';
+import { ReadingRenderer } from '../src/adapters/reading-renderer';
 
 describe('AO3 renderer', () => {
   it('preserves fixed image tokens when capturing a transformed generation baseline', () => {
     document.body.innerHTML = '<div id="workskin"><div id="story"><img src="/map.png" alt="Map"></div></div>';
     const story = document.querySelector<HTMLElement>('#story');
     if (!story) throw new Error('Missing story fixture');
-    const renderer = new Ao3Renderer(story, document);
+    const renderer = new ReadingRenderer(story, document);
 
     renderer.apply('<p>Before.</p>[[IMAGE:0]]<p>After.</p>');
 
@@ -18,7 +18,7 @@ describe('AO3 renderer', () => {
     document.body.innerHTML = '<div id="workskin"><div id="story"><img src="/one.png"><img src="/two.png"></div></div>';
     const story = document.querySelector<HTMLElement>('#story');
     if (!story) throw new Error('Missing story fixture');
-    const renderer = new Ao3Renderer(story, document);
+    const renderer = new ReadingRenderer(story, document);
 
     renderer.apply('<p>Before [[IMAGE:0]] between [[IMAGE:1]] after.</p>');
 
@@ -30,7 +30,7 @@ describe('AO3 renderer', () => {
     document.body.innerHTML = '<div id="workskin"><div id="story"><p>Source.</p></div></div>';
     const story = document.querySelector<HTMLElement>('#story');
     if (!story) throw new Error('Missing story fixture');
-    const renderer = new Ao3Renderer(story, document);
+    const renderer = new ReadingRenderer(story, document);
     renderer.setProgress({
       id: 'failed', tabId: 1, workId: '1', instruction: 'Rewrite', phase: 'waiting', status: 'failed',
       startedAt: 1, updatedAt: 2, characterCount: 0, error: 'Provider refused the request.'

@@ -20,14 +20,16 @@ const models = shallowRef<ProviderModel[]>([]);
 const diagnostics = shallowRef<DiagnosticRecord[]>([]);
 const catalogVerified = ref(false);
 const providerConfigured = ref(false);
+const fanFictionAccess = ref<{ granted: boolean; active: boolean }>({ granted: false, active: false });
 const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: string; bytes: number; chapters: number }> }>({ totalBytes: 0, works: [] });
 
 onMounted(async () => {
-  const [preferences, retainedDiagnostics, storage, savedProfile] = await Promise.all([
+  const [preferences, retainedDiagnostics, storage, savedProfile, sourceAccess] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean }>,
     browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
     browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>,
-    browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>
+    browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>,
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }) as Promise<{ granted: boolean; active?: boolean }>
   ]);
   acknowledged.value = preferences.onboarded;
   diagnostics.value = retainedDiagnostics;
@@ -35,8 +37,24 @@ onMounted(async () => {
     ? storage
     : { totalBytes: 0, works: [] };
   providerConfigured.value = savedProfile?.configured === true;
+  fanFictionAccess.value = { granted: sourceAccess?.granted === true, active: sourceAccess?.active === true };
   if (savedProfile?.contextProfile) contextProfile.value = savedProfile.contextProfile;
 });
+
+async function enableFanFictionNet(): Promise<void> {
+  const result = await browser.runtime.sendMessage({
+    type: 'enable-source-access', sourceId: 'fanfiction-net'
+  }) as { granted: boolean };
+  fanFictionAccess.value = { granted: result.granted, active: false };
+  message.value = result.granted ? 'FanFiction.net access enabled.' : 'FanFiction.net access was not granted.';
+}
+
+async function revokeFanFictionNet(): Promise<void> {
+  if (fanFictionAccess.value.active && !confirm('Stop the active FanFiction.net request and revoke access? Accepted versions and resumable state will remain.')) return;
+  await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'fanfiction-net' });
+  fanFictionAccess.value = { granted: false, active: false };
+  message.value = 'Source access was removed. Turn it back on to continue.';
+}
 
 async function saveContextProfile(): Promise<void> {
   if (!providerConfigured.value) return;
@@ -191,6 +209,12 @@ async function copyDiagnostics(): Promise<void> {
     <h1>CanonShifter settings</h1>
     <p>Story text is sent directly to your configured provider only after you choose Generate. For multi-chapter continuity, this can include selected chapters and causal prior chapters. Provider charges and retention policies apply.</p>
     <p>CanonShifter stores credentials and settings locally, requests larger local extension storage for work-sized chapter results and resumable planning artifacts, does not synchronize credentials, and sends no telemetry. Extension storage is not a dedicated secrets vault.</p>
+    <section aria-labelledby="sources-heading">
+      <h2 id="sources-heading">Sources</h2>
+      <p>FanFiction.net · {{ fanFictionAccess.granted ? 'Enabled' : 'Disabled' }}</p>
+      <button v-if="fanFictionAccess.granted" data-testid="revoke-fanfiction-net" @click="revokeFanFictionNet">Revoke access</button>
+      <button v-else data-testid="enable-fanfiction-net-settings" @click="enableFanFictionNet">Enable FanFiction.net</button>
+    </section>
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
     <template v-if="acknowledged">
       <h2>Provider</h2>

@@ -15,9 +15,9 @@
     },
     {
       "code": "UNSAFE_VAR_ASSIGNMENT",
-      "filePattern": "^content-scripts/ao3\\.js$",
-      "count": 1,
-      "review": "This is the content bundle's copy of Vue's compiled insertStaticContent helper. Provider output crosses sanitizeTransformedHtml, is parsed in an inert DOM, and is inserted with replaceChildren; it is not assigned to innerHTML."
+      "filePattern": "^content-scripts/(?:ao3|fanfiction-net)\\.js$",
+      "count": 2,
+      "review": "These source content bundles share the reviewed ReadingRenderer path. Provider output crosses sanitizeTransformedHtml, is parsed in an inert DOM, and is inserted with replaceChildren; the reported innerHTML operation reads a detached clone for normalized state capture."
     }
   ]
 }

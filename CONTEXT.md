@@ -192,13 +192,37 @@ _Avoid_: Supported page, compatible website, arbitrary source
 A public work page from a Supported source that its Source adapter can identify with sufficient confidence to extract and render safely.
 _Avoid_: Any webpage, compatible website
 
+**FanFiction.net story eligibility**:
+A valid desktop story page that the reader's browser session has successfully loaded, regardless of its Fiction rating. A login, consent, challenge, or error response is not a Supported page until the reader legitimately resolves the gate and loads the story; CanonShifter never bypasses it.
+_Avoid_: Mature-story exclusion, challenge bypass, recognizable host
+
+**Page family**:
+A source-specific group of pages that shares one extraction, navigation, and rendering structure. FanFiction.net’s desktop and mobile sites are separate Page families even though they publish the same Works and Chapter identities.
+_Avoid_: Supported source, responsive layout, separate work
+
 **Story body**:
-The narrative text eligible for transformation, excluding author notes, site navigation, comments, ratings, and other surrounding page content.
+The chapter content eligible for transformation, excluding reliably distinguishable author notes, site navigation, comments, ratings, and other surrounding page content. When a source embeds author notes without a safe structural boundary, they remain part of the Story body rather than being removed heuristically.
 _Avoid_: Page content, document
+
+**Embedded author note**:
+Author-written commentary published inside chapter content without a reliable source-provided boundary from narrative prose. It remains part of the Story body, and its presence does not imply structured Author-note capability.
+_Avoid_: Structured Author note, site navigation, removable preface
 
 **Tag context**:
 The source-labeled tag groups that a supported site's adapter declares useful as optional transformation reference data. The taxonomy is source-specific; AO3 Tag context contains every displayed tag group, while unsupported sites provide none.
 _Avoid_: Universal tags, story body, page metadata
+
+**FanFiction.net Tag context**:
+The optional transformation reference composed of FanFiction.net's categorical story labels: Category, rating, language, genres, Characters, Pairings, and completion state. A bracketed relationship remains one ordered Pairing value rendered with `/`, while unbracketed names remain separate Characters and never imply a relationship. It uses **Story details** as its reader-facing wording within the shared Tag-context system and excludes title, author, summary, dates, counts, and native identifiers.
+_Avoid_: AO3 tags, all story metadata, free-text context
+
+**FanFiction.net Category**:
+The source-owned work classification displayed by FanFiction.net and included in Story details as one value. For a crossover, the exact combined label and source ordering remain intact rather than being heuristically split into separate fandom identities.
+_Avoid_: CanonShifter fandom identity, parsed crossover pair, genre
+
+**FanFiction.net completion state**:
+The categorical Story detail **Complete** when FFN's validated metadata explicitly supplies that status, or **In progress** when the status is absent from an otherwise complete valid metadata block. Missing or malformed metadata makes Story details unavailable rather than implying a state.
+_Avoid_: CanonShifter job status, inferred abandonment, missing metadata
 
 **Tag-context capability**:
 A site-adapter declaration that its source has a comparable, safely extractable tag taxonomy suitable for Tag context. Capability does not imply that every work has tags.
@@ -228,6 +252,10 @@ _Avoid_: Page snapshot, retained work, tab broadcast
 An immutable, locally parsed view of a supported work's ordered chapters and eligible story bodies acquired by its Source adapter for one range job. Every selection, context input, and source fingerprint in that job derives from the same snapshot.
 _Avoid_: Source download, cached work, provider payload
 
+**Work acquisition failure**:
+The inability to validate every expected chapter of a Chaptered work, which prevents creation of any Work snapshot and makes work-scoped capabilities temporarily Unavailable with the failing chapter identified. Page-local workflows remain independent of the failed acquisition.
+_Avoid_: Partial Work snapshot, unsupported source, failed Range job
+
 **Range job**:
 One reader-initiated attempt to prepare context and transform a chapter range using a frozen instruction, guardrails, style-fidelity choice, provider model, work snapshot, per-chapter transformation-base map, and continuity brief. It tracks ordered chapter progress without making the range an all-or-nothing transaction.
 _Avoid_: Atomic generation, whole-work request, queue
@@ -251,6 +279,18 @@ _Avoid_: Failed job, automatically resumed request, cancelled job
 **Chaptered work**:
 A supported story represented as an ordered collection of stable chapter identities and eligible story bodies, independent of how a particular website publishes or displays those chapters.
 _Avoid_: AO3 work, multi-page scrape, chapter range
+
+**Published chapter inventory**:
+The validated contiguous sequence of Chapter identities and display titles a Source currently declares for one Chaptered work. FanFiction.net Work acquisition requires its chapter count and selector to agree on `1…N`; disagreement makes work-scoped capabilities Unavailable without affecting page-local workflows.
+_Avoid_: Chapter range, partial Work snapshot, fetched chapter cache
+
+**FanFiction.net chapter identity**:
+The source-qualified Work identity plus the positive chapter ordinal in a canonical desktop `/s/{work}/{chapter}/` URL. It identifies a published chapter slot rather than immutable prose; source fingerprint drift makes retained versions Stale after edits or reordering.
+_Avoid_: Chapter title, content-derived ID, locally reconciled chapter
+
+**Chapter display title**:
+The reader-facing chapter label supplied by the Source or, when absent, synthesized as **Chapter N** from published Work order. A synthesized title is presentation only and never becomes Chapter identity.
+_Avoid_: Chapter identity, native chapter ID, generated story heading
 
 **Chapter version**:
 An immutable accepted transformation of one chapter, retaining its transformation base as a parent in the version lineage. Chapter versions survive cancellation or failure elsewhere in a range job and may become the transformation base for a descendant version.
@@ -416,6 +456,14 @@ _Avoid_: Author persona, imitation target, authorship metadata
 A chapter-owned image already present inside a story body that remains unchanged and ordered among transformed text without sending its binary data or URL to the AI provider. Its reconstructive placeholder is local to that chapter and, during Sectioned generation, is owned by exactly one Transformation section while retaining its chapter-global identity.
 _Avoid_: Generated image, attachment, transformed content
 
+**FanFiction.net cover image**:
+A work-level publication image displayed outside FanFiction.net's Story body. It is not a Fixed story image, transformation input, or Reading-export element, so the FanFiction.net adapter declares Fixed images Unsupported.
+_Avoid_: Fixed story image, chapter illustration, export image
+
+**FanFiction.net story formatting**:
+The source chapter structure normalized into CanonShifter's existing Safe transformed markup, preserving representable paragraphs, breaks, emphasis, headings, blockquotes, and thematic breaks. Unsupported centering, underlining, fonts, colors, links, and styles lose presentation but never their text.
+_Avoid_: Raw FanFiction.net HTML, source styles, expanded safe markup
+
 **Author notes**:
 Site-structured notes attached to a work but outside its story body. In the first release, these are AO3's beginning and ending note sections.
 _Avoid_: Story text, content warning
@@ -427,6 +475,10 @@ _Avoid_: Author notes, narrative voice
 **Source identity**:
 The stable CanonShifter key for one supported publication source, independent of its current hostname or page URL. An adapter owns exactly one Source identity, such as AO3's `ao3` identity.
 _Avoid_: Site URL, hostname, adapter name
+
+**FanFiction.net Source identity**:
+The stable `fanfiction-net` Source identity shared by every supported FanFiction.net Page family and retained independently of current hostnames.
+_Avoid_: `ffn`, `fanfiction.net`, desktop-source identity
 
 **Native work ID**:
 The bounded, nonempty canonical string that a Source adapter obtains from its publication source to distinguish one work within that source. Shared code compares it exactly but never parses, normalizes, or embeds it raw in an archive path.

@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 import type { GenerationSession, RuntimeMessage } from '../src/messages';
-import type { StorySegment } from '../src/ao3/extract';
+import type { StorySegment } from '../src/adapters/types';
 import { createGenerationSessionService, type StoredGeneration } from '../src/generation/service';
 import { createBrowserSessionStore, createBrowserStore } from '../src/platform/browser-store';
 import { isNanoGptEndpoint, OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
@@ -13,8 +13,9 @@ import { estimateRangeCharge } from '../src/range/cost';
 import { runRangeJob } from '../src/range/runner';
 import { planTransformationSections, replanRemainingSectionsAtBudget, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../src/range/sectioning';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
-import type { ChapterDescriptor, ChapterVersion, SavedChapterResult } from '../src/storage/story-data';
-import { createV6Backup, readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
+import type { ChapterDescriptor, ChapterVersion, SavedChapterResult, WorkDescriptor } from '../src/storage/story-data';
+import { readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
+import { createV7Backup, readV7Backup } from '../src/backup/v7';
 import { transformationInstructionError } from '../src/presets';
 import {
   composeReadingExport,
@@ -29,10 +30,9 @@ import {
   type ExportScope,
   type ExportSnapshot
 } from '../src/export/reading';
+import { createSourceAccessService } from '../src/adapters/source-access';
+import { sourceManifest } from '../src/adapters/registry';
 
-declare const __CANONSHIFTER_E2E__: boolean;
-declare const __CANONSHIFTER_EVIDENCE_FIXTURES__: boolean;
-const localFixturesEnabled = __CANONSHIFTER_E2E__ || __CANONSHIFTER_EVIDENCE_FIXTURES__;
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
 const retention = createRetentionService(createBrowserStore());
@@ -41,6 +41,7 @@ const sessionStore = createBrowserSessionStore();
 const storyData = typeof globalThis.indexedDB === 'undefined'
   ? createMemoryStoryDataRepository()
   : createIndexedDbStoryDataRepository(globalThis.indexedDB);
+const sourceAccess = createSourceAccessService(browser as unknown as Parameters<typeof createSourceAccessService>[0]);
 const HARD_LIMIT_MS = 30 * 60 * 1000;
 const PAUSE_ABORT_MESSAGE = 'Transformation stopped because CanonShifter was paused.';
 
@@ -53,19 +54,22 @@ let generationStarting = false;
 let rangeStarting = false;
 let activeRange: { controller: AbortController; job: RangeJob } | undefined;
 const cancelledRangeJobs = new Set<string>();
+const pageRegistrations = new Map<number, { sourceId: string; workId: string; currentChapterId: string }>();
 const RANGE_WORKSPACE_KEY = 'canonshifter-range-workspace-v1';
 const VERSION_HISTORY_KEY = 'canonshifter-version-history-v1';
 const EXPORT_WORKSPACE_KEY = 'canonshifter-export-workspace-v1';
 
 export default defineBackground(() => {
   startup = migrateLegacyLocalState().then(async () => {
+    await sourceAccess.sync();
     await recoverInterruptedGeneration();
     await interruptOrphanedRangeJobs(storyData);
+    await rebuildPageRegistrations();
   });
   browser.runtime.onMessage.addListener((message: RuntimeMessage, sender) => handleMessage(message, sender));
   browser.tabs.onRemoved.addListener((tabId) => { void handleTabClosed(tabId); });
   browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
-    if (changeInfo.url) void handleTabNavigation(tabId, changeInfo.url);
+    if (changeInfo.url) void handleTabNavigation(tabId);
   });
   browser.runtime.onInstalled.addListener(({ reason }) => {
     if (reason === 'install') void browser.runtime.openOptionsPage();
@@ -77,8 +81,19 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
   switch (message.type) {
     case 'restore': {
       await saveSnapshotDescriptors(message.extraction.workId, message.extraction.chapters);
+      await storyData.saveWorkDescriptor({
+        workId: message.extraction.workId,
+        sourceId: message.extraction.sourceId ?? 'ao3',
+        nativeWorkId: message.extraction.nativeWorkId ?? message.extraction.workId,
+        title: message.extraction.workTitle?.trim() || `Work ${message.extraction.nativeWorkId ?? message.extraction.workId}`
+      });
       const tabId = sender.tab?.id;
       if (tabId) {
+        pageRegistrations.set(tabId, {
+          sourceId: message.extraction.sourceId ?? 'ao3',
+          workId: message.extraction.workId,
+          currentChapterId: message.extraction.currentChapterId
+        });
         const displaced = await generationSessions.reconcilePage(tabId, message.extraction.workId);
         if (displaced) await discardActiveSession(displaced.session.id);
       }
@@ -99,6 +114,32 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         await generationSessions.savePresentation(tabId, message.extraction.workId, 'Source');
       }
       return { preferences, result, generation, presentation, tabId, chapterResults, staleChapterIds, chapterVersions: await storyData.versionsForWork(message.extraction.workId), readingSelections: await storyData.readingSelectionsForWork(message.extraction.workId), chapterResultsEnabled, rangeJob: await rangeJobForWork(message.extraction.workId) };
+    }
+    case 'get-source-access': {
+      const state = await sourceAccess.state(message.sourceId);
+      const prefix = `${message.sourceId}:`;
+      return {
+        ...state,
+        active: Boolean(active?.generation.session.workId.startsWith(prefix) || activeRange?.job.workId.startsWith(prefix))
+      };
+    }
+    case 'enable-source-access': return sourceAccess.enable(message.sourceId, message.tabId);
+    case 'revoke-source-access': {
+      const manifest = sourceManifest(message.sourceId);
+      if (!manifest || manifest.required) throw new Error('That Source does not use optional access.');
+      const prefix = `${message.sourceId}:`;
+      if (active?.generation.session.workId.startsWith(prefix)) {
+        active.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
+      }
+      if (activeRange?.job.workId.startsWith(prefix)) {
+        activeRange.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
+      }
+      const tabs = await browser.tabs.query({ url: manifest.permissionPatterns });
+      await Promise.all(tabs.flatMap(({ id }) => id === undefined ? [] : [
+        browser.tabs.sendMessage(id, { type: 'source-access-revoked', sourceId: message.sourceId }).catch(() => undefined)
+      ]));
+      await sourceAccess.revoke(message.sourceId);
+      return { ok: true };
     }
     case 'open-range-workspace': {
       await saveSnapshotDescriptors(message.snapshot.workId, message.snapshot.chapters);
@@ -261,7 +302,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       await retention.remove(message.workId);
       await storyData.deleteResultsForWork(message.workId);
       await generationSessions.clearPresentationsForWork(message.workId);
-      await notifyAo3Tabs({ type: 'forget-saved', workId: message.workId });
+      await notifyRegisteredPages({ type: 'forget-saved', workId: message.workId });
       return { ok: true };
     case 'get-story-storage': {
       const usage = await storyDataUsage(storyData);
@@ -282,13 +323,13 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       await retention.remove(message.workId);
       await storyData.deleteResultsForWork(message.workId);
       await generationSessions.clearPresentationsForWork(message.workId);
-      await notifyAo3Tabs({ type: 'forget-saved', workId: message.workId });
+      await notifyRegisteredPages({ type: 'forget-saved', workId: message.workId });
       return { ok: true };
     case 'delete-chapter-results': {
       const chapterIds = [...new Set(message.chapterIds)];
       for (const chapterId of chapterIds) await storyData.deleteChapterResult(message.workId, chapterId);
       if (!(await storyData.resultsForWork(message.workId)).length) await storyData.setWorkEnabled(message.workId, false);
-      await notifyAo3Tabs({ type: 'forget-chapter-results', workId: message.workId, chapterIds });
+      await notifyRegisteredPages({ type: 'forget-chapter-results', workId: message.workId, chapterIds });
       return { ok: true };
     }
     case 'set-page-presentation': {
@@ -303,15 +344,15 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       await storyData.setWorkEnabled(message.workId, message.enabled);
       if (!message.enabled) {
         await generationSessions.clearPresentationsForWork(message.workId);
-        await notifyAo3Tabs({ type: 'transformation-enabled-changed', workId: message.workId, enabled: false, present: false });
+        await notifyRegisteredPages({ type: 'transformation-enabled-changed', workId: message.workId, enabled: false, present: false });
       } else {
         await generationSessions.savePresentation(message.tabId, message.workId, 'Transformed');
-        await notifyAo3Tabs({ type: 'transformation-enabled-changed', workId: message.workId, enabled: true, present: false });
+        await notifyRegisteredPages({ type: 'transformation-enabled-changed', workId: message.workId, enabled: true, present: false });
         await browser.tabs.sendMessage(message.tabId, { type: 'transformation-enabled-changed', workId: message.workId, enabled: true, present: true });
       }
       return { ok: true, record: updated };
     }
-    case 'export-backup': return exportV6Backup();
+    case 'export-backup': return exportV7Backup();
     case 'inspect-backup': return typeof message.raw === 'string'
       ? retention.inspectBackup(message.raw)
       : (await readArchiveBackup(message.raw)).summary;
@@ -360,7 +401,7 @@ interface ExportWorkspaceState {
 async function exportWorkspaceState(scope: ExportScope, includeNotes: boolean): Promise<ExportWorkspaceState | undefined> {
   const draft = await sessionStore.get<ExportWorkspaceDraft>(EXPORT_WORKSPACE_KEY);
   if (!draft?.sourceTabId) return undefined;
-  const prepared = await browser.tabs.sendMessage(draft.sourceTabId, { type: 'prepare-export-snapshot' }).catch(() => undefined) as
+  const prepared = await browser.tabs.sendMessage(draft.sourceTabId, { type: 'prepare-export-snapshot', scope }).catch(() => undefined) as
     { snapshot?: ExportSnapshot; currentChapterId?: string } | undefined;
   const snapshot = prepared?.snapshot;
   if (!snapshot || snapshot.workId !== draft.workId) throw new Error('The source work is no longer available. Reopen Export from the work page.');
@@ -560,7 +601,7 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
     transformationBases,
     includeTagContext: message.includeTagContext
   });
-  await notifyAo3Tabs({ type: 'page-presentation-changed', workId: job.workId, presentation: 'Transformed' });
+  await notifyRegisteredPages({ type: 'page-presentation-changed', workId: job.workId, presentation: 'Transformed' });
   launchRangeJob(job, providerSettings);
   return { ok: true, job };
   } finally {
@@ -676,15 +717,15 @@ function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<Ret
       if (activeRange?.job.id === updated.id) activeRange.job = updated;
       await setRangeBadge(updated);
       await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: updated })).catch(() => undefined);
-      await notifyAo3Tabs({ type: 'range-job-updated', job: updated });
+      await notifyRegisteredPages({ type: 'range-job-updated', job: updated });
     },
     onPartial: async (chapterId, html, updated) => {
       if (activeRange?.job.id === updated.id) activeRange.job = updated;
       await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: updated })).catch(() => undefined);
-      await notifyAo3Tabs({ type: 'apply-chapter-generation', workId: updated.workId, chapterId, html, job: updated });
+      await notifyRegisteredPages({ type: 'apply-chapter-generation', workId: updated.workId, chapterId, html, job: updated });
     },
     onChapterComplete: async (result) => {
-      await notifyAo3Tabs({ type: 'apply-chapter-result', result });
+      await notifyRegisteredPages({ type: 'apply-chapter-result', result });
     }
     });
   })().then(async (finished) => {
@@ -692,13 +733,13 @@ function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<Ret
       finished = { ...finished, status: 'paused' as const, updatedAt: new Date().toISOString() };
       await storyData.saveRangeJob({ id: finished.id, workId: finished.workId, value: finished, updatedAt: finished.updatedAt });
       await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: finished })).catch(() => undefined);
-      await notifyAo3Tabs({ type: 'range-job-updated', job: finished });
+      await notifyRegisteredPages({ type: 'range-job-updated', job: finished });
     }
     if (cancelledRangeJobs.delete(job.id)) {
       const cancelled = { ...finished, status: 'cancelled' as const, updatedAt: new Date().toISOString() };
       await storyData.deleteRangeJob(job.id);
       await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: cancelled })).catch(() => undefined);
-      await notifyAo3Tabs({ type: 'range-job-updated', job: cancelled });
+      await notifyRegisteredPages({ type: 'range-job-updated', job: cancelled });
     }
   }).finally(() => {
     if (activeRange?.job.id === job.id) activeRange = undefined;
@@ -831,7 +872,7 @@ async function resolveRangeReview(message: Extract<RuntimeMessage, { type: 'reso
     checkpointed.chapterStates[chapter.chapterId] = { status: 'transformed', resultId: version.versionId };
     await storyData.saveRangeJob({ id: checkpointed.id, workId: checkpointed.workId, value: checkpointed, updatedAt: checkpointed.updatedAt });
     job = checkpointed;
-    await notifyAo3Tabs({ type: 'apply-chapter-result', result: version });
+    await notifyRegisteredPages({ type: 'apply-chapter-result', result: version });
   } else if (message.action === 'skip') {
     job = skipChapter(job, message.chapterId);
   } else {
@@ -1003,7 +1044,7 @@ async function runTransformation(
         generation.session.characterCount = result.transformedHtml.length;
         await generationSessions.savePresentation(message.tabId, message.extraction.workId, 'Transformed');
         await browser.tabs.sendMessage(message.tabId, { type: 'apply', html: result.transformedHtml }).catch(() => undefined);
-        await notifyAo3Tabs({ type: 'apply-chapter-result', result });
+        await notifyRegisteredPages({ type: 'apply-chapter-result', result });
       }
     });
     const completed = finished.status === 'completed';
@@ -1077,7 +1118,7 @@ async function setPaused(paused: boolean): Promise<{ ok: true }> {
   if (paused) active?.controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
   if (paused) activeRange?.controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
   await retention.setPaused(paused);
-  await notifyAo3Tabs({ type: 'global-pause-changed', paused });
+  await notifyRegisteredPages({ type: 'global-pause-changed', paused });
   return { ok: true };
 }
 
@@ -1108,7 +1149,7 @@ async function sendGeneration(generation: StoredGeneration): Promise<void> {
     type: 'apply-generation', session: { ...generation.session }, html: generation.latestHtml
   };
   await browser.tabs.sendMessage(generation.session.tabId, message).catch(() => undefined);
-  await notifyAo3Tabs(message, generation.session.tabId);
+  await notifyRegisteredPages(message, generation.session.tabId);
 }
 
 async function clearCompletedGeneration(id: string): Promise<void> {
@@ -1116,13 +1157,13 @@ async function clearCompletedGeneration(id: string): Promise<void> {
 }
 
 async function handleTabClosed(tabId: number): Promise<void> {
+  pageRegistrations.delete(tabId);
   await generationSessions.clearTab(tabId);
 }
 
-async function handleTabNavigation(tabId: number, url: string): Promise<void> {
-  let workId = '';
-  try { workId = new URL(url).pathname.match(/^\/works\/(\d+)/u)?.[1] ?? ''; } catch { workId = ''; }
-  await generationSessions.reconcilePage(tabId, workId);
+async function handleTabNavigation(tabId: number): Promise<void> {
+  pageRegistrations.delete(tabId);
+  await generationSessions.reconcilePage(tabId, '');
 }
 
 async function discardActiveSession(sessionId: string): Promise<void> {
@@ -1143,14 +1184,38 @@ async function recoverInterruptedGeneration(): Promise<void> {
   }
 }
 
-async function notifyAo3Tabs(message: RuntimeMessage, excludeTabId?: number): Promise<void> {
-  const tabs = await browser.tabs.query({
-    url: localFixturesEnabled ? ['https://archiveofourown.org/*', 'http://127.0.0.1/*'] : 'https://archiveofourown.org/*'
-  });
-  await Promise.all(tabs.flatMap((tab) => tab.id && tab.id !== excludeTabId ? [browser.tabs.sendMessage(tab.id, message).catch(() => undefined)] : []));
+async function notifyRegisteredPages(message: RuntimeMessage, excludeTabId?: number): Promise<void> {
+  const workId = messageWorkId(message);
+  const targets = [...pageRegistrations.entries()]
+    .filter(([tabId, registration]) => tabId !== excludeTabId && (!workId || registration.workId === workId));
+  await Promise.all(targets.map(([tabId]) => browser.tabs.sendMessage(tabId, message).catch(() => {
+    pageRegistrations.delete(tabId);
+  })));
 }
 
-async function exportV6Backup(): Promise<ArrayBuffer> {
+function messageWorkId(message: RuntimeMessage): string | undefined {
+  if ('workId' in message && typeof message.workId === 'string') return message.workId;
+  if (message.type === 'apply-chapter-result') return message.result.workId;
+  if (message.type === 'range-job-updated') return message.job.workId;
+  if (message.type === 'apply-generation') return message.session.workId;
+  return undefined;
+}
+
+async function rebuildPageRegistrations(): Promise<void> {
+  const tabs = await browser.tabs.query({});
+  await Promise.all(tabs.flatMap(({ id }) => id === undefined ? [] : [browser.tabs.sendMessage(id, { type: 'page-info' }).then((info: unknown) => {
+    const extraction = (info as { extraction?: import('../src/adapters/types').PageExtraction } | undefined)?.extraction;
+    if (extraction?.status === 'eligible') {
+      pageRegistrations.set(id, {
+        sourceId: extraction.sourceId ?? 'ao3',
+        workId: extraction.workId,
+        currentChapterId: extraction.currentChapterId
+      });
+    }
+  }).catch(() => undefined)]));
+}
+
+async function exportV7Backup(): Promise<ArrayBuffer> {
   const settings = JSON.parse(await retention.exportBackup()) as {
     transformations: Array<import('../src/retention/service').SavedTransformation>;
     [key: string]: unknown;
@@ -1180,7 +1245,15 @@ async function exportV6Backup(): Promise<ArrayBuffer> {
   }
   settings.transformations = [];
   const descriptors = descriptorsWithLegacyFallbacks(versions, await storyData.allChapterDescriptors());
-  return createV6Backup(JSON.stringify(settings), versions, selections, descriptors, enablement, await storyData.allVersionCounters());
+  const observedWorkDescriptors = await storyData.allWorkDescriptors();
+  const workDescriptors = workDescriptorsWithLegacyFallbacks(
+    new Set([...versions.map(({ workId }) => workId), ...Object.keys(enablement)]),
+    observedWorkDescriptors
+  );
+  return createV7Backup(
+    JSON.stringify(settings), versions, selections, descriptors, workDescriptors,
+    enablement, await storyData.allVersionCounters()
+  );
 }
 
 async function restoreLegacyBackup(raw: string): Promise<void> {
@@ -1198,10 +1271,12 @@ async function restoreLegacyBackup(raw: string): Promise<void> {
   }
 }
 
-async function readArchiveBackup(raw: ArrayBuffer): Promise<Awaited<ReturnType<typeof readV6Backup>> | Awaited<ReturnType<typeof readV5Backup>> | Awaited<ReturnType<typeof readV4Backup>>> {
-  try { return await readV6Backup(raw); } catch (v6Error) {
-    try { return await readV5Backup(raw); } catch {
-      try { return await readV4Backup(raw); } catch { throw v6Error; }
+async function readArchiveBackup(raw: ArrayBuffer): Promise<Awaited<ReturnType<typeof readV7Backup>> | Awaited<ReturnType<typeof readV6Backup>> | Awaited<ReturnType<typeof readV5Backup>> | Awaited<ReturnType<typeof readV4Backup>>> {
+  try { return await readV7Backup(raw); } catch (v7Error) {
+    try { return await readV6Backup(raw); } catch {
+      try { return await readV5Backup(raw); } catch {
+        try { return await readV4Backup(raw); } catch { throw v7Error; }
+      }
     }
   }
 }
@@ -1212,6 +1287,7 @@ async function restoreArchiveBackup(raw: ArrayBuffer): Promise<void> {
   const previousVersions = await storyData.allChapterVersions();
   const previousCounters = await storyData.allVersionCounters();
   const previousDescriptors = await storyData.allChapterDescriptors();
+  const previousWorkDescriptors = await storyData.allWorkDescriptors();
   const previousSelections = (await Promise.all((await storyData.workRetentions()).map(({ workId }) => storyData.readingSelectionsForWork(workId)))).flat();
   const previousWorks = await storyData.workRetentions();
   const works = Object.entries(restored.workEnablement).map(([workId, enabled]) => ({ workId, enabled }));
@@ -1219,7 +1295,10 @@ async function restoreArchiveBackup(raw: ArrayBuffer): Promise<void> {
     const descriptors = 'descriptors' in restored
       ? restored.descriptors
       : descriptorsWithLegacyFallbacks(restored.versions, []);
-    await storyData.replaceVersionHistory(restored.versions, restored.selections, works, restored.versionCounters, descriptors);
+    const workDescriptors = 'workDescriptors' in restored
+      ? restored.workDescriptors
+      : workDescriptorsWithLegacyFallbacks(new Set(restored.versions.map(({ workId }) => workId)), []);
+    await storyData.replaceVersionHistory(restored.versions, restored.selections, works, restored.versionCounters, descriptors, workDescriptors);
   }
   else {
     const versions = restored.chapterResults.map((result) => ({ ...result, versionId: `legacy-${result.workId}-${result.chapterId}`, versionNumber: 1 }));
@@ -1228,8 +1307,8 @@ async function restoreArchiveBackup(raw: ArrayBuffer): Promise<void> {
   try {
     await retention.restore(restored.settingsJson, reconcileRestoredProviderPermission);
   } catch (error) {
-    if (previousVersions.length) await storyData.replaceVersionHistory(previousVersions, previousSelections, previousWorks, previousCounters, previousDescriptors);
-    else await storyData.replaceAll(previousResults, previousWorks, previousDescriptors);
+    if (previousVersions.length) await storyData.replaceVersionHistory(previousVersions, previousSelections, previousWorks, previousCounters, previousDescriptors, previousWorkDescriptors);
+    else await storyData.replaceAll(previousResults, previousWorks, previousDescriptors, previousWorkDescriptors);
     throw error;
   }
 }
@@ -1254,6 +1333,20 @@ function descriptorsWithLegacyFallbacks(versions: ChapterVersion[], observed: Ch
     if (!descriptors.has(key)) descriptors.set(key, { workId, chapterId, ordinal: index + 1, title: `Chapter ${chapterId}` });
   });
   return [...descriptors.values()].filter(({ workId, chapterId }) => versions.some((version) => version.workId === workId && version.chapterId === chapterId));
+}
+
+function workDescriptorsWithLegacyFallbacks(workIds: Set<string>, observed: WorkDescriptor[]): WorkDescriptor[] {
+  const descriptors = new Map(observed.map((descriptor) => [descriptor.workId, descriptor]));
+  for (const workId of workIds) if (!descriptors.has(workId)) {
+    const qualified = /^([a-z][a-z0-9-]{0,63}):(.+)$/u.exec(workId);
+    descriptors.set(workId, {
+      workId,
+      sourceId: qualified?.[1] ?? 'ao3',
+      nativeWorkId: qualified?.[2] ?? workId,
+      title: `Work ${qualified?.[2] ?? workId}`
+    });
+  }
+  return [...descriptors.values()].filter(({ workId }) => workIds.has(workId));
 }
 
 async function reconcileRestoredProviderPermission(
@@ -1291,8 +1384,9 @@ async function migrateLegacyLocalState(): Promise<void> {
   }
 }
 
-async function reconcileLegacyChapterResult(extraction: Extract<import('../src/ao3/extract').Ao3Extraction, { status: 'eligible' }>): Promise<SavedChapterResult[]> {
+async function reconcileLegacyChapterResult(extraction: Extract<import('../src/adapters/types').PageExtraction, { status: 'eligible' }>): Promise<SavedChapterResult[]> {
   const results = await storyData.resultsForWork(extraction.workId);
+  if (extraction.sourceId && extraction.sourceId !== 'ao3') return results;
   const synthetic = results.find(({ chapterId }) => chapterId === `work-${extraction.workId}`);
   if (!synthetic) return results;
   const matches = extraction.chapters.filter(({ fingerprint }) => fingerprint === synthetic.sourceFingerprint);

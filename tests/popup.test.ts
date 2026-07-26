@@ -100,6 +100,46 @@ describe('reader popup', () => {
     expect(wrapper.find('[data-testid="reload-ao3"]').exists()).toBe(false);
   });
 
+  it('enables FanFiction.net only after the reader explicitly grants Source access', async () => {
+    vi.useFakeTimers();
+    const ffnPage = {
+      ...eligiblePage,
+      extraction: {
+        ...eligiblePage.extraction,
+        sourceId: 'fanfiction-net',
+        nativeWorkId: '9001',
+        workId: 'fanfiction-net:9001',
+        currentChapterId: '2',
+        tagContext: { groups: [{ label: 'Rating', values: ['T'] }, { label: 'Genres', values: ['Adventure'] }] }
+      }
+    };
+    let enabled = false;
+    browserMock.tabs.query.mockResolvedValue([{ id: 17, url: 'https://www.fanfiction.net/s/9001/2/Synthetic-Story' }]);
+    browserMock.tabs.sendMessage.mockImplementation(async () => {
+      if (!enabled) throw new Error('Could not establish connection');
+      return ffnPage;
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: false };
+      if (message.type === 'enable-source-access') { enabled = true; return { granted: true }; }
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    await wrapper.get('[data-testid="enable-fanfiction-net"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: 17
+    });
+    expect(wrapper.text()).toContain('Transformation instruction');
+    expect(wrapper.get('[data-testid="tag-context-control"]').text()).toContain('Include story details in context');
+  });
+
   it('toggles between source and a saved transformation with a checkbox', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     let currentPage = { ...eligiblePage, state: 'Transformed', saved: savedTransformation };

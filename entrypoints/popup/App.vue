@@ -33,9 +33,11 @@ const now = ref(Date.now());
 const paused = ref(false);
 const notesHidden = ref(false);
 const canReloadAo3 = ref(false);
+const canEnableFanFictionNet = ref(false);
 const providerSummary = shallowRef<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
 const startingGeneration = ref(false);
+const acquisitionProgress = shallowRef<{ completed: number; total: number; chapterOrdinal?: number }>();
 const aiChoosesLength = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.aiChoice);
 const minLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent);
 const maxLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
@@ -75,11 +77,14 @@ const displayedReceipt = computed(() => selectedChapterVersion.value ?? page.val
 const transformationBaseText = computed(() => selectedChapterVersion.value?.transformedHtml ?? extracted.value?.modelText ?? '');
 const availableTagCount = computed(() => tagCount(extracted.value?.tagContext));
 const tagContextAvailable = computed(() => availableTagCount.value > 0);
+const usesStoryDetails = computed(() => extracted.value?.sourceId === 'fanfiction-net');
+const contextNoun = computed(() => usesStoryDetails.value ? 'story details' : 'tags');
+const contextControlLabel = computed(() => usesStoryDetails.value ? 'Include story details in context' : 'Include tags in context');
 const tagContextTooltip = computed(() => extracted.value?.tagContext === undefined
-  ? 'This site does not provide supported tags for transformation context.'
+  ? `This site does not provide supported ${contextNoun.value} for transformation context.`
   : availableTagCount.value === 0
-    ? 'No supported tags are available for this work.'
-    : `${availableTagCount.value} tags ${includeTagContext.value ? 'included' : 'available'}. The work’s tags will be sent to your AI provider along with the chapter.`);
+    ? `No supported ${contextNoun.value} are available for this work.`
+    : `${availableTagCount.value} ${contextNoun.value} ${includeTagContext.value ? 'included' : 'available'}. The work’s ${contextNoun.value} will be sent to your AI provider along with the chapter.`);
 const historyAvailable = computed(() => {
   const counts = new Map<string, number>();
   for (const version of page.value?.chapterVersions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
@@ -146,7 +151,7 @@ const hasSavedWork = computed(() => Boolean(page.value?.saved || page.value?.cha
 const savedWorkEnabled = computed(() => page.value?.saved?.enabled ?? page.value?.chapterResultsEnabled ?? true);
 const generating = computed(() => session.value?.status === 'active');
 const rangeJobOpen = computed(() => Boolean(isRangeJob(rangeJob.value) && !['completed', 'cancelled'].includes(rangeJob.value.status)));
-const controlsLocked = computed(() => generating.value || rangeJobOpen.value || startingGeneration.value || !draftReady.value);
+const controlsLocked = computed(() => generating.value || rangeJobOpen.value || startingGeneration.value || Boolean(acquisitionProgress.value) || !draftReady.value);
 const rangeProgress = computed(() => {
   if (!isRangeJob(rangeJob.value)) return '';
   const states = Object.values(rangeJob.value.chapterStates);
@@ -176,6 +181,7 @@ const progressText = computed(() => {
   return `${label} · ${session.value.characterCount.toLocaleString()} characters · ${formatElapsed(elapsed.value)}`;
 });
 let pollTimer: ReturnType<typeof setInterval> | undefined;
+let acquisitionTimer: ReturnType<typeof setInterval> | undefined;
 let draftTimer: ReturnType<typeof setTimeout> | undefined;
 const draftReady = ref(false);
 
@@ -191,6 +197,15 @@ onMounted(async () => {
     await initializeEligiblePage();
     await refreshProviderSummary();
   } catch {
+    const fanFictionPage = Boolean(tab.url?.startsWith('https://www.fanfiction.net/s/'));
+    if (fanFictionPage) {
+      const access = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }).catch(() => ({ granted: false })) as { granted: boolean };
+      canEnableFanFictionNet.value = !access.granted;
+      error.value = access.granted
+        ? 'CanonShifter is not connected to this FanFiction.net tab. Reopen the page and try again.'
+        : 'Enable FanFiction.net to let CanonShifter read and transform stories on this site.';
+      return;
+    }
     canReloadAo3.value = Boolean(tab.url?.startsWith('https://archiveofourown.org/works/'));
     error.value = canReloadAo3.value
       ? 'CanonShifter is not connected to this tab. Reload the AO3 page to activate it.'
@@ -204,12 +219,15 @@ async function activeReaderTab() {
   if (!popupDocument) return activeTab;
   const tabs = await browser.tabs.query({ currentWindow: true });
   return tabs
-    .filter((tab) => tab.url?.startsWith('https://archiveofourown.org/works/') || tab.url?.startsWith('http://127.0.0.1'))
+    .filter((tab) => tab.url?.startsWith('https://archiveofourown.org/works/')
+      || tab.url?.startsWith('https://www.fanfiction.net/s/')
+      || tab.url?.startsWith('http://127.0.0.1'))
     .sort((left, right) => (right.lastAccessed ?? 0) - (left.lastAccessed ?? 0))[0];
 }
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer);
+  if (acquisitionTimer) clearInterval(acquisitionTimer);
   if (draftTimer) clearTimeout(draftTimer);
   void persistDraft();
 });
@@ -260,6 +278,29 @@ async function reloadAo3Page(): Promise<void> {
   } catch {
     canReloadAo3.value = true;
     error.value = 'CanonShifter still could not connect after reloading. Reload the extension from about:debugging, then try again.';
+  }
+}
+
+async function enableFanFictionNet(): Promise<void> {
+  if (!tabId.value) return;
+  const result = await browser.runtime.sendMessage({
+    type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: tabId.value
+  }) as { granted: boolean };
+  if (!result.granted) {
+    error.value = 'FanFiction.net access was not granted.';
+    return;
+  }
+  canEnableFanFictionNet.value = false;
+  try {
+    page.value = await discoverPage(tabId.value, 20, 150);
+    const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean };
+    paused.value = preferences.paused;
+    notesHidden.value = preferences.notesHidden;
+    await initializeEligiblePage();
+    await refreshProviderSummary();
+    error.value = '';
+  } catch {
+    error.value = 'FanFiction.net access was granted, but CanonShifter could not read this page. Reopen the page and try again.';
   }
 }
 
@@ -468,7 +509,7 @@ async function openRangeWorkspace(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
   error.value = '';
   try {
-    const prepared = await browser.tabs.sendMessage(tabId.value, { type: 'prepare-range-snapshot' }) as {
+    const prepared = await prepareEntireWork() as {
       snapshot: import('../../src/range/service').ChapteredWorkSnapshot;
       currentChapterId: string;
     };
@@ -477,14 +518,42 @@ async function openRangeWorkspace(): Promise<void> {
       currentChapterId: prepared.currentChapterId, sourceTabId: tabId.value
     });
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not prepare AO3 Entire Work view.';
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not prepare this entire work.';
   }
+}
+
+async function prepareEntireWork(): Promise<unknown> {
+  if (!tabId.value) throw new Error('The source tab is no longer available.');
+  const targetTabId = tabId.value;
+  if (extracted.value?.sourceId === 'fanfiction-net') {
+    const total = (extracted.value as typeof extracted.value & { inventory?: { count?: number } }).inventory?.count;
+    acquisitionProgress.value = { completed: 1, total: total ?? Math.max(1, extracted.value.chapters.length) };
+    acquisitionTimer = setInterval(() => {
+      void browser.tabs.sendMessage(targetTabId, { type: 'get-work-acquisition' })
+        .then((progress) => {
+          if (progress) acquisitionProgress.value = progress as typeof acquisitionProgress.value;
+        })
+        .catch(() => undefined);
+    }, 200);
+  }
+  try {
+    return await browser.tabs.sendMessage(targetTabId, { type: 'prepare-range-snapshot' });
+  } finally {
+    if (acquisitionTimer) clearInterval(acquisitionTimer);
+    acquisitionTimer = undefined;
+    acquisitionProgress.value = undefined;
+  }
+}
+
+async function cancelAcquisition(): Promise<void> {
+  if (!tabId.value) return;
+  await browser.tabs.sendMessage(tabId.value, { type: 'cancel-work-acquisition' }).catch(() => undefined);
 }
 
 async function openVersionHistory(): Promise<void> {
   if (!tabId.value || !extracted.value || !historyAvailable.value) return;
   try {
-    const prepared = await browser.tabs.sendMessage(tabId.value, { type: 'prepare-range-snapshot' }) as { snapshot: import('../../src/range/service').ChapteredWorkSnapshot; currentChapterId: string };
+    const prepared = await prepareEntireWork() as { snapshot: import('../../src/range/service').ChapteredWorkSnapshot; currentChapterId: string };
     await browser.runtime.sendMessage({
       type: 'open-version-history', workId: prepared.snapshot.workId, workTitle: prepared.snapshot.workTitle,
       chapters: prepared.snapshot.chapters.map(({ chapterId, ordinal, title, fingerprint }) => ({ chapterId, ordinal, title, fingerprint })),
@@ -535,17 +604,22 @@ function usageText(usage: TokenUsage): string {
     <template v-if="error">
       <p class="error">{{ error }}</p>
       <button v-if="canReloadAo3" data-testid="reload-ao3" @click="reloadAo3Page">Reload AO3 page</button>
+      <button v-if="canEnableFanFictionNet" data-testid="enable-fanfiction-net" @click="enableFanFictionNet">Enable FanFiction.net</button>
       <button v-if="otherActive" @click="focusActiveTab">Focus work {{ otherActive.workId }}</button>
     </template>
     <template v-else-if="eligible">
       <p class="status">{{ page?.state }}</p>
+      <div v-if="acquisitionProgress" class="range-summary" role="status" aria-live="polite">
+        <p>Preparing chapters · {{ acquisitionProgress.completed }} of {{ acquisitionProgress.total }}</p>
+        <button data-testid="cancel-work-acquisition" @click="cancelAcquisition">Cancel</button>
+      </div>
       <p v-if="session" class="progress" role="status" aria-live="polite"><span v-if="generating" class="spinner" aria-hidden="true"></span>{{ progressText }}</p>
       <div v-if="rangeJobOpen" class="range-summary" role="status" aria-live="polite"><p>Multi-chapter job · {{ rangeProgress }}</p><button data-testid="open-active-range" @click="openRangeWorkspace">Open job</button></div>
       <label><input data-testid="show-source" type="checkbox" :checked="sourceVisible" :disabled="controlsLocked || paused || !hasSavedWork || !savedWorkEnabled || (page?.state === 'Stale' && !page?.chapterResults?.length)" @change="toggleSource"> Show source</label>
       <label v-if="hasSavedWork"><input data-testid="transformation-enabled" type="checkbox" :checked="savedWorkEnabled" :disabled="controlsLocked" @change="toggleEnabled"> Apply automatically on future visits</label>
       <button v-if="hasSavedWork" :disabled="controlsLocked" @click="deleteTransformation">Delete saved transformation</button>
       <label><input type="checkbox" :checked="notesHidden" :disabled="controlsLocked" @change="toggleNotes"> Hide author notes</label>
-      <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="controlsLocked || !tagContextAvailable"> Include tags in context</label></span>
+      <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="controlsLocked || !tagContextAvailable"> {{ contextControlLabel }}</label></span>
       <label class="presets" for="transformation-preset">Preset
         <select id="transformation-preset" data-testid="transformation-preset" :value="presetValue" :disabled="controlsLocked" @change="applyPreset">
           <option value="">Custom</option>
@@ -605,7 +679,7 @@ function usageText(usage: TokenUsage): string {
       <a href="/options.html" target="_blank">Settings, provider, backups</a>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
-    <p v-else>Open a supported AO3 work.</p>
+    <p v-else>Open a supported story.</p>
   </main>
 </template>
 

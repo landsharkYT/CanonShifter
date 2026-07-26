@@ -20,6 +20,8 @@ export interface ChapterSnapshot {
 }
 
 export interface ChapteredWorkSnapshot {
+  sourceId?: string;
+  nativeWorkId?: string;
   workId: string;
   workTitle?: string;
   acquiredAt: string;

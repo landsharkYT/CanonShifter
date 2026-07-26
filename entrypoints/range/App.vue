@@ -70,14 +70,15 @@ const workLabel = computed(() => {
 });
 const selected = computed(() => chapters.value.slice(startIndex.value, endIndex.value + 1));
 const displayedTagContext = computed(() => job.value?.tagContext ?? workspace.value?.snapshot.tagContext);
+const contextNoun = computed(() => workspace.value?.snapshot.sourceId === 'fanfiction-net' ? 'story details' : 'tags');
 const availableTagCount = computed(() => tagCount(displayedTagContext.value));
 const tagContextSupported = computed(() => displayedTagContext.value !== undefined);
 const tagContextAvailable = computed(() => tagContextSupported.value && availableTagCount.value > 0);
 const tagContextTooltip = computed(() => !tagContextSupported.value
-  ? 'This site does not provide supported tags for transformation context.'
+  ? `This site does not provide supported ${contextNoun.value} for transformation context.`
   : availableTagCount.value === 0
-    ? 'No supported tags are available for this work.'
-    : `${availableTagCount.value} tags ${includeTagContext.value ? 'included' : 'available'}. The work’s tags will be sent to your AI provider along with the chapter.`);
+    ? `No supported ${contextNoun.value} are available for this work.`
+    : `${availableTagCount.value} ${contextNoun.value} ${includeTagContext.value ? 'included' : 'available'}. The work’s ${contextNoun.value} will be sent to your AI provider along with the chapter.`);
 const historyAvailable = computed(() => {
   const counts = new Map<string, number>();
   for (const version of workspace.value?.versions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
@@ -479,7 +480,7 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
         </fieldset>
         <fieldset :disabled="frozen">
           <legend>Context and adherence</legend><label><input v-model="verifyAdherence" type="checkbox"> Verify adherence (up to one repair)</label><label>Prior context<select v-model="contextBasis"><option value="current-reading">Current reading</option><option value="published-source">Published source only</option></select></label>
-          <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="frozen || !tagContextAvailable"> Include tags in context</label></span>
+          <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="frozen || !tagContextAvailable"> Include {{ contextNoun }} in context</label></span>
         </fieldset>
       </section>
       <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p v-if="sectionCount">Sectioned generation · {{ sectionCount }} sections</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} peak additional storage</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">{{ includeTagContext ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.' : 'At least one selected chapter cannot be divided into safe sections for this provider.' }}</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>

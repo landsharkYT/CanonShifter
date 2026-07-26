@@ -129,7 +129,7 @@ try {
   assert.equal(createdPreset.name, 'E2E cleanup');
   const backup = await extensionMessage(driver, { type: 'export-backup' });
   assert.ok(backup.__arrayBuffer.length > 0);
-  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 6, transformations: 0, userPresets: 1 });
+  assert.deepEqual(await extensionMessage(driver, { type: 'inspect-backup', raw: backup }), { version: 7, transformations: 0, userPresets: 1 });
   await extensionMessage(driver, { type: 'delete-user-preset', id: createdPreset.id });
   assert.equal((await extensionMessage(driver, { type: 'list-user-presets' })).length, 0);
   await extensionMessage(driver, { type: 'restore-backup', raw: backup });

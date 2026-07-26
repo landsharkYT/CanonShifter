@@ -14,13 +14,13 @@ export default defineConfig({
   modules: ['@wxt-dev/module-vue'],
   manifest: {
     name: 'CanonShifter',
-    description: 'Reader-controlled local AI transformations for supported AO3 works.',
-    permissions: ['storage', 'unlimitedStorage'],
+    description: 'Reader-controlled local AI transformations for supported online stories.',
+    permissions: ['storage', 'unlimitedStorage', 'scripting'],
     host_permissions: [
       'https://archiveofourown.org/*',
       ...(localFixturesEnabled ? ['http://127.0.0.1/*'] : [])
     ],
-    optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
+    optional_host_permissions: ['https://www.fanfiction.net/*', 'https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     incognito: 'not_allowed',
     // Firefox's temporary-add-on test path does not consistently grant MV3
     // host permissions on ESR. This test-only manifest flag makes the local
@@ -37,6 +37,11 @@ export default defineConfig({
           required: ['authenticationInfo', 'websiteContent']
         }
       }
+    }
+  },
+  hooks: {
+    'build:manifestGenerated': (_wxt, manifest) => {
+      manifest.host_permissions = manifest.host_permissions?.filter((pattern: string) => !pattern.startsWith('https://www.fanfiction.net/'));
     }
   },
   vite: () => ({

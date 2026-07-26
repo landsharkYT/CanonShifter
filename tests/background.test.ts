@@ -21,7 +21,13 @@ const browserMock = vi.hoisted(() => {
         remove: vi.fn(async (key: string) => { values.delete(`session:${key}`); })
       }
     },
-    permissions: { contains: vi.fn(), remove: vi.fn() },
+    permissions: { contains: vi.fn(), request: vi.fn(), remove: vi.fn() },
+    scripting: {
+      getRegisteredContentScripts: vi.fn().mockResolvedValue([]),
+      registerContentScripts: vi.fn().mockResolvedValue(undefined),
+      unregisterContentScripts: vi.fn().mockResolvedValue(undefined),
+      executeScript: vi.fn().mockResolvedValue([])
+    },
     tabs: {
       query: vi.fn().mockResolvedValue([]),
       sendMessage: vi.fn(),
@@ -46,6 +52,8 @@ describe('background provider access', () => {
     browserMock.tabs.sendMessage.mockResolvedValue(undefined);
     browserMock.action.openPopup.mockResolvedValue(undefined);
     browserMock.permissions.contains.mockResolvedValue(true);
+    browserMock.permissions.request.mockResolvedValue(true);
+    browserMock.scripting.getRegisteredContentScripts.mockResolvedValue([]);
     background.main();
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as ((message: RuntimeMessage) => Promise<unknown>) | undefined;
     await listener?.({ type: 'clear-data' });
@@ -611,5 +619,44 @@ describe('background provider access', () => {
     title = 'Changed Work';
     await expect(listener?.({ type: 'create-reading-export', scope: 'current-chapter', includeNotes: true, format: 'txt', expectedKey: prepared.key }))
       .resolves.toMatchObject({ ok: false, changed: true, state: { composition: { metadata: { title: 'Changed Work' } } } });
+  });
+
+  it('routes work-scoped updates only to tabs registered for that source-qualified work', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage, sender?: { tab?: { id?: number } }) => Promise<unknown>) | undefined;
+    const extraction = (sourceId: string, workId: string, nativeWorkId: string) => ({
+      status: 'eligible' as const,
+      sourceId,
+      nativeWorkId,
+      workId,
+      chapters: [],
+      currentChapterId: '1',
+      entireWork: false,
+      sourceText: 'Story.',
+      modelText: 'Story.',
+      fingerprint: 'a'.repeat(64),
+      notes: [],
+      segments: []
+    });
+    await listener?.(
+      { type: 'restore', extraction: extraction('ao3', 'routing-ao3', 'routing-ao3') },
+      { tab: { id: 701 } }
+    );
+    await listener?.(
+      { type: 'restore', extraction: extraction('fanfiction-net', 'fanfiction-net:routing-ffn', 'routing-ffn') },
+      { tab: { id: 702 } }
+    );
+    browserMock.tabs.sendMessage.mockClear();
+
+    await listener?.({ type: 'delete-transformation', workId: 'fanfiction-net:routing-ffn' });
+
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(
+      702,
+      expect.objectContaining({ type: 'forget-saved', workId: 'fanfiction-net:routing-ffn' })
+    );
+    expect(browserMock.tabs.sendMessage).not.toHaveBeenCalledWith(
+      701,
+      expect.objectContaining({ type: 'forget-saved' })
+    );
   });
 });

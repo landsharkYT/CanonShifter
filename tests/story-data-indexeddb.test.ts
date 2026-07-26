@@ -12,7 +12,7 @@ function result(html: string): SavedChapterResult {
 }
 
 describe('IndexedDB story data repository', () => {
-  it.each([1, 2, 3, 4])('opens schema %s data through schema 5 without losing the legacy result', async (schemaVersion) => {
+  it.each([1, 2, 3, 4])('opens schema %s data through schema 6 without losing the legacy result', async (schemaVersion) => {
     const factory = new IDBFactory();
     await seedHistoricalSchema(factory, schemaVersion);
     const repository = createIndexedDbStoryDataRepository(factory);
@@ -31,6 +31,9 @@ describe('IndexedDB story data repository', () => {
     await repository.saveChapterDescriptors([{ workId: '12345', chapterId: '1', ordinal: 1, title: 'One' }]);
     await expect(repository.chapterDescriptorsForWork('12345')).resolves.toEqual([
       { workId: '12345', chapterId: '1', ordinal: 1, title: 'One' }
+    ]);
+    await expect(repository.allWorkDescriptors()).resolves.toEqual([
+      { workId: '12345', sourceId: 'ao3', nativeWorkId: '12345', title: 'Work 12345' }
     ]);
   });
 

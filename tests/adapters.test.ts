@@ -1,0 +1,32 @@
+import { describe, expect, it } from 'vitest';
+import { productionAdapterRegistry } from '../src/adapters/registry';
+
+describe('Source adapter registry', () => {
+  it('owns the compiled production Source manifests and capability declarations', () => {
+    expect([...productionAdapterRegistry.keys()]).toEqual(['ao3', 'fanfiction-net']);
+    expect(productionAdapterRegistry.get('ao3')?.manifest).toMatchObject({
+      sourceId: 'ao3',
+      required: true,
+      capabilities: {
+        workAcquisition: true,
+        tagContext: true,
+        entireWorkExport: true,
+        structuredAuthorNotes: true,
+        fixedImages: true
+      }
+    });
+    expect(productionAdapterRegistry.get('fanfiction-net')?.manifest).toEqual({
+      sourceId: 'fanfiction-net',
+      displayName: 'FanFiction.net',
+      required: false,
+      permissionPatterns: ['https://www.fanfiction.net/*'],
+      capabilities: {
+        workAcquisition: true,
+        tagContext: true,
+        entireWorkExport: true,
+        structuredAuthorNotes: false,
+        fixedImages: false
+      }
+    });
+  });
+});

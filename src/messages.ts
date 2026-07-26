@@ -1,4 +1,4 @@
-import type { Ao3Extraction } from './ao3/extract';
+import type { PageExtraction } from './adapters/types';
 import type { ProviderSettings, SavedTransformation, TransformationReceipt } from './retention/service';
 import type { TransformationGuardrails } from './transformation/service';
 import type { ContextProfile } from './provider/context-profile';
@@ -6,6 +6,7 @@ import type { UserPresetInput } from './presets';
 import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from './storage/story-data';
 import type { ExportFormat, ExportScope } from './export/reading';
+import type { SourceIdentity } from './adapters/types';
 
 export interface PresetDraftOrigin {
   kind: 'builtin' | 'user';
@@ -37,9 +38,11 @@ export interface GenerationSession {
 }
 
 export type RuntimeMessage =
-  | { type: 'restore'; extraction: Extract<Ao3Extraction, { status: 'eligible' }> }
+  | { type: 'restore'; extraction: Extract<PageExtraction, { status: 'eligible' }> }
   | { type: 'prepare-range-snapshot' }
-  | { type: 'prepare-export-snapshot' }
+  | { type: 'prepare-export-snapshot'; scope?: ExportScope }
+  | { type: 'get-work-acquisition' }
+  | { type: 'cancel-work-acquisition' }
   | { type: 'open-range-workspace'; snapshot: ChapteredWorkSnapshot; currentChapterId: string; sourceTabId?: number }
   | { type: 'open-export-workspace'; workId: string; currentChapterId: string; sourceTabId?: number }
   | { type: 'get-export-workspace-state'; scope: ExportScope; includeNotes: boolean }
@@ -60,6 +63,10 @@ export type RuntimeMessage =
   | { type: 'apply-chapter-generation'; workId: string; chapterId: string; html?: string; job: RangeJob }
   | { type: 'apply-chapter-result'; result: SavedChapterResult }
   | { type: 'page-info' }
+  | { type: 'get-source-access'; sourceId: SourceIdentity }
+  | { type: 'enable-source-access'; sourceId: SourceIdentity; tabId?: number }
+  | { type: 'revoke-source-access'; sourceId: SourceIdentity }
+  | { type: 'source-access-revoked'; sourceId: SourceIdentity }
   | { type: 'apply'; html: string; unsaved?: boolean; saved?: SavedTransformation }
   | { type: 'apply-generation'; html?: string; session: GenerationSession }
   | { type: 'apply-state'; state: 'Generating' | 'Stale' }
@@ -82,7 +89,7 @@ export type RuntimeMessage =
   | { type: 'refresh-provider-model' }
   | { type: 'get-provider-context-profile' }
   | { type: 'set-provider-context-profile'; contextProfile: ContextProfile }
-  | { type: 'transform'; extraction: Extract<Ao3Extraction, { status: 'eligible' }>; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean; tabId: number; baselineState: 'Source' | 'Transformed' | 'Unsaved'; baselineHtml?: string }
+  | { type: 'transform'; extraction: Extract<PageExtraction, { status: 'eligible' }>; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean; tabId: number; baselineState: 'Source' | 'Transformed' | 'Unsaved'; baselineHtml?: string }
   | { type: 'cancel-transformation'; tabId?: number }
   | { type: 'get-generation-session'; tabId: number; workId: string }
   | { type: 'get-instruction-draft'; tabId: number; workId: string }
@@ -108,7 +115,7 @@ export type RuntimeMessage =
   | { type: 'clear-data' };
 
 export interface PageInfo {
-  extraction: Ao3Extraction;
+  extraction: PageExtraction;
   state: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved';
   saved?: SavedTransformation;
   displayHtml?: string;

@@ -42,6 +42,13 @@ export interface ChapterDescriptor {
   title: string;
 }
 
+export interface WorkDescriptor {
+  workId: string;
+  sourceId: string;
+  nativeWorkId: string;
+  title: string;
+}
+
 export interface StoredRangeJob {
   id: string;
   workId: string;
@@ -72,8 +79,10 @@ export interface StoryDataRepository {
   saveChapterDescriptors(descriptors: ChapterDescriptor[]): Promise<void>;
   chapterDescriptorsForWork(workId: string): Promise<ChapterDescriptor[]>;
   allChapterDescriptors(): Promise<ChapterDescriptor[]>;
-  replaceAll(chapterResults: SavedChapterResult[], workRetentions: WorkRetention[], descriptors?: ChapterDescriptor[]): Promise<void>;
-  replaceVersionHistory(versions: ChapterVersion[], selections: ReadingSelection[], workRetentions: WorkRetention[], counters?: VersionCounter[], descriptors?: ChapterDescriptor[]): Promise<void>;
+  saveWorkDescriptor(descriptor: WorkDescriptor): Promise<void>;
+  allWorkDescriptors(): Promise<WorkDescriptor[]>;
+  replaceAll(chapterResults: SavedChapterResult[], workRetentions: WorkRetention[], descriptors?: ChapterDescriptor[], workDescriptors?: WorkDescriptor[]): Promise<void>;
+  replaceVersionHistory(versions: ChapterVersion[], selections: ReadingSelection[], workRetentions: WorkRetention[], counters?: VersionCounter[], descriptors?: ChapterDescriptor[], workDescriptors?: WorkDescriptor[]): Promise<void>;
   checkpointChapterVersion(result: SavedChapterResult, parentVersionId: string | undefined, job: StoredRangeJob | undefined, enabled: boolean, jobWithVersion?: (version: ChapterVersion) => StoredRangeJob): Promise<ChapterVersion>;
   versionsForChapter(workId: string, chapterId: string): Promise<ChapterVersion[]>;
   versionsForWork(workId: string): Promise<ChapterVersion[]>;
@@ -94,6 +103,7 @@ export function createMemoryStoryDataRepository(): StoryDataRepository {
   const jobs = new Map<string, StoredRangeJob>();
   const works = new Map<string, WorkRetention>();
   const descriptors = new Map<string, ChapterDescriptor>();
+  const workDescriptors = new Map<string, WorkDescriptor>();
   return {
     async saveChapterResult(result) { results.set(chapterKey(result.workId, result.chapterId), structuredClone(result)); },
     async chapterResult(workId, chapterId) {
@@ -122,6 +132,7 @@ export function createMemoryStoryDataRepository(): StoryDataRepository {
       for (const [key, selection] of selections) if (selection.workId === workId) selections.delete(key);
       for (const [key, counter] of counters) if (counter.workId === workId) counters.delete(key);
       for (const [key, descriptor] of descriptors) if (descriptor.workId === workId) descriptors.delete(key);
+      workDescriptors.delete(workId);
     },
     async saveRangeJob(job) {
       if ([...jobs.values()].some((stored) => stored.workId === job.workId && stored.id !== job.id)) throw new Error('This work already has a resumable range job.');
@@ -143,19 +154,23 @@ export function createMemoryStoryDataRepository(): StoryDataRepository {
     },
     async chapterDescriptorsForWork(workId) { return sortDescriptors([...descriptors.values()].filter((descriptor) => descriptor.workId === workId).map((descriptor) => structuredClone(descriptor))); },
     async allChapterDescriptors() { return sortDescriptors([...descriptors.values()].map((descriptor) => structuredClone(descriptor))); },
-    async replaceAll(chapterResults, workRetentions, nextDescriptors = []) {
-      results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear();
+    async saveWorkDescriptor(descriptor) { workDescriptors.set(descriptor.workId, structuredClone(descriptor)); },
+    async allWorkDescriptors() { return [...workDescriptors.values()].map((descriptor) => structuredClone(descriptor)); },
+    async replaceAll(chapterResults, workRetentions, nextDescriptors = [], nextWorkDescriptors = []) {
+      results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear(); workDescriptors.clear();
       for (const result of chapterResults) results.set(chapterKey(result.workId, result.chapterId), structuredClone(result));
       for (const work of workRetentions) works.set(work.workId, structuredClone(work));
       for (const descriptor of nextDescriptors) descriptors.set(chapterKey(descriptor.workId, descriptor.chapterId), structuredClone(descriptor));
+      for (const descriptor of nextWorkDescriptors) workDescriptors.set(descriptor.workId, structuredClone(descriptor));
     },
-    async replaceVersionHistory(nextVersions, nextSelections, workRetentions, nextCounters, nextDescriptors = []) {
-      results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear();
+    async replaceVersionHistory(nextVersions, nextSelections, workRetentions, nextCounters, nextDescriptors = [], nextWorkDescriptors = []) {
+      results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear(); workDescriptors.clear();
       for (const version of nextVersions) versions.set(version.versionId, structuredClone(version));
       for (const selection of nextSelections) selections.set(chapterKey(selection.workId, selection.chapterId), structuredClone(selection));
       for (const counter of nextCounters ?? inferredCounters(nextVersions)) counters.set(chapterKey(counter.workId, counter.chapterId), structuredClone(counter));
       for (const work of workRetentions) works.set(work.workId, structuredClone(work));
       for (const descriptor of nextDescriptors) descriptors.set(chapterKey(descriptor.workId, descriptor.chapterId), structuredClone(descriptor));
+      for (const descriptor of nextWorkDescriptors) workDescriptors.set(descriptor.workId, structuredClone(descriptor));
     },
     async checkpointChapterVersion(result, parentVersionId, job, enabled, jobWithVersion) {
       assertParent(versions, result, parentVersionId);
@@ -198,7 +213,7 @@ export function createMemoryStoryDataRepository(): StoryDataRepository {
       }
       return deleted.size;
     },
-    async clearAll() { results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear(); }
+    async clearAll() { results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear(); workDescriptors.clear(); }
   };
 }
 
@@ -224,7 +239,7 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
       const db = await database;
       const versions = await getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'chapterKey', chapterKey(workId, chapterId));
       await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'chapterDescriptors'], 'readwrite');
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'chapterDescriptors', 'workDescriptors'], 'readwrite');
         transaction.objectStore('chapterResults').delete(chapterKey(workId, chapterId));
         for (const version of versions) transaction.objectStore('chapterVersions').delete(version.versionId);
         transaction.objectStore('readingSelections').delete(chapterKey(workId, chapterId));
@@ -241,12 +256,13 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
       const descriptors = await getAllFromIndex<ChapterDescriptor & { key: string }>(database, 'chapterDescriptors', 'workId', workId);
       const db = await database;
       await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'chapterDescriptors'], 'readwrite');
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'chapterDescriptors', 'workDescriptors'], 'readwrite');
         for (const record of records) transaction.objectStore('chapterResults').delete(record.key);
         for (const version of versions) transaction.objectStore('chapterVersions').delete(version.versionId);
         for (const selection of selections) transaction.objectStore('readingSelections').delete(selection.key);
         for (const counter of counters) transaction.objectStore('versionCounters').delete(counter.key);
         for (const descriptor of descriptors) transaction.objectStore('chapterDescriptors').delete(descriptor.key);
+        transaction.objectStore('workDescriptors').delete(workId);
         transaction.oncomplete = () => resolve(); transaction.onerror = () => reject(transaction.error);
       });
     },
@@ -287,29 +303,33 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
       return sortDescriptors((await getAllFromIndex<ChapterDescriptor & { key: string }>(database, 'chapterDescriptors', 'workId', workId)).map(withoutKey));
     },
     async allChapterDescriptors() { return sortDescriptors((await getAll<ChapterDescriptor & { key: string }>(database, 'chapterDescriptors')).map(withoutKey)); },
-    async replaceAll(chapterResults, workRetentions, descriptors = []) {
+    saveWorkDescriptor: (descriptor) => put(database, 'workDescriptors', descriptor),
+    allWorkDescriptors: () => getAll(database, 'workDescriptors'),
+    async replaceAll(chapterResults, workRetentions, descriptors = [], workDescriptors = []) {
       const db = await database;
       await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors'], 'readwrite');
-        for (const store of ['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors']) transaction.objectStore(store).clear();
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors', 'workDescriptors'], 'readwrite');
+        for (const store of ['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors', 'workDescriptors']) transaction.objectStore(store).clear();
         for (const result of chapterResults) transaction.objectStore('chapterResults').put({ ...result, key: chapterKey(result.workId, result.chapterId) });
         for (const work of workRetentions) transaction.objectStore('works').put(work);
         for (const descriptor of descriptors) transaction.objectStore('chapterDescriptors').put({ ...descriptor, key: chapterKey(descriptor.workId, descriptor.chapterId) });
+        for (const descriptor of workDescriptors) transaction.objectStore('workDescriptors').put(descriptor);
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error ?? new Error('Unable to replace CanonShifter story data.'));
         transaction.onabort = () => reject(transaction.error ?? new Error('CanonShifter story-data replacement was aborted.'));
       });
     },
-    async replaceVersionHistory(nextVersions, nextSelections, workRetentions, counters, descriptors = []) {
+    async replaceVersionHistory(nextVersions, nextSelections, workRetentions, counters, descriptors = [], workDescriptors = []) {
       const db = await database;
       await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors'], 'readwrite');
-        for (const store of ['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors']) transaction.objectStore(store).clear();
+        const transaction = db.transaction(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors', 'workDescriptors'], 'readwrite');
+        for (const store of ['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors', 'workDescriptors']) transaction.objectStore(store).clear();
         for (const version of nextVersions) transaction.objectStore('chapterVersions').put({ ...version, chapterKey: chapterKey(version.workId, version.chapterId) });
         for (const selection of nextSelections) transaction.objectStore('readingSelections').put({ ...selection, key: chapterKey(selection.workId, selection.chapterId) });
         for (const counter of counters ?? inferredCounters(nextVersions)) transaction.objectStore('versionCounters').put({ ...counter, key: chapterKey(counter.workId, counter.chapterId) });
         for (const work of workRetentions) transaction.objectStore('works').put(work);
         for (const descriptor of descriptors) transaction.objectStore('chapterDescriptors').put({ ...descriptor, key: chapterKey(descriptor.workId, descriptor.chapterId) });
+        for (const descriptor of workDescriptors) transaction.objectStore('workDescriptors').put(descriptor);
         transaction.oncomplete = () => resolve();
         transaction.onerror = () => reject(transaction.error ?? new Error('Unable to replace CanonShifter version history.'));
         transaction.onabort = () => reject(transaction.error ?? new Error('CanonShifter version-history replacement was aborted.'));
@@ -392,7 +412,7 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
     },
     async clearAll() {
       const db = await database;
-      await Promise.all(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors'].map((store) => requestResult(db.transaction(store, 'readwrite').objectStore(store).clear())));
+      await Promise.all(['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'rangeJobs', 'works', 'chapterDescriptors', 'workDescriptors'].map((store) => requestResult(db.transaction(store, 'readwrite').objectStore(store).clear())));
     }
   };
 }
@@ -449,7 +469,7 @@ export async function ensureChapterResultCapacity(
 
 function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = factory.open('canonshifter-story-data', 5);
+    const request = factory.open('canonshifter-story-data', 6);
     request.onupgradeneeded = () => {
       const database = request.result;
       if (!database.objectStoreNames.contains('chapterResults')) {
@@ -484,6 +504,19 @@ function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
       }
       if (!database.objectStoreNames.contains('chapterDescriptors')) {
         database.createObjectStore('chapterDescriptors', { keyPath: 'key' }).createIndex('workId', 'workId');
+      }
+      if (!database.objectStoreNames.contains('workDescriptors')) {
+        const workDescriptors = database.createObjectStore('workDescriptors', { keyPath: 'workId' });
+        if (database.objectStoreNames.contains('works')) {
+          const legacyWorks = request.transaction!.objectStore('works').openCursor();
+          legacyWorks.onsuccess = () => {
+            const cursor = legacyWorks.result;
+            if (!cursor) return;
+            const workId = String((cursor.value as WorkRetention).workId);
+            workDescriptors.put({ workId, sourceId: 'ao3', nativeWorkId: workId, title: `Work ${workId}` });
+            cursor.continue();
+          };
+        }
       }
     };
     request.onsuccess = () => resolve(request.result);

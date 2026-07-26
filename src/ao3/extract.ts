@@ -2,15 +2,15 @@ import { fingerprintSource, normalizeSource, workIdFromUrl } from '../core/ident
 import { exportDocumentFromElement, type ExportNode, type ExportSnapshot } from '../export/reading';
 import type { ChapteredWorkSnapshot } from '../range/service';
 import type { TagContext } from '../tag-context';
-
-export type StorySegment =
-  | { kind: 'html'; html: string }
-  | { kind: 'image'; src: string; alt: string };
+import type { ExtractedChapter, StorySegment } from '../adapters/types';
+export type { StorySegment } from '../adapters/types';
 
 export type Ao3Extraction =
   | { status: 'ineligible'; reason: 'not-ao3-work' | 'missing-story-body' | 'ambiguous-chapters' }
   | {
       status: 'eligible';
+      sourceId: 'ao3';
+      nativeWorkId: string;
       workId: string;
       workTitle?: string;
       chapters: Ao3Chapter[];
@@ -25,24 +25,16 @@ export type Ao3Extraction =
       tagContext?: TagContext;
     };
 
-export interface Ao3Chapter {
-  chapterId: string;
-  ordinal: number;
-  title: string;
-  sourceText: string;
-  modelText: string;
-  fingerprint: string;
-  notes: string[];
-  segments: StorySegment[];
+export interface Ao3Chapter extends ExtractedChapter {
   exportContent?: ExportNode[];
-  beginningNotes?: ExportNode[];
-  endNotes?: ExportNode[];
 }
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export function toChapteredWorkSnapshot(extraction: Extract<Ao3Extraction, { status: 'eligible' }>): ChapteredWorkSnapshot {
   return {
+    sourceId: extraction.sourceId,
+    nativeWorkId: extraction.nativeWorkId,
     workId: extraction.workId,
     workTitle: extraction.workTitle,
     acquiredAt: new Date().toISOString(),
@@ -133,6 +125,8 @@ export async function extractAo3Work(document: Document, pageUrl: string, allowe
 
   return {
     status: 'eligible',
+    sourceId: 'ao3',
+    nativeWorkId: workId,
     workId,
     workTitle,
     chapters: parsedChapters,
