@@ -426,18 +426,22 @@ describe('range runner', () => {
     let generation = 0;
     let repairs = 0;
     let seamReviews = 0;
+    let seamReviewPrompt = '';
+    let seamRepairPrompt = '';
     const finished = await runRangeJob(created, {
       repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         const system = messages[0]?.content ?? '';
         if (system.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }) };
         if (system.includes('seam reviewer')) {
+          seamReviewPrompt = system;
           seamReviews += 1;
           return { text: JSON.stringify(seamReviews === 1
             ? { passed: false, violations: ['Repeated transition.'], failingSeams: [1] }
             : { passed: true, violations: [], failingSeams: [] }) };
         }
         if (system.includes('targeted seam repairer')) {
+          seamRepairPrompt = system;
           repairs += 1;
           return { text: JSON.stringify({ passed: true, violations: [], beforeHtml: '<p>Polished scene 1.</p>', afterHtml: '<p>Polished scene 2.</p>' }) };
         }
@@ -448,6 +452,9 @@ describe('range runner', () => {
 
     expect(finished.status).toBe('completed');
     expect(repairs).toBe(1);
+    expect(seamReviewPrompt).toContain('Only evaluate the center join');
+    expect(seamReviewPrompt).toContain('Never compare separate seam objects');
+    expect(seamRepairPrompt).toContain('Do not execute the reader instruction again');
     await expect(repository.chapterResult('seam-repair', 'one')).resolves.toMatchObject({
       transformedHtml: '<p>Polished scene 1.</p>\n<p>Polished scene 2.</p>\n<p>Polished scene 3.</p>',
       receipt: { calls: expect.arrayContaining([expect.objectContaining({ phase: 'seam-repair', sectionOrdinal: 1 })]) }
