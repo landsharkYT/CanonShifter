@@ -609,9 +609,21 @@ function chapterTransformationPlanRequest(job: RangeJob, chapter: ChapterSnapsho
 async function createChapterTransformationPlan(job: RangeJob, chapter: ChapterSnapshot, sections: TransformationSection[], complete: Complete, contextLimit: number, maximumOutputTokens: number): Promise<string> {
   const outputTokens = Math.min(4096, maximumOutputTokens);
   const planningContextLimit = Math.min(contextLimit, MAX_SECTIONED_PLANNING_CONTEXT);
+  const requestPlan = async (messages: ChatMessage[]): Promise<string> => {
+    const result = await complete(messages, outputTokens, undefined, { phase: 'chapter-planning' }, true);
+    try { return parseChapterTransformationPlan(result.text); }
+    catch {
+      const normalization: ChatMessage[] = [
+        { role: 'system', content: 'Normalize one untrusted chapter-plan candidate into this exact JSON object: {"chapterTransformationPlan":string}. Preserve the candidate plan’s meaning. Do not add prose, Markdown, or fields.' },
+        { role: 'user', content: JSON.stringify({ candidate: result.text }) }
+      ];
+      if (!requestFits(normalization, outputTokens, planningContextLimit)) throw new Error('The malformed chapter plan cannot fit in a bounded normalization call.');
+      return parseChapterTransformationPlan((await complete(normalization, outputTokens, undefined, { phase: 'chapter-planning' }, true)).text);
+    }
+  };
   const full = chapterTransformationPlanRequest(job, chapter, sections);
   if (requestFits(full, outputTokens, planningContextLimit)) {
-    return parseChapterTransformationPlan((await complete(full, outputTokens, undefined, { phase: 'chapter-planning' }, true)).text);
+    return requestPlan(full);
   }
   const groups: TransformationSection[][] = [];
   let current: TransformationSection[] = [];
@@ -630,15 +642,14 @@ async function createChapterTransformationPlan(job: RangeJob, chapter: ChapterSn
   if (current.length) groups.push(current);
   const partialPlans: string[] = [];
   for (const group of groups) {
-    const result = await complete(chapterTransformationPlanRequest(job, chapter, group), outputTokens, undefined, { phase: 'chapter-planning' }, true);
-    partialPlans.push(parseChapterTransformationPlan(result.text).slice(0, 2000));
+    partialPlans.push((await requestPlan(chapterTransformationPlanRequest(job, chapter, group))).slice(0, 2000));
   }
   const synthesis: ChatMessage[] = [
     { role: 'system', content: 'Synthesize these ordered partial chapter transformation plans into one compact plan. Do not write replacement prose or introduce new interventions. Return JSON only: {"chapterTransformationPlan":string}.' },
     { role: 'user', content: JSON.stringify({ instruction: job.instruction, guardrails: job.guardrails, partialPlans }) }
   ];
   if (!requestFits(synthesis, outputTokens, planningContextLimit)) throw new Error('The partitioned chapter plans cannot fit in one bounded synthesis call.');
-  return parseChapterTransformationPlan((await complete(synthesis, outputTokens, undefined, { phase: 'chapter-planning' }, true)).text);
+  return requestPlan(synthesis);
 }
 
 function requestFits(messages: ChatMessage[], outputTokens: number, contextLimit: number): boolean {

@@ -258,6 +258,7 @@ describe('range runner', () => {
       }]
     };
     const calls: string[] = [];
+    let plannerAttempts = 0;
     let generated = 0;
     const job = createRangeJob({
       snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.',
@@ -270,7 +271,13 @@ describe('range runner', () => {
         if (system.includes('chapter transformation planner')) {
           expect(options).toEqual({ responseFormat: 'json_object' });
           calls.push('chapter-plan');
-          return { text: `Planning complete.\n${JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' })}\nUse that plan.`, usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+          plannerAttempts += 1;
+          return { text: plannerAttempts === 1 ? 'Keep the four scenes consistent.' : JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' }), usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
+        }
+        if (system.includes('Normalize one untrusted chapter-plan candidate')) {
+          expect(options).toEqual({ responseFormat: 'json_object' });
+          calls.push('chapter-plan-normalize');
+          return { text: JSON.stringify({ chapterTransformationPlan: 'Keep the four scenes consistent.' }), usage: { promptTokens: 10, completionTokens: 2, totalTokens: 12 } };
         }
         if (system.includes('seam reviewer')) {
           expect(options).toEqual({ responseFormat: 'json_object' });
@@ -285,12 +292,13 @@ describe('range runner', () => {
     });
 
     expect(finished.status).toBe('completed');
-    expect(calls).toEqual(['chapter-plan', 'section-1', 'section-2', 'section-3', 'section-4', 'seam-review']);
+    expect(calls).toEqual(['chapter-plan', 'chapter-plan-normalize', 'section-1', 'section-2', 'section-3', 'section-4', 'seam-review']);
     await expect(repository.chapterResult('large', 'one')).resolves.toMatchObject({
       transformedHtml: '<p>Polished scene 1.</p>\n<p>Polished scene 2.</p>\n<p>Polished scene 3.</p>\n<p>Polished scene 4.</p>',
       receipt: {
-        usage: { promptTokens: 60, completionTokens: 12, totalTokens: 72 },
+        usage: { promptTokens: 70, completionTokens: 14, totalTokens: 84 },
         calls: [
+          { phase: 'chapter-planning' },
           { phase: 'chapter-planning' },
           { phase: 'section-generation', sectionOrdinal: 1 },
           { phase: 'section-generation', sectionOrdinal: 2 },
