@@ -90,10 +90,20 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
       job = updateJob(job, { accumulatedChargeUsd: Math.max(0, job.accumulatedChargeUsd - successfulReservation + charge) });
       await persistJob(job, options);
     }
-    if (chapterReceipt) {
+    const receiptCall = call ?? { phase: job.currentSection ? 'section-generation' : job.phase === 'reviewing' ? 'adherence-review' : job.phase === 'repairing' ? 'adherence-repair' : 'chapter-generation', sectionOrdinal: job.currentSection?.ordinal };
+    if (job.phase === 'planning-context' && !chapterReceipt) {
+      job = updateJob(job, {
+        planningReceipt: mergeReceipt(
+          job.planningReceipt ?? { usage: {}, pricing: job.pricingSnapshot },
+          result.usage, hasCalculatedCharge ? calculatedCharge : undefined, result.providerReportedChargeUsd,
+          { ...receiptCall, phase: 'chapter-planning' }
+        )
+      });
+      await persistJob(job, options);
+    } else if (chapterReceipt) {
       chapterReceipt = mergeReceipt(
         chapterReceipt, result.usage, hasCalculatedCharge ? calculatedCharge : undefined, result.providerReportedChargeUsd,
-        call ?? { phase: job.currentSection ? 'section-generation' : job.phase === 'reviewing' ? 'adherence-review' : job.phase === 'repairing' ? 'adherence-repair' : 'chapter-generation', sectionOrdinal: job.currentSection?.ordinal }
+        receiptCall
       );
       const sectioned = activeChapterId ? job.sectionedChapters?.[activeChapterId] : undefined;
       if (activeChapterId && sectioned) {
@@ -153,7 +163,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
       try {
         const transformationBase = job.transformationBases?.[chapter.chapterId] ?? { modelText: chapter.modelText, sourceFingerprint: chapter.fingerprint };
         if (transformationBase.sourceFingerprint !== chapter.fingerprint) throw new Error(`Chapter ${chapter.ordinal}'s transformation base is stale.`);
-        chapterReceipt = job.sectionedChapters?.[chapter.chapterId]?.receipt ?? {
+        chapterReceipt = job.sectionedChapters?.[chapter.chapterId]?.receipt ?? job.planningReceipt ?? {
           usage: {},
           pricing: job.pricingSnapshot,
           calculatedTokenCostUsd: undefined
@@ -178,7 +188,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
             if (sectioned.needsReview) return job;
             const saved = chapterResult(sectioned.candidate, chapter, transformationBase, sectioned.adherence, chapterReceipt, options, job);
             await ensureChapterResultCapacity(options.repository, saved);
-            const checkpointed = recordChapterResult(job, chapter.chapterId, `${job.id}:${chapter.chapterId}:pending`);
+            const checkpointed = recordChapterResult(withoutPlanningReceipt(job), chapter.chapterId, `${job.id}:${chapter.chapterId}:pending`);
             const version = await options.repository.checkpointChapterVersion(
               saved,
               transformationBase.versionId, undefined, true,
@@ -266,7 +276,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
           receipt: chapterReceipt
         };
         await ensureChapterResultCapacity(options.repository, result);
-        const checkpointed = recordChapterResult(job, chapter.chapterId, `${job.id}:${chapter.chapterId}:pending`);
+        const checkpointed = recordChapterResult(withoutPlanningReceipt(job), chapter.chapterId, `${job.id}:${chapter.chapterId}:pending`);
         const version = await options.repository.checkpointChapterVersion(
           result, transformationBase.versionId, undefined, true,
           (created) => {
@@ -974,6 +984,12 @@ function mergeReceipt(current: TransformationReceipt, usage: TokenUsage | undefi
       providerReportedChargeUsd: providerReportedCharge
     }].slice(0, 1000)
   };
+}
+
+function withoutPlanningReceipt(job: RangeJob): RangeJob {
+  const next = { ...job };
+  delete next.planningReceipt;
+  return next;
 }
 
 class SpendingCapExceeded extends Error {}

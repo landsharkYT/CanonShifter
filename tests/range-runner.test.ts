@@ -23,7 +23,10 @@ describe('range runner', () => {
         const system = messages[0]?.content ?? '';
         if (system.includes('compact continuity brief')) {
           calls.push('plan');
-          return { text: JSON.stringify({ continuityBrief: 'Facts.', styleProfile: 'Past tense.' }) };
+          return {
+            text: JSON.stringify({ continuityBrief: 'Facts.', styleProfile: 'Past tense.' }),
+            usage: { promptTokens: 100, completionTokens: 20 }
+          };
         }
         if (system.includes('adherence reviewer')) {
           calls.push('review');
@@ -32,7 +35,7 @@ describe('range runner', () => {
         const chapter = messages[1]?.content.includes('One.') ? '1' : '2';
         calls.push(`transform-${chapter}`);
         onText?.(`<p>Changed ${chapter}.</p>`);
-        return { text: `<p>Changed ${chapter}.</p>` };
+        return { text: `<p>Changed ${chapter}.</p>`, usage: { promptTokens: 50, completionTokens: 10 } };
       }
     };
     const repository = createMemoryStoryDataRepository();
@@ -47,7 +50,18 @@ describe('range runner', () => {
     expect(calls).toEqual(['plan', 'transform-1', 'review', 'transform-2', 'review']);
     expect(completed).toEqual(['1', '2']);
     expect(finished.status).toBe('completed');
-    await expect(repository.resultsForWork('12345')).resolves.toHaveLength(2);
+    const results = await repository.resultsForWork('12345');
+    expect(results).toHaveLength(2);
+    expect(results[0]?.receipt).toMatchObject({
+      usage: { promptTokens: 150, completionTokens: 30 },
+      calls: expect.arrayContaining([
+        { phase: 'chapter-planning', usage: { promptTokens: 100, completionTokens: 20 } },
+        { phase: 'chapter-generation', usage: { promptTokens: 50, completionTokens: 10 } }
+      ])
+    });
+    expect(results[1]?.receipt?.calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({ phase: 'chapter-generation' })
+    ]));
     await expect(repository.rangeJob(job.id)).resolves.toBeUndefined();
   });
 

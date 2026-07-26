@@ -86,6 +86,7 @@ export interface RangeJob {
   continuityBrief?: string;
   styleProfile?: string;
   continuityLedger?: string;
+  planningReceipt?: TransformationReceipt;
   pricingSnapshot?: PricingSnapshot;
   spendingCapUsd?: number;
   accumulatedChargeUsd: number;
