@@ -389,6 +389,32 @@ describe('range runner', () => {
     expect(paused.sectionedChapters?.one?.receipt?.calls?.map(({ phase }) => phase)).toEqual(['chapter-planning', 'section-generation', 'section-generation']);
   });
 
+  it('treats an exact hidden provider cap as truncated when the provider reports stop', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const paragraphs = Array.from({ length: 3 }, (_, index) => `<p>${`Scene ${index + 1} contains enough deliberate words to become its own section. `.repeat(1_800)}</p>`);
+    const largeChapter: ChapteredWorkSnapshot = {
+      workId: 'silent-cap-large', acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{ chapterId: 'one', ordinal: 1, title: 'Large', sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: 'e'.repeat(64), imageCount: 0, segments: paragraphs.map((html) => ({ kind: 'html' as const, html })) }]
+    };
+    const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false });
+    let generation = 0;
+
+    const paused = await runRangeJob(created, {
+      repository, contextLimit: 1_000_000, maximumOutputTokens: 131_072, sectionedGeneration: true,
+      provider: { async complete(messages) {
+        if (messages[0]?.content.includes('chapter transformation planner')) return { text: JSON.stringify({ chapterTransformationPlan: 'Stay consistent.' }), usage: { promptTokens: 10, completionTokens: 2 } };
+        generation += 1;
+        return generation === 2
+          ? { text: '<p>Silently truncated', finishReason: 'stop', usage: { promptTokens: 10, completionTokens: 65_536 } }
+          : { text: `<p>Polished scene ${generation}.</p>`, finishReason: 'stop', usage: { promptTokens: 10, completionTokens: 2 } };
+      } }
+    });
+
+    expect(paused.status).toBe('paused');
+    expect(paused.chapterStates.one).toMatchObject({ status: 'failed', error: 'Section exceeded the provider output limit. Retry with smaller sections.' });
+    expect(paused.sectionedChapters?.one?.checkpoints).toHaveLength(1);
+  });
+
   it('repairs only a concretely failing seam once before assembly', async () => {
     const repository = createMemoryStoryDataRepository();
     const paragraphs = Array.from({ length: 3 }, (_, index) => `<p>Scene ${index + 1} contains enough deliberate words to become its own section.</p>`);

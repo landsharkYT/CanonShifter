@@ -431,7 +431,7 @@ async function generateSectionedChapter(
       const current = readJob();
       writeJob(updateJob(current, { receivedCharacters: raw.length, currentSection: { ordinal: section.ordinal, total: sections.length } }));
     }, { phase: 'section-generation', sectionOrdinal: section.ordinal });
-    if (generated.finishReason === 'length') {
+    if (reachedProviderOutputLimit(generated, maxTokens)) {
       throw new Error('Section exceeded the provider output limit. Retry with smaller sections.');
     }
     const html = requireValidSection(generated.text, section);
@@ -597,6 +597,16 @@ async function generateSectionedChapter(
   job = updateJob(readJob(), { currentSection: undefined });
   writeJob(job);
   return { job, candidate, adherence, receipt: readReceipt(), needsReview: false };
+}
+
+function reachedProviderOutputLimit(result: { finishReason?: string; usage?: TokenUsage }, requestedOutputTokens: number): boolean {
+  if (result.finishReason === 'length') return true;
+  if (result.finishReason !== 'stop') return false;
+  const completionTokens = result.usage?.completionTokens;
+  if (completionTokens === undefined) return false;
+  if (completionTokens >= requestedOutputTokens) return true;
+  return completionTokens >= 4_096
+    && Number.isInteger(Math.log2(completionTokens));
 }
 
 function chapterTransformationPlanRequest(job: RangeJob, chapter: ChapterSnapshot, sections: TransformationSection[]): ChatMessage[] {
