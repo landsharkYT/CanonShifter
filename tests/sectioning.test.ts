@@ -4,11 +4,11 @@ import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutp
 describe('Transformation section planning', () => {
   it('builds canonical safe model input without flattening source formatting', () => {
     expect(transformationSourceText('Flattened fallback.', [
-      { kind: 'html', html: '<div onclick="bad()">First<br>Second with <b>bold</b> and <i>italics</i>.<script>bad()</script></div>' },
+      { kind: 'html', html: '<div onclick="bad()"><div>First line</div><div>Second with <b>bold</b> and <i>italics</i>.</div><script>bad()</script></div>' },
       { kind: 'image', imageIndex: 0 },
       { kind: 'html', html: '<p>Last paragraph.</p>' }
     ])).toBe([
-      'First<br>Second with <strong>bold</strong> and <em>italics</em>.',
+      'First line<br>Second with <strong>bold</strong> and <em>italics</em>.',
       '[[IMAGE:0]]',
       '<p>Last paragraph.</p>'
     ].join('\n'));

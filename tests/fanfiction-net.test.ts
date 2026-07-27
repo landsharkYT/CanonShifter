@@ -18,7 +18,7 @@ describe('FanFiction.net desktop Page adapter', () => {
             <option value="2" selected>2. Chapter 2</option>
             <option value="3">3. Departure</option>
           </select>
-          <div id="storytext"><p>Second chapter source prose.</p><p><b>Strong</b> and <i>emphasized</i>.</p></div>
+          <div id="storytext"><p>Second chapter source prose.</p><p><b>Strong</b> and <i>emphasized</i>.</p><div><b><div>Wanna put my lips</div><div>All over you</div></b></div></div>
         </div>
       </body></html>
     `, 'text/html');
@@ -36,7 +36,7 @@ describe('FanFiction.net desktop Page adapter', () => {
       currentChapterId: '2',
       workTitle: 'Synthetic Story',
       entireWork: false,
-      sourceText: 'Second chapter source prose.\nStrong and emphasized.',
+      sourceText: 'Second chapter source prose.\nStrong and emphasized.\nWanna put my lipsAll over you',
       tagContext: {
         groups: [
           { label: 'Category', values: ['Synthetic World'] },
@@ -51,8 +51,12 @@ describe('FanFiction.net desktop Page adapter', () => {
     });
     if (extraction.status !== 'eligible') throw new Error('Expected eligible fixture.');
     expect(extraction.chapters).toEqual([
-      expect.objectContaining({ chapterId: '2', ordinal: 2, title: 'Chapter 2', sourceText: 'Second chapter source prose.\nStrong and emphasized.' })
+      expect.objectContaining({ chapterId: '2', ordinal: 2, title: 'Chapter 2', sourceText: 'Second chapter source prose.\nStrong and emphasized.\nWanna put my lipsAll over you' })
     ]);
+    expect(extraction.segments).toContainEqual({
+      kind: 'html',
+      html: '<strong>Wanna put my lips<br>All over you</strong>'
+    });
     expect(extraction.exportSnapshot?.metadata).toMatchObject({
       title: 'Synthetic Story',
       authors: ['Synthetic Author'],

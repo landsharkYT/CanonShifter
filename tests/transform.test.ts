@@ -22,6 +22,14 @@ describe('transformation service', () => {
     expect(sanitizeTransformedHtml(safe)).toBe(safe);
   });
 
+  it('preserves unsupported block boundaries instead of joining adjacent words', () => {
+    expect(sanitizeTransformedHtml(
+      '<strong><div>Wanna put my lips</div><div>All over you</div><section><div>So sweet</div><div>So very wet</div></section></strong>'
+    )).toBe('<strong>Wanna put my lips<br>All over you<br>So sweet<br>So very wet</strong>');
+    expect(sanitizeTransformedHtml('<div>Inline <span>wrappers stay</span> together.</div>'))
+      .toBe('Inline wrappers stay together.');
+  });
+
   it('rejects a blank response before page application', () => {
     expect(validateTransformation('   ')).toEqual({ ok: false, reason: 'empty-output' });
   });

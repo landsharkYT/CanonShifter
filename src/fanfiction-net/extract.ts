@@ -411,6 +411,7 @@ function safeStoryClone(story: HTMLElement): HTMLElement {
 
 function appendSafeNode(node: Node, parent: HTMLElement): void {
   if (node.nodeType === Node.TEXT_NODE) {
+    if (node.textContent?.trim() && followsBlockBoundary(node)) appendHardBoundary(parent);
     parent.append(node.textContent ?? '');
     return;
   }
@@ -418,12 +419,31 @@ function appendSafeNode(node: Node, parent: HTMLElement): void {
   if (node.matches('script, style, iframe, object, embed, svg, math, img')) return;
   const tag = ({ P: 'p', BR: 'br', B: 'strong', STRONG: 'strong', I: 'em', EM: 'em', H1: 'h1', H2: 'h2', H3: 'h3', H4: 'h4', H5: 'h5', H6: 'h6', BLOCKQUOTE: 'blockquote', HR: 'hr' } as const)[node.tagName];
   if (!tag) {
+    if (isBlockBoundary(node)) appendHardBoundary(parent);
+    else if (followsBlockBoundary(node)) appendHardBoundary(parent);
     for (const child of [...node.childNodes]) appendSafeNode(child, parent);
     return;
   }
   const safe = parent.ownerDocument.createElement(tag);
   for (const child of [...node.childNodes]) appendSafeNode(child, safe);
   parent.append(safe);
+}
+
+function isBlockBoundary(node: Element): boolean {
+  return ['ADDRESS', 'ARTICLE', 'ASIDE', 'DD', 'DIV', 'DL', 'DT', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'HEADER', 'LI', 'MAIN', 'NAV', 'OL', 'PRE', 'SECTION', 'TABLE', 'TBODY', 'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL'].includes(node.tagName);
+}
+
+function followsBlockBoundary(node: Node): boolean {
+  let previous = node.previousSibling;
+  while (previous?.nodeType === Node.TEXT_NODE && !previous.textContent?.trim()) previous = previous.previousSibling;
+  return previous instanceof Element && isBlockBoundary(previous);
+}
+
+function appendHardBoundary(parent: HTMLElement): void {
+  const previous = [...parent.childNodes].reverse().find((node) => node.nodeType !== Node.TEXT_NODE || Boolean(node.textContent?.trim()));
+  if (!previous) return;
+  if (previous instanceof Element && previous.matches('p, br, h1, h2, h3, h4, h5, h6, blockquote, hr')) return;
+  parent.append(parent.ownerDocument.createElement('br'));
 }
 
 function languageCode(value: string): string {

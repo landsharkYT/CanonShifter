@@ -38,6 +38,10 @@ export const MAX_LENGTH_PERCENT = 200;
 
 const ALLOWED_TAGS = new Set(['P', 'BR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'EM', 'STRONG', 'BLOCKQUOTE', 'HR']);
 const DROP_CONTENT_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH']);
+const BLOCK_BOUNDARY_TAGS = new Set([
+  'ADDRESS', 'ARTICLE', 'ASIDE', 'DD', 'DIV', 'DL', 'DT', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'HEADER',
+  'LI', 'MAIN', 'NAV', 'OL', 'PRE', 'SECTION', 'TABLE', 'TBODY', 'TD', 'TFOOT', 'TH', 'THEAD', 'TR', 'UL'
+]);
 
 export function buildTransformationRequest(input: {
   instruction: string;
@@ -236,6 +240,7 @@ export function sanitizeTransformedHtml(rawHtml: string): string {
 
 function appendSafeNode(document: Document, target: HTMLElement, node: Node): void {
   if (node.nodeType === Node.TEXT_NODE) {
+    if (node.textContent?.trim() && followsBlockBoundary(node)) appendHardBoundary(document, target);
     target.append(document.createTextNode(node.textContent ?? ''));
     return;
   }
@@ -245,6 +250,8 @@ function appendSafeNode(document: Document, target: HTMLElement, node: Node): vo
   const tagName = element.tagName.toUpperCase();
   if (DROP_CONTENT_TAGS.has(tagName) || element.namespaceURI !== 'http://www.w3.org/1999/xhtml') return;
   if (!ALLOWED_TAGS.has(tagName)) {
+    if (BLOCK_BOUNDARY_TAGS.has(tagName)) appendHardBoundary(document, target);
+    else if (followsBlockBoundary(node)) appendHardBoundary(document, target);
     for (const child of [...element.childNodes]) appendSafeNode(document, target, child);
     return;
   }
@@ -252,6 +259,19 @@ function appendSafeNode(document: Document, target: HTMLElement, node: Node): vo
   const safe = document.createElement(tagName.toLowerCase());
   for (const child of [...element.childNodes]) appendSafeNode(document, safe, child);
   target.append(safe);
+}
+
+function followsBlockBoundary(node: Node): boolean {
+  let previous = node.previousSibling;
+  while (previous?.nodeType === Node.TEXT_NODE && !previous.textContent?.trim()) previous = previous.previousSibling;
+  return previous instanceof Element && BLOCK_BOUNDARY_TAGS.has(previous.tagName.toUpperCase());
+}
+
+function appendHardBoundary(document: Document, target: HTMLElement): void {
+  const previous = [...target.childNodes].reverse().find((node) => node.nodeType !== Node.TEXT_NODE || Boolean(node.textContent?.trim()));
+  if (!previous) return;
+  if (previous instanceof Element && ['P', 'BR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'HR'].includes(previous.tagName.toUpperCase())) return;
+  target.append(document.createElement('br'));
 }
 
 function serializeSafeNode(node: Node): string {
