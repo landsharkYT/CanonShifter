@@ -1,4 +1,5 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
+import { browser } from 'wxt/browser';
 import { runContentReader } from '../src/adapters/run-content-reader';
 import { acquireFanFictionWork, extractFanFictionPage } from '../src/fanfiction-net/extract';
 
@@ -6,6 +7,9 @@ export default defineContentScript({
   matches: ['https://www.fanfiction.net/s/*'],
   registration: 'runtime',
   main: async (ctx) => {
+    const access = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' })
+      .catch(() => ({ enabled: true })) as { enabled?: boolean };
+    if (access.enabled === false) return;
     const extraction = await extractFanFictionPage(document, location.href);
     const story = document.querySelector<HTMLElement>('#storytext');
     let acquisitionController: AbortController | undefined;

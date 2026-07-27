@@ -33,6 +33,7 @@ const browserMock = vi.hoisted(() => {
       sendMessage: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      reload: vi.fn().mockResolvedValue(undefined),
       onRemoved: { addListener: vi.fn() },
       onUpdated: { addListener: vi.fn() }
     }
@@ -50,6 +51,7 @@ describe('background provider access', () => {
     browserMock.values.clear();
     browserMock.tabs.query.mockResolvedValue([]);
     browserMock.tabs.sendMessage.mockResolvedValue(undefined);
+    browserMock.tabs.reload.mockResolvedValue(undefined);
     browserMock.action.openPopup.mockResolvedValue(undefined);
     browserMock.permissions.contains.mockResolvedValue(true);
     browserMock.permissions.request.mockResolvedValue(true);
@@ -658,5 +660,31 @@ describe('background provider access', () => {
       701,
       expect.objectContaining({ type: 'forget-saved' })
     );
+  });
+
+  it('keeps AO3 manifest access while toggling its source-level enabled state', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await expect(listener?.({ type: 'get-source-access', sourceId: 'ao3' })).resolves.toMatchObject({
+      granted: true,
+      enabled: true
+    });
+
+    await listener?.({ type: 'revoke-source-access', sourceId: 'ao3' });
+    await expect(listener?.({ type: 'get-source-access', sourceId: 'ao3' })).resolves.toMatchObject({
+      granted: true,
+      enabled: false
+    });
+    expect(browserMock.permissions.remove).not.toHaveBeenCalledWith({
+      origins: ['https://archiveofourown.org/*']
+    });
+
+    browserMock.tabs.query.mockResolvedValue([{ id: 81 }]);
+    await listener?.({ type: 'enable-source-access', sourceId: 'ao3' });
+    expect(browserMock.tabs.reload).toHaveBeenCalledWith(81);
+    await expect(listener?.({ type: 'get-source-access', sourceId: 'ao3' })).resolves.toMatchObject({
+      granted: true,
+      enabled: true
+    });
   });
 });

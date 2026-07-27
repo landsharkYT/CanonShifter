@@ -20,16 +20,20 @@ const models = shallowRef<ProviderModel[]>([]);
 const diagnostics = shallowRef<DiagnosticRecord[]>([]);
 const catalogVerified = ref(false);
 const providerConfigured = ref(false);
-const fanFictionAccess = ref<{ granted: boolean; active: boolean }>({ granted: false, active: false });
+type SourceState = { granted: boolean; enabled: boolean; active: boolean };
+const ao3Access = ref<SourceState>({ granted: true, enabled: true, active: false });
+const fanFictionAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
+const activeMenu = ref<'sources' | 'settings'>('settings');
 const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: string; bytes: number; chapters: number }> }>({ totalBytes: 0, works: [] });
 
 onMounted(async () => {
-  const [preferences, retainedDiagnostics, storage, savedProfile, sourceAccess] = await Promise.all([
+  const [preferences, retainedDiagnostics, storage, savedProfile, ao3SourceAccess, fanFictionSourceAccess] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean }>,
     browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
     browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>,
     browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>,
-    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }) as Promise<{ granted: boolean; active?: boolean }>
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'ao3' }) as Promise<Partial<SourceState>>,
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }) as Promise<Partial<SourceState>>
   ]);
   acknowledged.value = preferences.onboarded;
   diagnostics.value = retainedDiagnostics;
@@ -37,23 +41,67 @@ onMounted(async () => {
     ? storage
     : { totalBytes: 0, works: [] };
   providerConfigured.value = savedProfile?.configured === true;
-  fanFictionAccess.value = { granted: sourceAccess?.granted === true, active: sourceAccess?.active === true };
+  ao3Access.value = {
+    granted: true,
+    enabled: ao3SourceAccess?.enabled !== false,
+    active: ao3SourceAccess?.active === true
+  };
+  fanFictionAccess.value = {
+    granted: fanFictionSourceAccess?.granted === true,
+    enabled: fanFictionSourceAccess?.enabled === true,
+    active: fanFictionSourceAccess?.active === true
+  };
   if (savedProfile?.contextProfile) contextProfile.value = savedProfile.contextProfile;
 });
 
 async function enableFanFictionNet(): Promise<void> {
-  const result = await browser.runtime.sendMessage({
-    type: 'enable-source-access', sourceId: 'fanfiction-net'
-  }) as { granted: boolean };
-  fanFictionAccess.value = { granted: result.granted, active: false };
-  message.value = result.granted ? 'FanFiction.net access enabled.' : 'FanFiction.net access was not granted.';
+  try {
+    const permission = { origins: ['https://www.fanfiction.net/*'] };
+    const granted = await browser.permissions.contains(permission)
+      || await browser.permissions.request(permission);
+    if (!granted) {
+      fanFictionAccess.value = { granted: false, enabled: false, active: false };
+      message.value = 'FanFiction.net access was not granted.';
+      return;
+    }
+    await browser.runtime.sendMessage({ type: 'enable-source-access', sourceId: 'fanfiction-net' });
+    fanFictionAccess.value = await readSourceState('fanfiction-net');
+    message.value = fanFictionAccess.value.enabled
+      ? 'FanFiction.net enabled.'
+      : 'FanFiction.net could not be enabled.';
+  } catch (error) {
+    fanFictionAccess.value = await readSourceState('fanfiction-net').catch(() => fanFictionAccess.value);
+    message.value = error instanceof Error ? error.message : 'FanFiction.net could not be enabled.';
+  }
 }
 
 async function revokeFanFictionNet(): Promise<void> {
   if (fanFictionAccess.value.active && !confirm('Stop the active FanFiction.net request and revoke access? Accepted versions and resumable state will remain.')) return;
   await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'fanfiction-net' });
-  fanFictionAccess.value = { granted: false, active: false };
+  fanFictionAccess.value = { granted: false, enabled: false, active: false };
   message.value = 'Source access was removed. Turn it back on to continue.';
+}
+
+async function enableAo3(): Promise<void> {
+  await browser.runtime.sendMessage({ type: 'enable-source-access', sourceId: 'ao3' });
+  ao3Access.value = await readSourceState('ao3');
+  message.value = 'Archive of Our Own enabled.';
+}
+
+async function disableAo3(): Promise<void> {
+  if (ao3Access.value.active && !confirm('Stop the active Archive of Our Own request and disable this Source? Accepted versions and resumable state will remain.')) return;
+  await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'ao3' });
+  ao3Access.value = { granted: true, enabled: false, active: false };
+  message.value = 'Archive of Our Own disabled.';
+}
+
+async function readSourceState(sourceId: 'ao3' | 'fanfiction-net'): Promise<SourceState> {
+  const state = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId }) as Partial<SourceState>;
+  return {
+    granted: sourceId === 'ao3' || state?.granted === true,
+    enabled: state?.enabled === true,
+    active: state?.active === true
+  };
 }
 
 async function saveContextProfile(): Promise<void> {
@@ -139,6 +187,7 @@ function editBaseUrl(): void {
 async function acknowledge(): Promise<void> {
   await browser.runtime.sendMessage({ type: 'acknowledge-onboarding' });
   acknowledged.value = true;
+  activeMenu.value = 'sources';
 }
 
 async function exportBackup(): Promise<void> {
@@ -209,37 +258,51 @@ async function copyDiagnostics(): Promise<void> {
     <h1>CanonShifter settings</h1>
     <p>Story text is sent directly to your configured provider only after you choose Generate. For multi-chapter continuity, this can include selected chapters and causal prior chapters. Provider charges and retention policies apply.</p>
     <p>CanonShifter stores credentials and settings locally, requests larger local extension storage for work-sized chapter results and resumable planning artifacts, does not synchronize credentials, and sends no telemetry. Extension storage is not a dedicated secrets vault.</p>
-    <section aria-labelledby="sources-heading">
-      <h2 id="sources-heading">Sources</h2>
-      <p>FanFiction.net · {{ fanFictionAccess.granted ? 'Enabled' : 'Disabled' }}</p>
-      <button v-if="fanFictionAccess.granted" data-testid="revoke-fanfiction-net" @click="revokeFanFictionNet">Revoke access</button>
-      <button v-else data-testid="enable-fanfiction-net-settings" @click="enableFanFictionNet">Enable FanFiction.net</button>
-    </section>
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
     <template v-if="acknowledged">
-      <h2>Provider</h2>
-      <label>Base URL <input v-model="baseUrl" type="url" required @input="editBaseUrl"></label>
-      <label>API key <input v-model="apiKey" type="password" autocomplete="off" placeholder="Required except for a keyless local provider"></label>
-      <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @input="editModel" @change="selectModel"></label>
-      <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
-      <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
-      <label>Context profile<select v-model="contextProfile" data-testid="context-profile" @change="saveContextProfile"><option value="1m">1M (Default)</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
-      <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
-      <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
-      <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
-      <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>
-      <p role="status" aria-live="polite">{{ message }}</p>
-      <h2>Data</h2>
-      <section aria-labelledby="story-storage-heading"><h3 id="story-storage-heading">Story storage · {{ formatBytes(storyStorage.totalBytes) }}</h3><p v-if="!storyStorage.works.length">No transformed chapter data retained.</p><ul v-else><li v-for="work in storyStorage.works" :key="work.workId"><span>Work {{ work.workId }} · {{ work.chapters }} chapter{{ work.chapters === 1 ? '' : 's' }} · {{ formatBytes(work.bytes) }}</span> <button :data-testid="`delete-story-work-${work.workId}`" @click="deleteStoryWork(work.workId)">Delete work data</button></li></ul></section>
-      <button @click="exportBackup">Export credential-free backup</button>
-      <label>Restore backup <input ref="restoring" type="file" accept=".canonshifter,application/zip,application/json" @change="importBackup"></label>
-      <button @click="clearData">Delete all CanonShifter data</button>
-      <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
+      <nav aria-label="Settings menus">
+        <button data-testid="sources-menu" :aria-current="activeMenu === 'sources' ? 'page' : undefined" @click="activeMenu = 'sources'">Sources</button>
+        <button data-testid="settings-menu" :aria-current="activeMenu === 'settings' ? 'page' : undefined" @click="activeMenu = 'settings'">Provider &amp; data</button>
+      </nav>
+      <section v-if="activeMenu === 'sources'" aria-labelledby="sources-heading">
+        <h2 id="sources-heading">Sources</h2>
+        <div class="source-control">
+          <div><h3>Archive of Our Own</h3><p>Archive of Our Own · {{ ao3Access.enabled ? 'Enabled' : 'Disabled' }}</p><p>Enabled automatically when CanonShifter is installed.</p></div>
+          <button v-if="ao3Access.enabled" data-testid="disable-ao3" @click="disableAo3">Disable AO3</button>
+          <button v-else data-testid="enable-ao3" @click="enableAo3">Enable AO3</button>
+        </div>
+        <div class="source-control">
+          <div><h3>FanFiction.net</h3><p>FanFiction.net · {{ fanFictionAccess.enabled ? 'Enabled' : 'Disabled' }}</p><p>Requires permission to read stories on www.fanfiction.net.</p></div>
+          <button v-if="fanFictionAccess.enabled" data-testid="disable-fanfiction-net" @click="revokeFanFictionNet">Disable FanFiction.net</button>
+          <button v-else data-testid="enable-fanfiction-net-settings" @click="enableFanFictionNet">Enable FanFiction.net</button>
+        </div>
+        <p role="status" aria-live="polite">{{ message }}</p>
+      </section>
+      <template v-else>
+        <h2>Provider</h2>
+        <label>Base URL <input v-model="baseUrl" type="url" required @input="editBaseUrl"></label>
+        <label>API key <input v-model="apiKey" type="password" autocomplete="off" placeholder="Required except for a keyless local provider"></label>
+        <label>Model <input v-model="model" list="models" required placeholder="Choose a NanoGPT model ID" @input="editModel" @change="selectModel"></label>
+        <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
+        <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
+        <label>Context profile<select v-model="contextProfile" data-testid="context-profile" @change="saveContextProfile"><option value="1m">1M (Default)</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
+        <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
+        <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
+        <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
+        <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>
+        <p role="status" aria-live="polite">{{ message }}</p>
+        <h2>Data</h2>
+        <section aria-labelledby="story-storage-heading"><h3 id="story-storage-heading">Story storage · {{ formatBytes(storyStorage.totalBytes) }}</h3><p v-if="!storyStorage.works.length">No transformed chapter data retained.</p><ul v-else><li v-for="work in storyStorage.works" :key="work.workId"><span>Work {{ work.workId }} · {{ work.chapters }} chapter{{ work.chapters === 1 ? '' : 's' }} · {{ formatBytes(work.bytes) }}</span> <button :data-testid="`delete-story-work-${work.workId}`" @click="deleteStoryWork(work.workId)">Delete work data</button></li></ul></section>
+        <button @click="exportBackup">Export credential-free backup</button>
+        <label>Restore backup <input ref="restoring" type="file" accept=".canonshifter,application/zip,application/json" @change="importBackup"></label>
+        <button @click="clearData">Delete all CanonShifter data</button>
+        <button @click="copyDiagnostics">Copy redacted diagnostic report</button>
+      </template>
     </template>
     <p v-else role="status">Acknowledge the disclosure above to unlock provider setup and data controls.</p>
   </main>
 </template>
 
 <style>
-body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; }
+body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } nav { display: flex; gap: .5rem; border-bottom: 1px solid #c9bdb2; padding-bottom: .65rem; } nav button[aria-current="page"] { background: #3b302a; color: #fff; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; } .source-control { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .8rem 0; border-top: 1px solid #ddd1c7; } .source-control:first-of-type { border-top: 0; } .source-control h3, .source-control p { margin: .2rem 0; }
 </style>

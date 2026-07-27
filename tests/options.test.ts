@@ -17,9 +17,13 @@ describe('settings security controls', () => {
       if (message.type === 'get-diagnostics') return [];
       if (message.type === 'get-story-storage') return { totalBytes: 1536, works: [{ workId: '12345', bytes: 1024, chapters: 2 }] };
       if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
-      if (message.type === 'get-source-access') return { granted: true, active: false };
+      if (message.type === 'get-source-access') return {
+        granted: true, enabled: true, active: false
+      };
       return { ok: true };
     });
+    browserMock.permissions.contains.mockResolvedValue(false);
+    browserMock.permissions.request.mockResolvedValue(true);
   });
 
   it('explains work-sized local storage and lets the reader delete one retained work', async () => {
@@ -38,16 +42,79 @@ describe('settings security controls', () => {
   it('shows optional Source access and revokes it without deleting retained data', async () => {
     const wrapper = mount(App);
     await flushPromises();
+    await wrapper.get('[data-testid="sources-menu"]').trigger('click');
 
     expect(wrapper.text()).toContain('FanFiction.net');
     expect(wrapper.text()).toContain('Enabled');
-    await wrapper.get('[data-testid="revoke-fanfiction-net"]').trigger('click');
+    await wrapper.get('[data-testid="disable-fanfiction-net"]').trigger('click');
     await flushPromises();
 
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'revoke-source-access', sourceId: 'fanfiction-net'
     });
     expect(wrapper.text()).toContain('Source access was removed. Turn it back on to continue.');
+  });
+
+  it('hides all Source controls until the disclosure is acknowledged', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: false };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') return { granted: message.sourceId === 'ao3', enabled: message.sourceId === 'ao3', active: false };
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.find('[data-testid="sources-menu"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain('Enable FanFiction.net');
+    expect(wrapper.text()).not.toContain('Disable AO3');
+
+    await wrapper.findAll('button').find((button) => button.text() === 'I understand')?.trigger('click');
+    await flushPromises();
+    expect(wrapper.find('[data-testid="sources-menu"]').exists()).toBe(true);
+  });
+
+  it('requests FFN permission in the click gesture and refreshes the actual enabled state', async () => {
+    let enabled = false;
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') return message.sourceId === 'ao3'
+        ? { granted: true, enabled: true, active: false }
+        : { granted: enabled, enabled, active: false };
+      if (message.type === 'enable-source-access') {
+        enabled = true;
+        return { granted: true, enabled: true };
+      }
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="sources-menu"]').trigger('click');
+    await wrapper.get('[data-testid="enable-fanfiction-net-settings"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://www.fanfiction.net/*'] });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'enable-source-access', sourceId: 'fanfiction-net' });
+    expect(wrapper.text()).toContain('FanFiction.net · Enabled');
+    expect(wrapper.find('[data-testid="disable-fanfiction-net"]').exists()).toBe(true);
+  });
+
+  it('shows AO3 in the Sources menu as enabled by default and allows disabling it', async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="sources-menu"]').trigger('click');
+
+    expect(wrapper.text()).toContain('Archive of Our Own · Enabled');
+    await wrapper.get('[data-testid="disable-ao3"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'revoke-source-access', sourceId: 'ao3' });
+    expect(wrapper.text()).toContain('Archive of Our Own · Disabled');
   });
 
   afterEach(() => vi.unstubAllGlobals());

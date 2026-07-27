@@ -8,6 +8,7 @@ const browserMock = vi.hoisted(() => ({
     sendMessage: vi.fn(),
     reload: vi.fn()
   },
+  permissions: { contains: vi.fn(), request: vi.fn() },
   runtime: { sendMessage: vi.fn() }
 }));
 
@@ -114,6 +115,8 @@ describe('reader popup', () => {
       }
     };
     let enabled = false;
+    browserMock.permissions.contains.mockResolvedValue(false);
+    browserMock.permissions.request.mockResolvedValue(true);
     browserMock.tabs.query.mockResolvedValue([{ id: 17, url: 'https://www.fanfiction.net/s/9001/2/Synthetic-Story' }]);
     browserMock.tabs.sendMessage.mockImplementation(async () => {
       if (!enabled) throw new Error('Could not establish connection');
@@ -136,6 +139,7 @@ describe('reader popup', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: 17
     });
+    expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://www.fanfiction.net/*'] });
     expect(wrapper.text()).toContain('Transformation instruction');
     expect(wrapper.get('[data-testid="tag-context-control"]').text()).toContain('Include story details in context');
   });

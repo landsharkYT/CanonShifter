@@ -46,6 +46,22 @@ describe('AO3 reader messaging', () => {
     });
   });
 
+  it('does not extract or restore AO3 when its source-level control is disabled', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: true, enabled: false };
+      throw new Error(`Unexpected message: ${message.type}`);
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+
+    await expect(listener?.({ type: 'page-info' })).resolves.toEqual({
+      extraction: { status: 'ineligible', reason: 'source-disabled' },
+      state: 'Source'
+    });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
   it('clears progress on source restoration and keeps in-page toggle state synchronized', async () => {
     await contentScript.main?.({ onInvalidated: vi.fn() } as never);
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as

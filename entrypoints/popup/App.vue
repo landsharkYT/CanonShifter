@@ -283,10 +283,23 @@ async function reloadAo3Page(): Promise<void> {
 
 async function enableFanFictionNet(): Promise<void> {
   if (!tabId.value) return;
+  let granted = false;
+  try {
+    const permission = { origins: ['https://www.fanfiction.net/*'] };
+    granted = await browser.permissions.contains(permission)
+      || await browser.permissions.request(permission);
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'FanFiction.net access could not be requested.';
+    return;
+  }
+  if (!granted) {
+    error.value = 'FanFiction.net access was not granted.';
+    return;
+  }
   const result = await browser.runtime.sendMessage({
     type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: tabId.value
-  }) as { granted: boolean };
-  if (!result.granted) {
+  }) as { granted: boolean; enabled?: boolean };
+  if (!result.granted || result.enabled === false) {
     error.value = 'FanFiction.net access was not granted.';
     return;
   }

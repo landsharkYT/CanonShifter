@@ -117,21 +117,32 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     }
     case 'get-source-access': {
       const state = await sourceAccess.state(message.sourceId);
-      const prefix = `${message.sourceId}:`;
       return {
         ...state,
-        active: Boolean(active?.generation.session.workId.startsWith(prefix) || activeRange?.job.workId.startsWith(prefix))
+        active: Boolean(
+          active && workBelongsToSource(active.generation.session.workId, message.sourceId)
+          || activeRange && workBelongsToSource(activeRange.job.workId, message.sourceId)
+        )
       };
     }
-    case 'enable-source-access': return sourceAccess.enable(message.sourceId, message.tabId);
+    case 'enable-source-access': {
+      const result = await sourceAccess.enable(message.sourceId, message.tabId);
+      const manifest = sourceManifest(message.sourceId);
+      if (result.enabled && manifest) {
+        const tabs = await browser.tabs.query({ url: manifest.permissionPatterns });
+        await Promise.all(tabs.flatMap(({ id }) => id === undefined || id === message.tabId
+          ? []
+          : [browser.tabs.reload(id).catch(() => undefined)]));
+      }
+      return result;
+    }
     case 'revoke-source-access': {
       const manifest = sourceManifest(message.sourceId);
-      if (!manifest || manifest.required) throw new Error('That Source does not use optional access.');
-      const prefix = `${message.sourceId}:`;
-      if (active?.generation.session.workId.startsWith(prefix)) {
+      if (!manifest) throw new Error('That Source is not compiled into this release.');
+      if (active && workBelongsToSource(active.generation.session.workId, message.sourceId)) {
         active.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
       }
-      if (activeRange?.job.workId.startsWith(prefix)) {
+      if (activeRange && workBelongsToSource(activeRange.job.workId, message.sourceId)) {
         activeRange.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
       }
       const tabs = await browser.tabs.query({ url: manifest.permissionPatterns });
@@ -1199,6 +1210,12 @@ function messageWorkId(message: RuntimeMessage): string | undefined {
   if (message.type === 'range-job-updated') return message.job.workId;
   if (message.type === 'apply-generation') return message.session.workId;
   return undefined;
+}
+
+function workBelongsToSource(workId: string, sourceId: string): boolean {
+  return sourceId === 'ao3'
+    ? /^\d{1,32}$/u.test(workId)
+    : workId.startsWith(`${sourceId}:`);
 }
 
 async function rebuildPageRegistrations(): Promise<void> {

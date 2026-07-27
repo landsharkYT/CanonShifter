@@ -1,4 +1,5 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
+import { browser } from 'wxt/browser';
 import { acquireAo3EntireWork, extractAo3Work, toChapteredWorkSnapshot } from '../src/ao3/extract';
 import { runContentReader } from '../src/adapters/run-content-reader';
 
@@ -12,6 +13,18 @@ export default defineContentScript({
     ...(localFixturesEnabled ? ['http://127.0.0.1/works/*'] : [])
   ],
   main: async (ctx) => {
+    const access = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'ao3' })
+      .catch(() => ({ enabled: true })) as { enabled?: boolean };
+    if (access.enabled === false) {
+      await runContentReader({
+        ctx,
+        extraction: { status: 'ineligible', reason: 'source-disabled' },
+        story: null,
+        async prepareRangeSnapshot() { throw new Error('Archive of Our Own is disabled.'); },
+        async prepareExportSnapshot() { throw new Error('Archive of Our Own is disabled.'); }
+      });
+      return;
+    }
     const extraction = await extractAo3Work(
       document,
       location.href,
