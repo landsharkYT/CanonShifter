@@ -286,8 +286,7 @@ async function enableFanFictionNet(): Promise<void> {
   let granted = false;
   try {
     const permission = { origins: ['https://www.fanfiction.net/*'] };
-    granted = await browser.permissions.contains(permission)
-      || await browser.permissions.request(permission);
+    granted = await browser.permissions.request(permission);
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'FanFiction.net access could not be requested.';
     return;

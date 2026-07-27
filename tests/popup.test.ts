@@ -140,6 +140,7 @@ describe('reader popup', () => {
       type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: 17
     });
     expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://www.fanfiction.net/*'] });
+    expect(browserMock.permissions.contains).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('Transformation instruction');
     expect(wrapper.get('[data-testid="tag-context-control"]').text()).toContain('Include story details in context');
   });

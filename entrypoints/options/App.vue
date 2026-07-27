@@ -57,8 +57,7 @@ onMounted(async () => {
 async function enableFanFictionNet(): Promise<void> {
   try {
     const permission = { origins: ['https://www.fanfiction.net/*'] };
-    const granted = await browser.permissions.contains(permission)
-      || await browser.permissions.request(permission);
+    const granted = await browser.permissions.request(permission);
     if (!granted) {
       fanFictionAccess.value = { granted: false, enabled: false, active: false };
       message.value = 'FanFiction.net access was not granted.';

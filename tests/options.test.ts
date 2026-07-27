@@ -99,6 +99,7 @@ describe('settings security controls', () => {
     await flushPromises();
 
     expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://www.fanfiction.net/*'] });
+    expect(browserMock.permissions.contains).not.toHaveBeenCalled();
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'enable-source-access', sourceId: 'fanfiction-net' });
     expect(wrapper.text()).toContain('FanFiction.net · Enabled');
     expect(wrapper.find('[data-testid="disable-fanfiction-net"]').exists()).toBe(true);
