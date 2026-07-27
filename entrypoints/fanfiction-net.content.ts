@@ -32,6 +32,7 @@ export default defineContentScript({
       ctx,
       extraction,
       story,
+      visibleChapterId: () => extraction.status === 'eligible' ? extraction.currentChapterId : undefined,
       indicatorContainer: document.querySelector<HTMLElement>('#content_wrapper_inner'),
       chapterAnchor(chapterId) {
         if (extraction.status !== 'eligible' || chapterId !== extraction.currentChapterId) return {};

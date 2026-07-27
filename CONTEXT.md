@@ -60,6 +60,18 @@ _Avoid_: Transformation enabled, saved view, Show source setting
 The retained per-chapter choice of Source or one fresh chapter version used for future visits, transformed presentation, and as that chapter's transformation base. An accepted new version becomes the selection atomically; if unexpected concurrent checkpoints succeed, the last committed checkpoint becomes selected without discarding either version.
 _Avoid_: Page presentation, latest version, transformation enabled
 
+**Word-count comparison**:
+A reader-visible comparison between a chapter's Source text and its visible Transformed text, including complete Unsaved output. It remains anchored to Source even when the visible version was transformed from another version; Source presentation exposes only the Source count, and a Stale selection has no comparable transformed count.
+_Avoid_: Original-versus-new count, transformation-base count, OG count
+
+**Word-count difference**:
+The relative change from Source word count to visible Transformed-text word count, expressed as a whole percentage: larger, smaller, or the same length.
+_Avoid_: Growth score, length quality, token difference
+
+**Visible chapter**:
+The chapter containing the reading viewport's center line. A single-chapter page has one Visible chapter; on an Entire Work page it changes as the reader scrolls and remains the prior chapter while the center crosses inter-chapter space.
+_Avoid_: First chapter, current URL chapter, selected range chapter
+
 **Version history**:
 The storage-bounded, work-wide collection of immutable chapter versions and their lineage, retained until explicit deletion without a fixed version-count limit or silent eviction. Its dedicated reading surface permits exactly one Source or version selection per chapter and becomes available when any chapter in the work has multiple versions.
 _Avoid_: Work revision, provider chat history, undo buffer

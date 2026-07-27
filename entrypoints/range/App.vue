@@ -20,6 +20,7 @@ import {
   type TransformationGuardrails
 } from '../../src/transformation/service';
 import { TRANSFORMATION_PRESETS, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
+import { chapterWordCountComparison, wordCountDifferenceLabel } from '../../src/word-count';
 
 interface WorkspaceState {
   snapshot: ChapteredWorkSnapshot;
@@ -97,6 +98,24 @@ const branchCount = computed(() => selected.value.filter((chapter) => {
   const base = workspace.value?.results?.find(({ chapterId, sourceFingerprint }) => chapterId === chapter.chapterId && sourceFingerprint === chapter.fingerprint) as { versionId?: string } | undefined;
   return !base?.versionId || versions.some(({ parentVersionId }) => parentVersionId === base.versionId);
 }).length);
+const chapterWordCountRows = computed(() => chapters.value.map((chapter) => {
+  const retained = workspace.value?.results.find((result) => result.chapterId === chapter.chapterId);
+  const fresh = retained?.sourceFingerprint === chapter.fingerprint ? retained : undefined;
+  const rangeStatus = job.value?.chapterStates[chapter.chapterId]?.status;
+  const activeStatus = rangeStatus && !['source', 'transformed'].includes(rangeStatus) ? rangeStatus : undefined;
+  const status = activeStatus
+    ?? (retained && !fresh
+      ? 'stale'
+      : rangeStatus === 'transformed' || fresh
+        ? 'transformed'
+        : 'source');
+  return {
+    chapter,
+    retained,
+    comparison: chapterWordCountComparison(chapter.sourceText, fresh?.transformedHtml),
+    status
+  };
+}));
 const guardrails = computed<TransformationGuardrails>(() => ({
   length: { aiChoice: aiChoice.value, minPercent: minPercent.value, maxPercent: maxPercent.value },
   dialogue: dialogue.value,
@@ -303,8 +322,22 @@ onMounted(async () => {
 
 onUnmounted(() => { browser.runtime.onMessage.removeListener(onMessage); if (clock) clearInterval(clock); });
 
-function onMessage(message: RuntimeMessage): void {
-  if (message.type === 'range-job-updated' && message.job.workId === workspace.value?.snapshot.workId) job.value = message.job;
+async function onMessage(message: RuntimeMessage): Promise<void> {
+  if (message.type !== 'range-job-updated' || message.job.workId !== workspace.value?.snapshot.workId) return;
+  const missingCheckpoint = Object.values(message.job.chapterStates).some((state) =>
+    state.status === 'transformed'
+    && !workspace.value?.results.some((result) => 'versionId' in result && result.versionId === state.resultId)
+  );
+  job.value = message.job;
+  if (!missingCheckpoint || !workspace.value) return;
+  const refreshed = await browser.runtime.sendMessage({ type: 'get-range-workspace-state' }) as WorkspaceState | undefined;
+  if (refreshed?.snapshot.workId !== workspace.value.snapshot.workId) return;
+  workspace.value = {
+    ...workspace.value,
+    results: refreshed.results,
+    versions: refreshed.versions,
+    selections: refreshed.selections
+  };
 }
 
 function keepRangeOrdered(changed: 'start' | 'end'): void {
@@ -446,6 +479,10 @@ async function deleteSelectedResults(): Promise<void> {
 
 function formatUsd(value: number): string { return value < .01 ? `$${value.toFixed(6)}` : `$${value.toFixed(2)}`; }
 function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KiB` : `${(value / (1024 * 1024)).toFixed(2)} MiB`; }
+function formatChapterStatus(value: string): string {
+  const label = value.replaceAll('-', ' ');
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
 </script>
 
 <template>
@@ -488,11 +525,26 @@ function formatBytes(value: number): string { return value < 1024 * 1024 ? `${(v
       <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><p v-if="needsReview.state.retryFromSection">Issue location: section or seam {{ needsReview.state.retryFromSection }}.</p><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate at issue location</summary><iframe class="preview" sandbox="" :title="`Candidate chapter preview near section ${needsReview.state.retryFromSection ?? 1}`" :srcdoc="reviewPreviewHtml"></iframe></details><p>{{ reviewRetryDisclosure }}</p><div class="review-actions"><button @click="resolveReview('accept')">Accept chapter anyway</button><button @click="resolveReview('retry')">{{ reviewRetryLabel }}</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
       <p v-if="smallerSectionDisclosure">{{ smallerSectionDisclosure }}</p>
       <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : providerReplanRequired ? 'Replan remaining sections' : outputLimitFailure ? 'Retry with smaller sections' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
-      <ol class="chapters"><li v-for="chapter in chapters" :key="chapter.chapterId"><span>{{ chapter.ordinal }}. {{ chapter.title }}</span><span class="chapter-actions"><strong>{{ job?.chapterStates[chapter.chapterId]?.status ?? (workspace.results.some(result => result.chapterId === chapter.chapterId) ? 'transformed' : 'source') }}</strong><button v-if="workspace.results.some(result => result.chapterId === chapter.chapterId)" :data-testid="`delete-chapter-${chapter.chapterId}`" :disabled="frozen" @click="deleteChapterResult(chapter.chapterId)">Delete</button></span></li></ol>
+      <section aria-labelledby="chapter-word-counts-heading">
+        <h2 id="chapter-word-counts-heading">Chapter word counts</h2>
+        <table class="chapter-word-counts">
+          <thead><tr><th scope="col">Chapter</th><th scope="col">Source</th><th scope="col">Reading</th><th scope="col">Difference</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+          <tbody>
+            <tr v-for="row in chapterWordCountRows" :key="row.chapter.chapterId" :data-testid="`chapter-word-count-${row.chapter.chapterId}`">
+              <th scope="row" data-label="Chapter">{{ row.chapter.ordinal }}. {{ row.chapter.title }}</th>
+              <td data-label="Source" data-column="source">{{ row.comparison.sourceWords.toLocaleString() }}</td>
+              <td data-label="Reading" data-column="reading">{{ 'readingWords' in row.comparison ? row.comparison.readingWords.toLocaleString() : '—' }}</td>
+              <td data-label="Difference" data-column="difference"><span v-if="'readingWords' in row.comparison" :data-direction="row.comparison.direction">{{ wordCountDifferenceLabel(row.comparison) }}</span><span v-else>—</span></td>
+              <td data-label="Status" data-column="status"><strong>{{ formatChapterStatus(row.status) }}</strong></td>
+              <td data-label="Actions"><button v-if="row.retained" :data-testid="`delete-chapter-${row.chapter.chapterId}`" :disabled="frozen" @click="deleteChapterResult(row.chapter.chapterId)">Delete</button><span v-else>—</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
     </template>
   </main>
 </template>
 
 <style>
-:global(body) { margin: 0; font: 16px/1.45 system-ui; color: #281f1a; background: #fffaf3; } main { max-width: 860px; margin: auto; padding: 1.5rem; display: grid; gap: 1rem; } header, .actions, .chapters li, .chapter-actions { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } h1, h2, h3, p { margin: 0; } h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-bottom: .65rem; } section { border: 1px solid #c9bdb2; border-radius: .45rem; padding: 1rem; display: grid; gap: .7rem; background: #fff; } label { display: grid; gap: .25rem; } textarea, select, button, input { font: inherit; } textarea, select { box-sizing: border-box; width: 100%; } fieldset { display: grid; gap: .65rem; margin: 0; } fieldset > label:has(input[type=checkbox]) { display: flex; align-items: center; gap: .45rem; } .selects { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .sliders { display: grid; gap: .25rem; } .sliders input { width: 100%; } .muted { opacity: .45; } .primary, .danger { border: 0; border-radius: .35rem; color: white; padding: .65rem 1rem; cursor: pointer; } .primary { background: #7a263a; margin-left: auto; } .danger { background: #571a28; } button:disabled { opacity: .55; cursor: not-allowed; } .error { color: #9b2415; } pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; } .preview { box-sizing: border-box; border: 1px solid #ddd; width: 100%; min-height: 24rem; } .review-actions { display: flex; flex-wrap: wrap; gap: .5rem; } .chapters { margin: 0; padding: 0; list-style: none; border: 1px solid #c9bdb2; } .chapters li { padding: .55rem .75rem; border-bottom: 1px solid #ddd; } .chapters li:last-child { border-bottom: 0; } .chapters strong { text-transform: capitalize; } @media (max-width: 620px) { .selects { grid-template-columns: 1fr; } }
+:global(body) { margin: 0; font: 16px/1.45 system-ui; color: #281f1a; background: #fffaf3; } main { max-width: 860px; margin: auto; padding: 1.5rem; display: grid; gap: 1rem; } header, .actions { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } h1, h2, h3, p { margin: 0; } h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-bottom: .65rem; } section { border: 1px solid #c9bdb2; border-radius: .45rem; padding: 1rem; display: grid; gap: .7rem; background: #fff; } label { display: grid; gap: .25rem; } textarea, select, button, input { font: inherit; } textarea, select { box-sizing: border-box; width: 100%; } fieldset { display: grid; gap: .65rem; margin: 0; } fieldset > label:has(input[type=checkbox]) { display: flex; align-items: center; gap: .45rem; } .selects { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .sliders { display: grid; gap: .25rem; } .sliders input { width: 100%; } .muted { opacity: .45; } .primary, .danger { border: 0; border-radius: .35rem; color: white; padding: .65rem 1rem; cursor: pointer; } .primary { background: #7a263a; margin-left: auto; } .danger { background: #571a28; } button:disabled { opacity: .55; cursor: not-allowed; } .error { color: #9b2415; } pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; } .preview { box-sizing: border-box; border: 1px solid #ddd; width: 100%; min-height: 24rem; } .review-actions { display: flex; flex-wrap: wrap; gap: .5rem; } .chapter-word-counts { width: 100%; border-collapse: collapse; } .chapter-word-counts th, .chapter-word-counts td { padding: .55rem .6rem; border-bottom: 1px solid #ddd; text-align: left; } .chapter-word-counts thead th { border-bottom-color: #9f9185; } .chapter-word-counts td:nth-child(2), .chapter-word-counts td:nth-child(3), .chapter-word-counts td:nth-child(4) { text-align: right; white-space: nowrap; } .chapter-word-counts tbody tr:last-child > * { border-bottom: 0; } .chapter-word-counts [data-direction="larger"] { color: #245f91; } .chapter-word-counts [data-direction="smaller"] { color: #8a5200; } .chapter-word-counts [data-direction="same"] { color: #63584e; } @media (max-width: 620px) { .selects { grid-template-columns: 1fr; } .chapter-word-counts thead { display: none; } .chapter-word-counts, .chapter-word-counts tbody, .chapter-word-counts tr, .chapter-word-counts th, .chapter-word-counts td { display: block; width: auto; } .chapter-word-counts tr { display: grid; grid-template-columns: minmax(7rem, 1fr) 2fr; padding: .6rem 0; border-bottom: 1px solid #ddd; } .chapter-word-counts tr:last-child { border-bottom: 0; } .chapter-word-counts th, .chapter-word-counts td, .chapter-word-counts td:nth-child(2), .chapter-word-counts td:nth-child(3), .chapter-word-counts td:nth-child(4) { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; padding: .2rem 0; border: 0; text-align: left; white-space: normal; } .chapter-word-counts th::before, .chapter-word-counts td::before { content: attr(data-label); font-weight: 600; } }
 </style>

@@ -19,6 +19,7 @@ import { planTransformationSections, sectionOutputTokenBudget, sectionRequestFit
 import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import type { RangeJob } from '../../src/range/service';
 import { tagCount } from '../../src/tag-context';
+import { chapterWordCountComparison, wordCountDifferenceLabel } from '../../src/word-count';
 
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
@@ -75,6 +76,35 @@ const selectedChapterVersion = computed(() => {
 });
 const displayedReceipt = computed(() => selectedChapterVersion.value ?? page.value?.saved);
 const transformationBaseText = computed(() => selectedChapterVersion.value?.transformedHtml ?? extracted.value?.modelText ?? '');
+const visibleChapter = computed(() => {
+  const extraction = extracted.value;
+  if (!extraction) return undefined;
+  const chapterId = page.value?.visibleChapterId ?? extraction.currentChapterId;
+  return extraction.chapters?.find((chapter) => chapter.chapterId === chapterId) ?? {
+    chapterId: extraction.currentChapterId,
+    sourceText: extraction.sourceText,
+    modelText: extraction.modelText,
+    fingerprint: extraction.fingerprint
+  };
+});
+const visibleReadingText = computed(() => {
+  const info = page.value;
+  const chapter = visibleChapter.value;
+  if (!info || !chapter) return undefined;
+  const visibleState = info.visibleChapterState ?? info.state;
+  if (info.presentation === 'Source' || !['Transformed', 'Unsaved'].includes(visibleState)) return undefined;
+  if (visibleState === 'Unsaved' && chapter.chapterId === extracted.value?.currentChapterId) return info.displayHtml;
+  const result = info.chapterResults?.find(({ chapterId, sourceFingerprint }) =>
+    chapterId === chapter.chapterId && sourceFingerprint === chapter.fingerprint
+  );
+  if (result) return result.transformedHtml;
+  if (chapter.chapterId !== extracted.value?.currentChapterId) return undefined;
+  return info.saved?.sourceFingerprint === chapter.fingerprint ? info.saved.transformedHtml : undefined;
+});
+const visibleWordCounts = computed(() => chapterWordCountComparison(
+  visibleChapter.value?.sourceText ?? '',
+  visibleReadingText.value
+));
 const availableTagCount = computed(() => tagCount(extracted.value?.tagContext));
 const tagContextAvailable = computed(() => availableTagCount.value > 0);
 const usesStoryDetails = computed(() => extracted.value?.sourceId === 'fanfiction-net');
@@ -369,6 +399,7 @@ async function refreshGeneration(): Promise<void> {
   session.value = response?.session;
   const retainedRangeJob = await browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId });
   rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
+  if (extracted.value.entireWork) await refreshPage().catch(() => undefined);
   if (session.value?.status === 'completed' && previousStatus !== 'completed') {
     instruction.value = '';
     presetOrigin.value = undefined;
@@ -688,7 +719,17 @@ function usageText(usage: TokenUsage): string {
       <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button>
-      <a href="/options.html" target="_blank">Settings, provider, backups</a>
+      <div class="popup-footer">
+        <a href="/options.html" target="_blank">Settings, provider, backups</a>
+        <p data-testid="word-count-summary" class="word-count-summary">
+          <span>Source {{ visibleWordCounts.sourceWords.toLocaleString() }} {{ visibleWordCounts.sourceWords === 1 ? 'word' : 'words' }}</span>
+          <template v-if="'readingWords' in visibleWordCounts">
+            <span aria-hidden="true">→</span>
+            <span>Reading {{ visibleWordCounts.readingWords.toLocaleString() }} {{ visibleWordCounts.readingWords === 1 ? 'word' : 'words' }}</span>
+            <span class="word-count-difference" :data-direction="visibleWordCounts.direction">{{ wordCountDifferenceLabel(visibleWordCounts) }}</span>
+          </template>
+        </p>
+      </div>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
     <p v-else>Open a supported story.</p>
@@ -698,6 +739,11 @@ function usageText(usage: TokenUsage): string {
 <style>
 :global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
+.popup-footer { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
+.word-count-summary { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem .4rem; margin: 0; color: #63584e; font-size: .85rem; }
+.word-count-difference[data-direction="larger"] { color: #245f91; }
+.word-count-difference[data-direction="smaller"] { color: #8a5200; }
+.word-count-difference[data-direction="same"] { color: #63584e; }
 .range-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .5rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
 .range-summary p { margin: 0; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }

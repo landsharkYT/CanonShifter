@@ -46,6 +46,35 @@ describe('AO3 reader messaging', () => {
     });
   });
 
+  it('reports the chapter at the viewport center as the Visible chapter', async () => {
+    document.body.innerHTML = `
+      <div id="chapters">
+        <div class="chapter" id="chapter-101"><h3 class="title">One</h3><div class="userstuff" role="article"><p>First story.</p></div></div>
+        <div class="chapter" id="chapter-202"><h3 class="title">Two</h3><div class="userstuff" role="article"><p>Second story.</p></div></div>
+      </div>
+    `;
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 600 });
+    const first = document.querySelector<HTMLElement>('#chapter-101')!;
+    const second = document.querySelector<HTMLElement>('#chapter-202')!;
+    let firstTop = -500;
+    let secondTop = 400;
+    vi.spyOn(first, 'getBoundingClientRect').mockImplementation(() => ({ top: firstTop, bottom: firstTop + 500 }) as DOMRect);
+    vi.spyOn(second, 'getBoundingClientRect').mockImplementation(() => ({ top: secondTop, bottom: secondTop + 500 }) as DOMRect);
+
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ visibleChapterId: '202' });
+
+    firstTop = 0;
+    secondTop = 500;
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ visibleChapterId: '101' });
+
+    firstTop = -500;
+    secondTop = 400;
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ visibleChapterId: '101' });
+  });
+
   it('does not extract or restore AO3 when its source-level control is disabled', async () => {
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {
       if (message.type === 'get-source-access') return { granted: true, enabled: false };
@@ -336,5 +365,34 @@ describe('AO3 reader messaging', () => {
     await contentScript.main?.({ onInvalidated: vi.fn() } as never);
 
     expect(document.querySelector('.canonshifter-chapter-status')?.textContent).toBe('CanonShifter: Failed');
+  });
+
+  it('reports unaccepted Range output instead of an older retained Reading state', async () => {
+    const sourceFingerprint = await import('../src/core/identity').then(({ fingerprintSource }) => fingerprintSource(['Story text.']));
+    browserMock.runtime.sendMessage.mockResolvedValue({
+      preferences: { paused: false, notesHidden: false, onboarded: true }, result: { status: 'none' },
+      presentation: 'Transformed', chapterResultsEnabled: true,
+      chapterResults: [{ workId: '12345', chapterId: 'work-12345', sourceFingerprint, transformedHtml: '<p>Older retained reading.</p>' }]
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    await listener?.({
+      type: 'range-job-updated',
+      job: {
+        id: 'failed-job', workId: '12345',
+        snapshot: { workId: '12345', acquiredAt: new Date().toISOString(), chapters: [] },
+        startChapterId: 'work-12345', endChapterId: 'work-12345', instruction: 'Polish.',
+        verifyAdherence: false, contextBasis: 'current-reading', providerOrigin: 'https://provider.example', model: 'model',
+        status: 'failed', phase: 'transforming',
+        chapterStates: { 'work-12345': { status: 'failed', error: 'Provider failed.' } },
+        accumulatedChargeUsd: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      }
+    });
+
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({
+      visibleChapterId: 'work-12345',
+      visibleChapterState: 'Failed'
+    });
   });
 });

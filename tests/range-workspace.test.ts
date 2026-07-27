@@ -97,6 +97,88 @@ describe('Range workspace', () => {
     expect(wrapper.find('[data-testid="delete-chapter-2"]').exists()).toBe(true);
   });
 
+  it('shows Source, fresh Reading, and Stale chapter word-count rows', async () => {
+    const countedChapters = [
+      { ...chapters[0]!, sourceText: 'one two three', modelText: 'one two three' },
+      { ...chapters[1]!, sourceText: 'one two three four', modelText: 'one two three four' },
+      { ...chapters[2]!, sourceText: 'one two', modelText: 'one two' }
+    ];
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters: countedChapters },
+        currentChapterId: '2', sourceTabId: 7,
+        results: [
+          { workId: '12345', chapterId: '2', sourceFingerprint: countedChapters[1]!.fingerprint, transformedHtml: '<p>one two three four five</p>' },
+          { workId: '12345', chapterId: '3', sourceFingerprint: 'stale', transformedHtml: '<p>one two three</p>' }
+        ],
+        versions: [], selections: [],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="chapter-word-count-1"]').text()).toContain('3');
+    expect(wrapper.get('[data-testid="chapter-word-count-1"]').text()).toContain('Source');
+    const fresh = wrapper.get('[data-testid="chapter-word-count-2"]');
+    expect(fresh.text()).toContain('4');
+    expect(fresh.text()).toContain('5');
+    expect(fresh.text()).toContain('25% larger');
+    expect(fresh.find('[data-direction="larger"]').exists()).toBe(true);
+    const stale = wrapper.get('[data-testid="chapter-word-count-3"]');
+    expect(stale.text()).toContain('Stale');
+    expect(stale.text()).not.toContain('50% larger');
+
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: unknown) => unknown) | undefined;
+    await listener?.({
+      type: 'range-job-updated',
+      job: {
+        id: 'old-job', workId: '12345', status: 'completed', phase: 'saving',
+        chapterStates: { '3': { status: 'transformed', resultId: 'old-version' } }
+      }
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="chapter-word-count-3"] [data-column="status"]').text()).toBe('Stale');
+  });
+
+  it('updates a chapter word-count row when its Reading version is checkpointed', async () => {
+    let checkpointed = false;
+    const result = {
+      workId: '12345', chapterId: '2', sourceFingerprint: chapters[1]!.fingerprint,
+      transformedHtml: '<p>Two changed with more words.</p>', versionId: 'version-2'
+    };
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: checkpointed ? [result] : [], versions: [], selections: [],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="chapter-word-count-2"]').text()).not.toContain('Reading');
+
+    checkpointed = true;
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: unknown) => unknown) | undefined;
+    await listener?.({
+      type: 'range-job-updated',
+      job: {
+        id: 'job', workId: '12345', status: 'active', phase: 'saving',
+        chapterStates: { '1': { status: 'source' }, '2': { status: 'transformed', resultId: 'version-2' }, '3': { status: 'source' } }
+      }
+    });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="chapter-word-count-2"] [data-column="reading"]').text()).toBe('5');
+  });
+
   it('opens the shared export workspace', async () => {
     const wrapper = mount(App); await flushPromises();
     await wrapper.findAll('button').find((button) => button.text() === 'Export…')!.trigger('click');

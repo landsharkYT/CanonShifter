@@ -116,6 +116,8 @@ export type RuntimeMessage =
 
 export interface PageInfo {
   extraction: PageExtraction;
+  visibleChapterId?: string;
+  visibleChapterState?: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved' | 'Failed' | 'Needs review' | 'Skipped';
   state: 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved';
   saved?: SavedTransformation;
   displayHtml?: string;

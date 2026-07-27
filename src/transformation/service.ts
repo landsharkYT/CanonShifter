@@ -1,4 +1,5 @@
 import type { TagContext } from '../tag-context';
+import { countStoryWords } from '../word-count';
 
 export interface ChatMessage {
   role: 'system' | 'user';
@@ -84,18 +85,8 @@ export function buildTransformationRequest(input: {
 
 function lengthContract(length: LengthGuardrail, sourceText: string): string {
   if (length.aiChoice) return '';
-  const originalWords = approximateWordCount(sourceText);
+  const originalWords = countStoryWords(sourceText);
   return `Keep the transformed story between ${length.minPercent}% and ${length.maxPercent}% of the original word count: approximately ${Math.floor(originalWords * length.minPercent / 100)} to ${Math.ceil(originalWords * length.maxPercent / 100)} words from an original ${originalWords}.`;
-}
-
-function approximateWordCount(sourceText: string): number {
-  const words = sourceText
-    .replace(/<[^>]*>/gu, ' ')
-    .replace(/\[\[IMAGE:\d+\]\]/gu, ' ')
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  return words.length;
 }
 
 function dialogueContract(dialogue: DialogueGuardrail): string {
@@ -214,8 +205,8 @@ export function validateGuardedTransformation(
   if (!validated.ok) return validated;
   const length = normalizeTransformationGuardrails(guardrails).length;
   if (!length.aiChoice) {
-    const sourceWords = approximateWordCount(sourceText);
-    const outputWords = approximateWordCount(validated.html);
+    const sourceWords = countStoryWords(sourceText);
+    const outputWords = countStoryWords(validated.html);
     const minimum = Math.floor(sourceWords * length.minPercent / 100);
     const maximum = Math.ceil(sourceWords * length.maxPercent / 100);
     if (outputWords < minimum || outputWords > maximum) return { ok: false, reason: 'length-out-of-bounds' };

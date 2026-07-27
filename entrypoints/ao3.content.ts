@@ -30,11 +30,15 @@ export default defineContentScript({
       location.href,
       localFixturesEnabled ? ['archiveofourown.org', '127.0.0.1'] : undefined
     );
+    const visibleChapterId = extraction.status === 'eligible'
+      ? trackVisibleAo3Chapter(document, extraction.currentChapterId, extraction.chapters.map(({ chapterId }) => chapterId))
+      : () => undefined;
     const story = document.querySelector<HTMLElement>('#chapters .userstuff[role="article"], #chapters .userstuff');
     await runContentReader({
       ctx,
       extraction,
       story,
+      visibleChapterId,
       indicatorContainer: document.querySelector<HTMLElement>('#workskin'),
       setNotesHidden(hidden) {
         document.querySelectorAll<HTMLElement>('#chapters .notes').forEach((note) => { note.hidden = hidden; });
@@ -71,3 +75,37 @@ export default defineContentScript({
     });
   }
 });
+
+function trackVisibleAo3Chapter(document: Document, initialChapterId: string, chapterIds: string[]): () => string {
+  const containers = chapterIds.flatMap((chapterId) => {
+    const candidate = document.getElementById(`chapter-${chapterId}`);
+    const container = candidate?.parentElement?.id === 'chapters' ? candidate : undefined;
+    return container ? [{ chapterId, container }] : [];
+  });
+  let visibleChapterId = initialChapterId;
+  let measured = false;
+  return () => {
+    const center = (document.defaultView?.innerHeight ?? 0) / 2;
+    const centered = containers.find(({ container }) => {
+      const bounds = container.getBoundingClientRect();
+      return bounds.top <= center && bounds.bottom >= center;
+    });
+    if (centered) {
+      visibleChapterId = centered.chapterId;
+      measured = true;
+    } else if (!measured && containers.length) {
+      visibleChapterId = containers.reduce((nearest, candidate) => {
+        const distance = distanceFromCenter(candidate.container.getBoundingClientRect(), center);
+        return distance < nearest.distance ? { chapterId: candidate.chapterId, distance } : nearest;
+      }, { chapterId: visibleChapterId, distance: Number.POSITIVE_INFINITY }).chapterId;
+      measured = true;
+    }
+    return visibleChapterId;
+  };
+}
+
+function distanceFromCenter(bounds: DOMRect, center: number): number {
+  if (center < bounds.top) return bounds.top - center;
+  if (center > bounds.bottom) return center - bounds.bottom;
+  return 0;
+}

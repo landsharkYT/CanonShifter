@@ -173,6 +173,90 @@ describe('reader popup', () => {
     expect(toggle.element.checked).toBe(false);
   });
 
+  it('shows Source and visible Reading word counts only when transformed text is visible', async () => {
+    const fingerprint = 'b'.repeat(64);
+    const transformedPage = {
+      ...eligiblePage,
+      visibleChapterId: '2',
+      state: 'Generating',
+      visibleChapterState: 'Transformed',
+      generatingChapterIds: ['1'],
+      presentation: 'Transformed',
+      extraction: {
+        ...eligiblePage.extraction,
+        currentChapterId: '1',
+        chapters: [
+          { chapterId: '1', ordinal: 1, title: 'One', sourceText: 'first chapter', modelText: 'first chapter', fingerprint: 'a'.repeat(64), notes: [], segments: [] },
+          { chapterId: '2', ordinal: 2, title: 'Two', sourceText: 'one two three four', modelText: 'one two three four', fingerprint, notes: [], segments: [] }
+        ]
+      },
+      chapterResults: [{
+        workId: '12345', chapterId: '2', sourceFingerprint: fingerprint,
+        transformedHtml: '<p>one two three four five</p>'
+      }]
+    };
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(transformedPage);
+    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
+
+    const transformed = mount(App);
+    await flushPromises();
+    const summary = transformed.get('[data-testid="word-count-summary"]');
+    expect(summary.text()).toContain('Source 4 words');
+    expect(summary.text()).toContain('Reading 5 words');
+    expect(summary.text()).toContain('25% larger');
+    expect(summary.find('[data-direction="larger"]').exists()).toBe(true);
+    transformed.unmount();
+
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...transformedPage,
+      state: 'Unsaved',
+      visibleChapterState: 'Unsaved',
+      displayHtml: '<p>one two three four five six</p>',
+      extraction: { ...transformedPage.extraction, currentChapterId: '2' }
+    });
+    const unsaved = mount(App);
+    await flushPromises();
+    expect(unsaved.get('[data-testid="word-count-summary"]').text()).toContain('Reading 6 words');
+    unsaved.unmount();
+
+    browserMock.tabs.sendMessage.mockResolvedValue({ ...transformedPage, state: 'Source', visibleChapterState: 'Source', presentation: 'Source' });
+    const source = mount(App);
+    await flushPromises();
+    expect(source.get('[data-testid="word-count-summary"]').text()).toBe('Source 4 words');
+    source.unmount();
+  });
+
+  it('shows the same word-count summary for a FanFiction.net chapter', async () => {
+    const fingerprint = 'f'.repeat(64);
+    browserMock.tabs.query.mockResolvedValue([{ id: 17, url: 'https://www.fanfiction.net/s/9001/2/Synthetic-Story' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      visibleChapterId: '2',
+      visibleChapterState: 'Transformed',
+      state: 'Transformed',
+      presentation: 'Transformed',
+      extraction: {
+        ...eligiblePage.extraction,
+        sourceId: 'fanfiction-net',
+        workId: 'fanfiction-net:9001',
+        currentChapterId: '2',
+        sourceText: 'one two',
+        modelText: 'one two',
+        fingerprint,
+        chapters: [{ chapterId: '2', ordinal: 2, title: 'Chapter 2', sourceText: 'one two', modelText: 'one two', fingerprint, notes: [], segments: [] }]
+      },
+      chapterResults: [{ workId: 'fanfiction-net:9001', chapterId: '2', sourceFingerprint: fingerprint, transformedHtml: '<p>one two three</p>' }]
+    });
+    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="word-count-summary"]').text()).toContain('Reading 3 words');
+    expect(wrapper.get('[data-testid="word-count-summary"]').text()).toContain('50% larger');
+    wrapper.unmount();
+  });
+
   it('changes automatic application separately from page presentation', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue({ ...eligiblePage, state: 'Source', saved: savedTransformation });

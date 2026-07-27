@@ -18,6 +18,7 @@ export interface ContentReaderOptions {
   prepareExportSnapshot(scope?: import('../export/reading').ExportScope): Promise<{ snapshot: ExportSnapshot; currentChapterId: string }>;
   acquisitionState?(): { completed: number; total: number; chapterOrdinal?: number } | undefined;
   cancelAcquisition?(): void;
+  visibleChapterId?(): string | undefined;
 }
 
 export async function runContentReader(options: ContentReaderOptions): Promise<void> {
@@ -56,7 +57,10 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     });
     const chapterRenderers = new Map<string, ReadingRenderer>();
     const chapterStatuses = new Map<string, HTMLElement>();
+    const chapterStatusValues = new Map<string, string>();
     const chapterGenerationJobs = new Map<string, string>();
+    const generatingChapterIds = new Set<string>();
+    const staleChapterIds = new Set<string>();
     for (const chapter of extractedChapters) {
       const anchor = options.chapterAnchor?.(chapter.chapterId);
       const container = anchor?.container;
@@ -70,6 +74,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
       label.textContent = 'CanonShifter: Source';
       (container?.querySelector('.title') ?? chapterStory).before(label);
       chapterStatuses.set(chapter.chapterId, label);
+      chapterStatusValues.set(chapter.chapterId, 'Source');
     }
 
     // Register before awaiting storage so the popup can query the page while
@@ -82,17 +87,22 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
         case 'cancel-work-acquisition':
           options.cancelAcquisition?.();
           return Promise.resolve({ ok: true });
-        case 'page-info': return Promise.resolve({
-          extraction,
-          state,
-          saved,
-          displayHtml: state === 'Transformed' || state === 'Unsaved' ? renderer.currentHtml() : undefined,
-          presentation,
-          chapterResults,
-          chapterVersions,
-          readingSelections,
-          chapterResultsEnabled
-        });
+        case 'page-info': {
+          const visibleChapterId = options.visibleChapterId?.() ?? currentChapterId;
+          return Promise.resolve({
+            extraction,
+            visibleChapterId,
+            visibleChapterState: chapterPresentationState(visibleChapterId),
+            state,
+            saved,
+            displayHtml: state === 'Transformed' || state === 'Unsaved' ? renderer.currentHtml() : undefined,
+            presentation,
+            chapterResults,
+            chapterVersions,
+            readingSelections,
+            chapterResultsEnabled
+          });
+        }
         case 'source-access-revoked':
           if (message.sourceId !== extraction.sourceId) return Promise.resolve({ ok: true });
           options.cancelAcquisition?.();
@@ -109,6 +119,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
             chapterId === message.chapterId && rangeJobId === message.job.id
           );
           if (completedResult) return Promise.resolve({ ok: true });
+          generatingChapterIds.add(message.chapterId);
           chapterGenerationJobs.set(message.chapterId, message.job.id);
           const chapterRenderer = chapterRenderers.get(message.chapterId);
           if (chapterRenderer && message.html && presentation === 'Transformed' && !paused) chapterRenderer.applyPartial(message.html);
@@ -118,6 +129,8 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
         }
         case 'apply-chapter-result': {
           if (message.result.workId !== workId) return Promise.resolve({ ok: true });
+          generatingChapterIds.delete(message.result.chapterId);
+          staleChapterIds.delete(message.result.chapterId);
           chapterResults = [...chapterResults.filter(({ chapterId }) => chapterId !== message.result.chapterId), message.result];
           if ('versionId' in message.result) chapterVersions = [...chapterVersions, message.result as ChapterVersion];
           renderer.setCanShowTransformed(chapterResultsEnabled && !paused);
@@ -134,6 +147,8 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           chapterResults = [...chapterResults.filter(({ chapterId }) => chapterId !== message.chapterId), ...(message.result ? [message.result] : [])];
           readingSelections = [...readingSelections.filter(({ chapterId }) => chapterId !== message.chapterId), { workId, chapterId: message.chapterId, versionId: message.result?.versionId }];
           const sourceChapter = extractedChapters.find(({ chapterId }) => chapterId === message.chapterId);
+          if (message.result && sourceChapter?.fingerprint !== message.result.sourceFingerprint) staleChapterIds.add(message.chapterId);
+          else staleChapterIds.delete(message.chapterId);
           const chapterRenderer = chapterRenderers.get(message.chapterId);
           if (presentation === 'Transformed' && chapterResultsEnabled && !paused) {
             if (message.result && sourceChapter?.fingerprint === message.result.sourceFingerprint) chapterRenderer?.apply(message.result.transformedHtml);
@@ -143,15 +158,21 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           return Promise.resolve({ ok: true });
         }
         case 'apply':
+          generatingChapterIds.delete(currentChapterId);
           if (message.saved) { saved = message.saved; stale = false; presentation = 'Transformed'; renderer.setCanShowTransformed(!paused); }
           if (paused) { restoreAllChapters(); setAllChapterStatuses('Source'); state = 'Source'; return Promise.resolve({ ok: true }); }
           renderer.apply(message.html, message.unsaved ? 'Unsaved' : 'Transformed');
           setChapterStatus(currentChapterId, message.unsaved ? 'Generating' : 'Transformed');
           state = message.unsaved ? 'Unsaved' : 'Transformed';
           return Promise.resolve({ ok: true });
-        case 'apply-state': renderer.setState(message.state); state = message.state; return Promise.resolve({ ok: true });
+        case 'apply-state':
+          if (message.state === 'Generating') generatingChapterIds.add(currentChapterId);
+          else generatingChapterIds.delete(currentChapterId);
+          renderer.setState(message.state); state = message.state; return Promise.resolve({ ok: true });
         case 'apply-generation':
           if (message.session.workId !== workId) return Promise.resolve({ ok: true });
+          if (message.session.status === 'active') generatingChapterIds.add(currentChapterId);
+          else generatingChapterIds.delete(currentChapterId);
           renderer.setProgress(message.session);
           if (message.html && message.session.status === 'active' && !paused) renderer.applyPartial(message.html);
           if (message.session.status === 'active' && !paused) state = 'Generating';
@@ -160,6 +181,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           }
           return Promise.resolve({ ok: true });
         case 'restore-baseline':
+          generatingChapterIds.delete(currentChapterId);
           renderer.setProgress(undefined);
           if (message.state === 'Source' || !message.html) {
             restoreAllChapters();
@@ -170,7 +192,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
             state = message.state;
           }
           return Promise.resolve({ ok: true });
-        case 'restore-source': renderer.setProgress(undefined); restoreAllChapters(); setAllChapterStatuses('Source'); state = 'Source'; return Promise.resolve({ ok: true });
+        case 'restore-source': generatingChapterIds.delete(currentChapterId); renderer.setProgress(undefined); restoreAllChapters(); setAllChapterStatuses('Source'); state = 'Source'; return Promise.resolve({ ok: true });
         case 'restore-saved':
           renderer.setProgress(undefined);
           if (saved?.enabled && presentation === 'Transformed' && !stale && !paused) { renderer.apply(saved.transformedHtml); state = 'Transformed'; }
@@ -200,6 +222,8 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
         case 'range-job-updated':
           if (message.job.workId !== workId) return Promise.resolve({ ok: true });
           for (const [chapterId, chapterState] of Object.entries(message.job.chapterStates)) {
+            if (chapterState.status === 'generating') generatingChapterIds.add(chapterId);
+            else generatingChapterIds.delete(chapterId);
             const label = ({ source: 'Source', generating: 'Generating', transformed: 'Transformed', 'needs-review': 'Needs review', skipped: 'Skipped', failed: 'Failed' })[chapterState.status];
             setChapterStatus(chapterId, label);
           }
@@ -235,12 +259,13 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           return Promise.resolve({ ok: true });
         case 'forget-saved':
           if (message.workId === workId) {
-            saved = undefined; chapterResults = []; presentation = 'Source'; renderer.setCanShowTransformed(false); restoreAllChapters(); state = 'Source';
+            saved = undefined; chapterResults = []; staleChapterIds.clear(); presentation = 'Source'; renderer.setCanShowTransformed(false); restoreAllChapters(); state = 'Source';
           }
           return Promise.resolve({ ok: true });
         case 'forget-chapter-results':
           if (message.workId !== workId) return Promise.resolve({ ok: true });
           chapterResults = chapterResults.filter(({ chapterId }) => !message.chapterIds.includes(chapterId));
+          for (const chapterId of message.chapterIds) staleChapterIds.delete(chapterId);
           for (const chapterId of message.chapterIds) chapterRenderers.get(chapterId)?.restore();
           for (const chapterId of message.chapterIds) setChapterStatus(chapterId, 'Source');
           if (!chapterResults.length && !saved) { presentation = 'Source'; state = 'Source'; }
@@ -316,7 +341,10 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     if (restored.result.status === 'none' && chapterResults.length) {
       renderer.setCanShowTransformed(chapterResultsEnabled && !paused);
     }
-    for (const chapterId of restored.staleChapterIds ?? []) setChapterStatus(chapterId, 'Stale');
+    for (const chapterId of restored.staleChapterIds ?? []) {
+      staleChapterIds.add(chapterId);
+      setChapterStatus(chapterId, 'Stale');
+    }
     if (!paused && restored.staleChapterIds?.includes(currentChapterId)) {
       renderer.setCanShowTransformed(false);
       renderer.setState('Stale');
@@ -324,11 +352,13 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     }
     if (restored.rangeJob) {
       for (const [chapterId, chapterState] of Object.entries(restored.rangeJob.chapterStates)) {
+        if (chapterState.status === 'generating') generatingChapterIds.add(chapterId);
         const label = ({ source: 'Source', generating: 'Generating', transformed: 'Transformed', 'needs-review': 'Needs review', skipped: 'Skipped', failed: 'Failed' })[chapterState.status];
         setChapterStatus(chapterId, label);
       }
     }
     if (restored.generation?.session.status === 'active') {
+      generatingChapterIds.add(currentChapterId);
       if (restored.generation.baselineState === 'Source') renderer.restore();
       else if (restored.generation.baselineState && restored.generation.baselineHtml) {
         renderer.apply(restored.generation.baselineHtml, restored.generation.baselineState);
@@ -367,12 +397,32 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     }
 
     function setChapterStatus(chapterId: string, next: string): void {
+      chapterStatusValues.set(chapterId, next);
       const label = chapterStatuses.get(chapterId);
       if (label) label.textContent = `CanonShifter: ${next}`;
     }
 
     function setAllChapterStatuses(next: string): void {
       for (const chapterId of chapterStatuses.keys()) setChapterStatus(chapterId, next);
+    }
+
+    function chapterPresentationState(chapterId: string): 'Source' | 'Generating' | 'Transformed' | 'Stale' | 'Unsaved' | 'Failed' | 'Needs review' | 'Skipped' {
+      if (paused || presentation === 'Source') return 'Source';
+      if (chapterId === currentChapterId && state === 'Unsaved') return 'Unsaved';
+      if (generatingChapterIds.has(chapterId) || chapterStatusValues.get(chapterId) === 'Generating') return 'Generating';
+      switch (chapterStatusValues.get(chapterId)) {
+        case 'Failed': return 'Failed';
+        case 'Needs review': return 'Needs review';
+        case 'Skipped': return 'Skipped';
+      }
+      if (staleChapterIds.has(chapterId) || (chapterId === currentChapterId && stale)) return 'Stale';
+      const chapter = extractedChapters.find((candidate) => candidate.chapterId === chapterId);
+      const result = chapterResults.find((candidate) =>
+        candidate.chapterId === chapterId && candidate.sourceFingerprint === chapter?.fingerprint
+      );
+      if (chapterResultsEnabled && result) return 'Transformed';
+      if (chapterId === currentChapterId && saved && !stale) return 'Transformed';
+      return 'Source';
     }
 
     async function prepareRangeSnapshot(): Promise<{ snapshot: ChapteredWorkSnapshot; currentChapterId: string }> {
