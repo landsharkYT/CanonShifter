@@ -283,6 +283,8 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'open-preset-library': return openPresetLibrary(message);
     case 'consume-preset-library-handoff': return consumePresetLibraryHandoff(message.token);
     case 'acknowledge-onboarding': await retention.setOnboarded(true); return { ok: true };
+    case 'save-provider': return saveProvider(message.provider);
+    case 'test-provider': return testProvider(message.provider);
     case 'verify-and-save-provider': return verifyAndSaveProvider(message.provider);
     case 'clear-provider-credential': {
       const provider = await retention.provider();
@@ -1424,6 +1426,30 @@ async function reconcileLegacyChapterResult(extraction: Extract<import('../src/a
 
 async function revokeProviderOrigin(baseUrl: string): Promise<void> {
   await browser.permissions.remove({ origins: [providerOriginPattern(baseUrl)] });
+}
+
+async function saveProvider(provider: Parameters<typeof retention.saveProvider>[0]): Promise<{ ok: true }> {
+  if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
+  const candidateOrigin = providerOriginPattern(provider.baseUrl);
+  if (!(await browser.permissions.contains({ origins: [candidateOrigin] }))) {
+    throw new Error('Grant provider origin permission from the Save button first.');
+  }
+  const previous = await retention.provider();
+  const previousOrigin = previous ? providerOriginPattern(previous.baseUrl) : undefined;
+  if (previousOrigin && previousOrigin !== candidateOrigin) await browser.permissions.remove({ origins: [previousOrigin] });
+  await retention.saveProvider(provider);
+  selectedModelAvailable = true;
+  return { ok: true };
+}
+
+async function testProvider(provider: Parameters<typeof retention.saveProvider>[0]): Promise<{ ok: true }> {
+  if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
+  const candidateOrigin = providerOriginPattern(provider.baseUrl);
+  if (!(await browser.permissions.contains({ origins: [candidateOrigin] }))) {
+    throw new Error('Grant provider origin permission from the Test connection button first.');
+  }
+  await new OpenAiCompatibleProvider(provider).testConnection();
+  return { ok: true };
 }
 
 async function verifyAndSaveProvider(provider: Parameters<typeof retention.saveProvider>[0]): Promise<{ ok: true }> {

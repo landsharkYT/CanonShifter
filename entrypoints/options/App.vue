@@ -137,12 +137,22 @@ function provider() {
   };
 }
 
-async function testAndSave(): Promise<void> {
+async function saveProvider(): Promise<void> {
+  message.value = 'Saving provider settings locally…';
+  try {
+    await requestProviderPermission();
+    await browser.runtime.sendMessage({ type: 'save-provider', provider: provider() });
+    providerConfigured.value = true;
+    message.value = 'Provider settings saved locally. No connection test was made.';
+  } catch (error) { message.value = error instanceof Error ? error.message : 'Provider settings could not be saved.'; }
+}
+
+async function testProvider(): Promise<void> {
   message.value = 'Testing connection… this may incur a small provider charge.';
   try {
     await requestProviderPermission();
-    await browser.runtime.sendMessage({ type: 'verify-and-save-provider', provider: provider() });
-    message.value = 'Provider verified and saved locally.';
+    await browser.runtime.sendMessage({ type: 'test-provider', provider: provider() });
+    message.value = 'Connection successful. Provider settings were not saved.';
   } catch (error) { message.value = error instanceof Error ? error.message : 'Connection failed.'; }
 }
 
@@ -286,7 +296,10 @@ async function copyDiagnostics(): Promise<void> {
         <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
         <label>Context profile<select v-model="contextProfile" data-testid="context-profile" @change="saveContextProfile"><option value="1m">1M (Default)</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
         <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
-        <button :disabled="!baseUrl || !model" @click="testAndSave">Test connection and save</button>
+        <div class="provider-actions">
+          <button data-testid="save-provider" :disabled="!baseUrl || !model" @click="saveProvider">Save</button>
+          <button data-testid="test-provider" :disabled="!baseUrl || !model" @click="testProvider">Test connection</button>
+        </div>
         <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
         <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>
         <p role="status" aria-live="polite">{{ message }}</p>
@@ -303,5 +316,5 @@ async function copyDiagnostics(): Promise<void> {
 </template>
 
 <style>
-body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } nav { display: flex; gap: .5rem; border-bottom: 1px solid #c9bdb2; padding-bottom: .65rem; } nav button[aria-current="page"] { background: #3b302a; color: #fff; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; } .source-control { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .8rem 0; border-top: 1px solid #ddd1c7; } .source-control:first-of-type { border-top: 0; } .source-control h3, .source-control p { margin: .2rem 0; }
+body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } nav, .provider-actions { display: flex; gap: .5rem; } nav { border-bottom: 1px solid #c9bdb2; padding-bottom: .65rem; } nav button[aria-current="page"] { background: #3b302a; color: #fff; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; } .source-control { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .8rem 0; border-top: 1px solid #ddd1c7; } .source-control:first-of-type { border-top: 0; } .source-control h3, .source-control p { margin: .2rem 0; }
 </style>

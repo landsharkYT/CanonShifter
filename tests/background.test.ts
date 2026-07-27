@@ -81,6 +81,38 @@ describe('background provider access', () => {
     expect(browserMock.permissions.remove).toHaveBeenCalledWith({ origins: ['https://new.example/*'] });
   });
 
+  it('saves provider settings without making a provider request', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    const fetcher = vi.mocked(globalThis.fetch);
+    fetcher.mockClear();
+
+    await expect(listener?.({
+      type: 'save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000 }
+    })).resolves.toEqual({ ok: true });
+
+    expect(fetcher).not.toHaveBeenCalled();
+    const stored = browserMock.values.get('canonshifter-state-v1') as { provider?: { model: string } };
+    expect(stored.provider?.model).toBe('model');
+  });
+
+  it('tests a provider connection without saving its settings', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+
+    await expect(listener?.({
+      type: 'test-provider',
+      provider: { baseUrl: 'https://candidate.example/v1', apiKey: 'secret', model: 'candidate', contextLimit: 8000 }
+    })).resolves.toEqual({ ok: true });
+
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+    const stored = browserMock.values.get('canonshifter-state-v1') as { provider?: unknown };
+    expect(stored.provider).toBeUndefined();
+  });
+
   it('changes Context profiles without exposing or replacing the saved credential', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;

@@ -133,18 +133,31 @@ describe('settings security controls', () => {
     expect(wrapper.text()).toContain('Provider credential cleared');
   });
 
-  it('tests and saves a provider as one background-owned operation', async () => {
+  it('saves provider settings without testing the connection', async () => {
     browserMock.permissions.request.mockResolvedValue(true);
     const wrapper = mount(App);
     await flushPromises();
     await wrapper.get('input[list="models"]').setValue('fixture-model');
 
-    const testButton = wrapper.findAll('button').find((button) => button.text().includes('Test connection'));
-    await testButton?.trigger('click');
+    await wrapper.get('[data-testid="save-provider"]').trigger('click');
     await flushPromises();
 
-    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'verify-and-save-provider' }));
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'save-provider' }));
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'test-provider' }));
+    expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'verify-and-save-provider' }));
+  });
+
+  it('tests the connection without saving provider settings', async () => {
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('input[list="models"]').setValue('fixture-model');
+
+    await wrapper.get('[data-testid="test-provider"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'test-provider' }));
+    expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'save-provider' }));
+    expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'verify-and-save-provider' }));
   });
 
   it('offers only the three Context profiles and saves the reader selection', async () => {
@@ -155,12 +168,11 @@ describe('settings security controls', () => {
     const profile = wrapper.get<HTMLSelectElement>('[data-testid="context-profile"]');
     expect(profile.findAll('option').map((option) => option.attributes('value'))).toEqual(['1m', '262k', '131k']);
     await profile.setValue('131k');
-    const testButton = wrapper.findAll('button').find((button) => button.text().includes('Test connection'));
-    await testButton?.trigger('click');
+    await wrapper.get('[data-testid="save-provider"]').trigger('click');
     await flushPromises();
 
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'verify-and-save-provider', provider: expect.objectContaining({ contextProfile: '131k' })
+      type: 'save-provider', provider: expect.objectContaining({ contextProfile: '131k' })
     }));
   });
 
@@ -210,11 +222,14 @@ describe('settings security controls', () => {
     await wrapper.get('input[list="models"]').trigger('change');
     expect(wrapper.get<HTMLInputElement>('[data-testid="context-limit"]').element.readOnly).toBe(true);
     expect(wrapper.text()).toContain('catalog verified');
-    const testButton = wrapper.findAll('button').find((button) => button.text().includes('Test connection'));
-    await testButton?.trigger('click');
+    await wrapper.get('[data-testid="save-provider"]').trigger('click');
     await flushPromises();
 
-    expect(wrapper.text()).toContain('Provider verified and saved locally.');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'save-provider',
+      provider: expect.objectContaining({ pricing: expect.objectContaining({ inputPerMillion: 1, outputPerMillion: 2 }) })
+    }));
+    expect(wrapper.text()).toContain('Provider settings saved locally. No connection test was made.');
   });
 
   it('previews a validated older backup and warns before replacing User presets', async () => {
