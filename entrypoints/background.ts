@@ -11,7 +11,7 @@ import { estimateTokens, estimateTransformationBudget, normalizeTransformationGu
 import { chapterPlanningTokens, continuityPlanningInputBudget, createRangeJob, rangeSelection, recordChapterResult, retryChapter, skipChapter, type ChapteredWorkSnapshot, type RangeJob } from '../src/range/service';
 import { estimateRangeCharge } from '../src/range/cost';
 import { runRangeJob } from '../src/range/runner';
-import { planTransformationSections, replanRemainingSectionsAtBudget, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../src/range/sectioning';
+import { planTransformationSections, replanRemainingSectionsAtBudget, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity, transformationContentSegments, transformationSourceText } from '../src/range/sectioning';
 import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, ensureChapterResultCapacity, interruptOrphanedRangeJobs, MAX_RETAINED_WORK_BYTES, MAX_STORY_DATA_BYTES, MAX_WORK_SNAPSHOT_BYTES, storyDataUsage } from '../src/storage/story-data';
 import type { ChapterDescriptor, ChapterVersion, SavedChapterResult, WorkDescriptor } from '../src/storage/story-data';
 import { readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
@@ -632,9 +632,13 @@ async function validateRangePreflight(
   catch (cause) { return cause instanceof Error ? cause.message : 'The selected chapter range is invalid.'; }
   const guardrails = normalizeTransformationGuardrails(message.guardrails);
   const contextCapacity = effectiveContextCapacity(provider.contextProfile, provider.contextLimit);
-  const budgets = selection.chapters.map((chapter) => estimateTransformationBudget({
+  const transformationSources = selection.chapters.map((chapter) => {
+    const base = transformationBases[chapter.chapterId]?.modelText ?? chapter.modelText;
+    return transformationSourceText(base, base === chapter.modelText ? chapter.segments : undefined);
+  });
+  const budgets = selection.chapters.map((chapter, index) => estimateTransformationBudget({
     instruction: message.instruction,
-    sourceText: transformationBases[chapter.chapterId]?.modelText ?? chapter.modelText,
+    sourceText: transformationSources[index]!,
     model: provider.model,
     contextLimit: contextCapacity,
     maximumOutputTokens: provider.maxOutputTokens,
@@ -644,12 +648,11 @@ async function validateRangePreflight(
   const canUseSectionedGeneration = __CANONSHIFTER_SECTIONED_GENERATION__ && provider.maxOutputTokens !== undefined;
   const sectionPlans = budgets.map((budget, index) => {
     if (budget.fits || !canUseSectionedGeneration) return undefined;
-    const chapter = selection.chapters[index]!;
-    const base = transformationBases[chapter.chapterId]?.modelText ?? chapter.modelText;
+    const base = transformationSources[index]!;
     try {
       const variableTokens = estimateTokens(message.instruction + JSON.stringify(message.includeTagContext ? message.snapshot.tagContext : undefined));
       const plan = planTransformationSections({
-        segments: transformationContentSegments(base, base === chapter.modelText ? chapter.segments : undefined),
+        segments: transformationContentSegments(base),
         maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens!, guardrails.length, contextCapacity, variableTokens)
       });
       return plan.sections.every((section) => sectionRequestFitsCapacity(
@@ -969,8 +972,12 @@ async function runTransformation(
       }]
     };
     const guardrails = normalizeTransformationGuardrails(message.guardrails);
+    const transformationSource = transformationSourceText(
+      transformationBase.modelText,
+      transformationBase.modelText === message.extraction.modelText ? snapshot.chapters[0]!.segments : undefined
+    );
     const budget = estimateTransformationBudget({
-      instruction: message.instruction, sourceText: transformationBase.modelText,
+      instruction: message.instruction, sourceText: transformationSource,
       model: providerSettings.model, contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
       maximumOutputTokens: providerSettings.maxOutputTokens, guardrails,
       tagContext: message.includeTagContext ? message.extraction.tagContext : undefined
@@ -978,8 +985,7 @@ async function runTransformation(
     const sectionPlan = !budget.fits && providerSettings.maxOutputTokens !== undefined
       ? planTransformationSections({
           segments: transformationContentSegments(
-            transformationBase.modelText,
-            transformationBase.modelText === message.extraction.modelText ? snapshot.chapters[0]!.segments : undefined
+            transformationSource
           ),
           maximumSourceTokens: sectionSourceTokenBudgetForCapacity(
             providerSettings.maxOutputTokens, guardrails.length,
@@ -994,7 +1000,7 @@ async function runTransformation(
     const spendingCapUsd = providerSettings.pricing
       ? estimateRangeCharge({
           budgets: [budget], sectionPlans: [sectionPlan], chapterOutputReserves: [chapterOutputReserve],
-          sourceTokens: estimateTokens(transformationBase.modelText), planningPartitions: 0, verifyAdherence: false,
+          sourceTokens: estimateTokens(transformationSource), planningPartitions: 0, verifyAdherence: false,
           maximumOutputTokens: providerSettings.maxOutputTokens, pricing: providerSettings.pricing
         }).maximum * 1.05
       : undefined;

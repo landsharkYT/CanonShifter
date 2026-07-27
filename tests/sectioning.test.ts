@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity } from '../src/range/sectioning';
+import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity, transformationSourceText } from '../src/range/sectioning';
 
 describe('Transformation section planning', () => {
+  it('builds canonical safe model input without flattening source formatting', () => {
+    expect(transformationSourceText('Flattened fallback.', [
+      { kind: 'html', html: '<div onclick="bad()">First<br>Second with <b>bold</b> and <i>italics</i>.<script>bad()</script></div>' },
+      { kind: 'image', imageIndex: 0 },
+      { kind: 'html', html: '<p>Last paragraph.</p>' }
+    ])).toBe([
+      'First<br>Second with <strong>bold</strong> and <em>italics</em>.',
+      '[[IMAGE:0]]',
+      '<p>Last paragraph.</p>'
+    ].join('\n'));
+  });
+
   it('uses exclusive structural ranges and assigns every image once', () => {
     const plan = planTransformationSections({
       segments: [

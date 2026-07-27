@@ -1,5 +1,5 @@
 import type { LengthGuardrail } from '../transformation/service';
-import { estimateTokens } from '../transformation/service';
+import { estimateTokens, sanitizeTransformedHtml } from '../transformation/service';
 
 export type ChapterContentSegment =
   | { kind: 'html'; html: string }
@@ -31,6 +31,27 @@ export function transformationContentSegments(sourceText: string, structured?: C
   }
   return sourceText.split(/\n{2,}|\n/u).map((text) => text.trim()).filter(Boolean)
     .map((text) => ({ kind: 'html' as const, html: `<p>${escapeHtml(text)}</p>` }));
+}
+
+export function transformationSourceText(sourceText: string, structured?: ChapterContentSegment[]): string {
+  return transformationContentSegments(sourceText, structured)
+    .map((segment) => segment.kind === 'image'
+      ? `[[IMAGE:${segment.imageIndex}]]`
+      : canonicalSourceHtml(segment.html))
+    .filter(Boolean)
+    .join('\n');
+}
+
+function canonicalSourceHtml(html: string): string {
+  const document = new DOMParser().parseFromString(html, 'text/html');
+  for (const [legacy, canonical] of [['b', 'strong'], ['i', 'em']] as const) {
+    for (const element of [...document.body.querySelectorAll(legacy)]) {
+      const replacement = document.createElement(canonical);
+      replacement.append(...[...element.childNodes]);
+      element.replaceWith(replacement);
+    }
+  }
+  return sanitizeTransformedHtml(document.body.innerHTML);
 }
 
 interface SectionAtom {

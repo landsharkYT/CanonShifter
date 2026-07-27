@@ -16,6 +16,51 @@ describe('range runner', () => {
   it('caps oversized chapter-planning calls at the smallest selectable Context profile', () => {
     expect(MAX_SECTIONED_PLANNING_CONTEXT).toBe(131_072);
   });
+  it('sends retained source formatting to an ordinary chapter transformation', async () => {
+    const formattedSnapshot: ChapteredWorkSnapshot = {
+      workId: 'fanfiction-net:9001',
+      acquiredAt: '2026-07-27T12:00:00.000Z',
+      chapters: [{
+        chapterId: '1',
+        ordinal: 1,
+        title: 'One',
+        sourceText: 'First lineSecond line with bold words.',
+        modelText: 'First lineSecond line with bold words.',
+        fingerprint: 'f'.repeat(64),
+        imageCount: 0,
+        segments: [{
+          kind: 'html',
+          html: '<p>First line<br>Second line with <strong>bold words</strong>.</p>'
+        }]
+      }]
+    };
+    let transformationPayload = '';
+    const job = createRangeJob({
+      snapshot: formattedSnapshot,
+      startChapterId: '1',
+      endChapterId: '1',
+      instruction: 'Polish one sentence.',
+      providerOrigin: 'https://provider.example',
+      model: 'model',
+      verifyAdherence: false
+    });
+
+    const finished = await runRangeJob(job, {
+      repository: createMemoryStoryDataRepository(),
+      contextLimit: 1_000_000,
+      maximumOutputTokens: 20_000,
+      provider: {
+        async complete(messages) {
+          transformationPayload = messages[1]?.content ?? '';
+          return { text: '<p>First line<br>Second line with <strong>bold words</strong>.</p>' };
+        }
+      }
+    });
+
+    expect(finished.status).toBe('completed');
+    expect(transformationPayload).toContain('<p>First line<br>Second line with <strong>bold words</strong>.</p>');
+    expect(transformationPayload).not.toContain('"story":"First lineSecond line with bold words."');
+  });
   it('plans once, transforms sequentially, reviews, and checkpoints each accepted chapter', async () => {
     const calls: string[] = [];
     const provider: RangeProvider = {

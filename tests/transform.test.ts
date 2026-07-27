@@ -61,6 +61,8 @@ describe('transformation service', () => {
     expect(request.messages[0].content).toContain('Apply only the requested transformation');
     expect(request.messages[0].content).toContain('Do not summarize unless');
     expect(request.messages[0].content).toContain('imitate the observable style');
+    expect(request.messages[0].content).toContain('paragraphing, deliberate line breaks, scene-break conventions');
+    expect(request.messages[0].content).toContain('emphasis and strong emphasis');
     expect(request.messages[0].content).toContain('reader instruction takes precedence');
     expect(request.messages[0].content).toContain('Do not use Markdown fences');
     expect(request.messages[0].content).not.toContain('paragraph order');
@@ -152,5 +154,6 @@ describe('transformation service', () => {
     expect(request.messages[0].content).toContain('No additional source-style fidelity constraint applies');
     expect(request.messages[0].content).toContain('does not request a different style');
     expect(request.messages[0].content).not.toContain('imitate the observable style');
+    expect(request.messages[0].content).not.toContain('formatting usage');
   });
 });
