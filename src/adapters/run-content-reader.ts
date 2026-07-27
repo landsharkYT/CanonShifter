@@ -56,6 +56,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     });
     const chapterRenderers = new Map<string, ReadingRenderer>();
     const chapterStatuses = new Map<string, HTMLElement>();
+    const chapterGenerationJobs = new Map<string, string>();
     for (const chapter of extractedChapters) {
       const anchor = options.chapterAnchor?.(chapter.chapterId);
       const container = anchor?.container;
@@ -104,6 +105,11 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           return Promise.resolve({ ok: true });
         case 'apply-chapter-generation': {
           if (message.workId !== workId) return Promise.resolve({ ok: true });
+          const completedResult = chapterResults.find(({ chapterId, rangeJobId }) =>
+            chapterId === message.chapterId && rangeJobId === message.job.id
+          );
+          if (completedResult) return Promise.resolve({ ok: true });
+          chapterGenerationJobs.set(message.chapterId, message.job.id);
           const chapterRenderer = chapterRenderers.get(message.chapterId);
           if (chapterRenderer && message.html && presentation === 'Transformed' && !paused) chapterRenderer.applyPartial(message.html);
           setChapterStatus(message.chapterId, 'Generating');
@@ -196,6 +202,22 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           for (const [chapterId, chapterState] of Object.entries(message.job.chapterStates)) {
             const label = ({ source: 'Source', generating: 'Generating', transformed: 'Transformed', 'needs-review': 'Needs review', skipped: 'Skipped', failed: 'Failed' })[chapterState.status];
             setChapterStatus(chapterId, label);
+          }
+          if (
+            message.job.status === 'completed'
+            && message.job.chapterStates[currentChapterId]?.status === 'transformed'
+            && chapterGenerationJobs.get(currentChapterId) === message.job.id
+          ) {
+            const completedResult = chapterResults.find(({ chapterId, rangeJobId }) =>
+              chapterId === currentChapterId && rangeJobId === message.job.id
+            );
+            const sourceChapter = extractedChapters.find(({ chapterId }) => chapterId === currentChapterId);
+            if (completedResult && sourceChapter?.fingerprint === completedResult.sourceFingerprint && chapterResultsEnabled && presentation === 'Transformed' && !paused) {
+              chapterRenderers.get(currentChapterId)?.apply(completedResult.transformedHtml);
+              renderer.setState('Transformed');
+              state = 'Transformed';
+            }
+            chapterGenerationJobs.delete(currentChapterId);
           }
           return Promise.resolve({ ok: true });
         case 'transformation-enabled-changed':

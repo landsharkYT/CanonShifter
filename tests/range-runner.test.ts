@@ -65,6 +65,44 @@ describe('range runner', () => {
     await expect(repository.rangeJob(job.id)).resolves.toBeUndefined();
   });
 
+  it('drains streamed partial delivery before publishing the completed chapter', async () => {
+    const oneChapter = { ...snapshot, chapters: [snapshot.chapters[0]!] };
+    const job = createRangeJob({
+      snapshot: oneChapter, startChapterId: '1', endChapterId: '1', instruction: 'Polish.',
+      providerOrigin: 'https://provider.example', model: 'model', verifyAdherence: false
+    });
+    const events: string[] = [];
+    let releasePartial: (() => void) | undefined;
+    let markPartialStarted: (() => void) | undefined;
+    const partialStarted = new Promise<void>((resolve) => { markPartialStarted = resolve; });
+    const partialReleased = new Promise<void>((resolve) => { releasePartial = resolve; });
+    const running = runRangeJob(job, {
+      repository: createMemoryStoryDataRepository(),
+      contextLimit: 1_000_000,
+      maximumOutputTokens: 20_000,
+      provider: {
+        async complete(_messages, _maximumOutputTokens, _signal, onText) {
+          onText?.('<p>Changed.</p>');
+          return { text: '<p>Changed.</p>' };
+        }
+      },
+      async onPartial() {
+        events.push('partial-start');
+        markPartialStarted?.();
+        await partialReleased;
+        events.push('partial-finish');
+      },
+      onChapterComplete() { events.push('complete'); }
+    });
+
+    await partialStarted;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(events).toEqual(['partial-start']);
+    releasePartial?.();
+    await running;
+    expect(events).toEqual(['partial-start', 'partial-finish', 'complete']);
+  });
+
   it('keeps disabled style fidelity out of transformation, review, and repair calls', async () => {
     const requests: string[] = [];
     const repository = createMemoryStoryDataRepository();

@@ -281,6 +281,53 @@ describe('AO3 reader messaging', () => {
     expect(document.querySelector('#chapters .userstuff')?.textContent).not.toContain('range text');
   });
 
+  it('ignores a delayed partial after the same Range job has checkpointed its final result', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { enabled: true };
+      return {
+        preferences: { paused: false, notesHidden: false, onboarded: true },
+        result: { status: 'none' },
+        presentation: 'Transformed',
+        chapterResults: [],
+        chapterResultsEnabled: true
+      };
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const page = await listener?.({ type: 'page-info' }) as {
+      extraction: { currentChapterId: string; fingerprint: string };
+    };
+    const chapterId = page.extraction.currentChapterId;
+    const job = {
+      id: 'range-race', workId: '12345',
+      snapshot: { workId: '12345', acquiredAt: new Date().toISOString(), chapters: [] },
+      startChapterId: chapterId, endChapterId: chapterId, instruction: 'Polish.',
+      verifyAdherence: false, contextBasis: 'current-reading' as const,
+      providerOrigin: 'https://provider.example', model: 'model',
+      status: 'active' as const, phase: 'transforming' as const,
+      chapterStates: { [chapterId]: { status: 'generating' as const } },
+      accumulatedChargeUsd: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    };
+    await listener?.({
+      type: 'apply-chapter-result',
+      result: {
+        workId: '12345', chapterId, sourceFingerprint: page.extraction.fingerprint,
+        transformedHtml: '<p>Complete output.</p>', instruction: 'Polish.',
+        guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
+        provider: 'Test', model: 'model', createdAt: new Date().toISOString(),
+        rangeJobId: 'range-race', adherence: 'not-checked'
+      }
+    });
+    await listener?.({
+      type: 'apply-chapter-generation', workId: '12345', chapterId,
+      html: '<p>Late streamed output.</p>', job
+    });
+
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Complete output.');
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Transformed' });
+  });
+
   it('restores retained range chapter states after a page reload', async () => {
     browserMock.runtime.sendMessage.mockResolvedValue({
       preferences: { paused: false, notesHidden: false, onboarded: true }, result: { status: 'none' },

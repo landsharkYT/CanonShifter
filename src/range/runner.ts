@@ -40,6 +40,7 @@ export interface RangeRunnerOptions {
 export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions): Promise<RangeJob> {
   let job = structuredClone(initial);
   let activeChapterId: string | undefined;
+  let partialDelivery: Promise<void> = Promise.resolve();
   if (new TextEncoder().encode(JSON.stringify(job.snapshot)).byteLength > MAX_WORK_SNAPSHOT_BYTES) {
     return recordChapterFailure(job, job.startChapterId, 'The AO3 work snapshot exceeds CanonShifter’s 50 MiB temporary snapshot limit.');
   }
@@ -231,8 +232,15 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
         const generated = await complete(request.messages, request.maxOutputTokens, (raw) => {
           job = updateJob(job, { receivedCharacters: raw.length });
           const partial = validatePartialTransformation(raw, chapter.imageCount);
-          if (partial.ok) void options.onPartial?.(chapter.chapterId, partial.html, job);
+          if (partial.ok) {
+            const partialJob = job;
+            partialDelivery = partialDelivery
+              .then(() => options.onPartial?.(chapter.chapterId, partial.html, partialJob))
+              .then(() => undefined)
+              .catch(() => undefined);
+          }
         });
+        await partialDelivery;
         let candidate = requireValidChapter(generated.text, chapter, job.guardrails, transformationBase.modelText);
         let adherence: SavedChapterResult['adherence'] = 'not-checked';
 
