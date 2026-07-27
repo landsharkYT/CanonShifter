@@ -20,6 +20,7 @@ const models = shallowRef<ProviderModel[]>([]);
 const diagnostics = shallowRef<DiagnosticRecord[]>([]);
 const catalogVerified = ref(false);
 const providerConfigured = ref(false);
+const showAiChargeConfirmations = ref(true);
 type SourceState = { granted: boolean; enabled: boolean; active: boolean };
 const ao3Access = ref<SourceState>({ granted: true, enabled: true, active: false });
 const fanFictionAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
@@ -28,7 +29,7 @@ const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: str
 
 onMounted(async () => {
   const [preferences, retainedDiagnostics, storage, savedProfile, ao3SourceAccess, fanFictionSourceAccess] = await Promise.all([
-    browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean }>,
+    browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean; aiChargeConfirmationSuppressed?: boolean }>,
     browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
     browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>,
     browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>,
@@ -36,6 +37,7 @@ onMounted(async () => {
     browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }) as Promise<Partial<SourceState>>
   ]);
   acknowledged.value = preferences.onboarded;
+  showAiChargeConfirmations.value = preferences.aiChargeConfirmationSuppressed !== true;
   diagnostics.value = retainedDiagnostics;
   storyStorage.value = storage && Array.isArray(storage.works)
     ? storage
@@ -109,6 +111,16 @@ async function saveContextProfile(): Promise<void> {
     await browser.runtime.sendMessage({ type: 'set-provider-context-profile', contextProfile: contextProfile.value });
     message.value = 'Context profile saved.';
   } catch (error) { message.value = error instanceof Error ? error.message : 'Could not save the Context profile.'; }
+}
+
+async function setAiChargeConfirmations(): Promise<void> {
+  await browser.runtime.sendMessage({
+    type: 'set-ai-charge-confirmation-suppressed',
+    suppressed: !showAiChargeConfirmations.value
+  });
+  message.value = showAiChargeConfirmations.value
+    ? 'AI charge confirmations restored.'
+    : 'AI charge confirmations hidden. AI operations still require an explicit button click.';
 }
 
 async function deleteStoryWork(workId: string): Promise<void> {
@@ -302,6 +314,7 @@ async function copyDiagnostics(): Promise<void> {
         </div>
         <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
         <button data-testid="clear-api-key" @click="clearApiKey">Clear API key</button>
+        <label><input v-model="showAiChargeConfirmations" data-testid="show-ai-charge-confirmations" type="checkbox" @change="setAiChargeConfirmations"> Show AI charge confirmations</label>
         <p role="status" aria-live="polite">{{ message }}</p>
         <h2>Data</h2>
         <section aria-labelledby="story-storage-heading"><h3 id="story-storage-heading">Story storage · {{ formatBytes(storyStorage.totalBytes) }}</h3><p v-if="!storyStorage.works.length">No transformed chapter data retained.</p><ul v-else><li v-for="work in storyStorage.works" :key="work.workId"><span>Work {{ work.workId }} · {{ work.chapters }} chapter{{ work.chapters === 1 ? '' : 's' }} · {{ formatBytes(work.bytes) }}</span> <button :data-testid="`delete-story-work-${work.workId}`" @click="deleteStoryWork(work.workId)">Delete work data</button></li></ul></section>

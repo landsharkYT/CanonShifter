@@ -16,7 +16,7 @@ import { createIndexedDbStoryDataRepository, createMemoryStoryDataRepository, en
 import type { ChapterDescriptor, ChapterVersion, SavedChapterResult, WorkDescriptor } from '../src/storage/story-data';
 import { readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
 import { createV7Backup, readV7Backup } from '../src/backup/v7';
-import { transformationInstructionError } from '../src/presets';
+import { sameGuardrails, transformationInstructionError } from '../src/presets';
 import {
   composeReadingExport,
   exportCompositionKey,
@@ -32,6 +32,11 @@ import {
 } from '../src/export/reading';
 import { createSourceAccessService } from '../src/adapters/source-access';
 import { sourceManifest } from '../src/adapters/registry';
+import {
+  INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
+  instructionImprovementMessages,
+  parseInstructionImprovement
+} from '../src/instruction-improvement';
 
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
@@ -53,6 +58,10 @@ let presetMutationInFlight = 0;
 let generationStarting = false;
 let rangeStarting = false;
 let activeRange: { controller: AbortController; job: RangeJob } | undefined;
+let activeInstructionImprovement: { controller: AbortController; workId: string } | undefined;
+let instructionImprovementStarting = false;
+let instructionImprovementMutationInFlight = false;
+let providerUtilityInFlight = 0;
 const cancelledRangeJobs = new Set<string>();
 const pageRegistrations = new Map<number, { sourceId: string; workId: string; currentChapterId: string }>();
 const RANGE_WORKSPACE_KEY = 'canonshifter-range-workspace-v1';
@@ -61,6 +70,7 @@ const EXPORT_WORKSPACE_KEY = 'canonshifter-export-workspace-v1';
 
 export default defineBackground(() => {
   startup = migrateLegacyLocalState().then(async () => {
+    await retention.interruptInstructionImprovements();
     await sourceAccess.sync();
     await recoverInterruptedGeneration();
     await interruptOrphanedRangeJobs(storyData);
@@ -274,6 +284,10 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       return { ok: true };
     }
     case 'get-preferences': return retention.preferences();
+    case 'get-provider-operation-status': return { busy: providerOperationBusy() };
+    case 'set-ai-charge-confirmation-suppressed':
+      await retention.setAiChargeConfirmationSuppressed(message.suppressed);
+      return { ok: true };
     case 'get-diagnostics': return retention.diagnostics();
     case 'list-user-presets': return retention.userPresets();
     case 'get-preset-library-status': return { locked: Boolean(active) || Boolean(activeRange) || generationStarting || rangeStarting };
@@ -287,6 +301,9 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'test-provider': return testProvider(message.provider);
     case 'verify-and-save-provider': return verifyAndSaveProvider(message.provider);
     case 'clear-provider-credential': {
+      if (activeInstructionImprovement || instructionImprovementStarting || providerUtilityInFlight) {
+        throw new Error('Provider settings are locked while a provider operation is active.');
+      }
       const provider = await retention.provider();
       if (provider) await revokeProviderOrigin(provider.baseUrl);
       await retention.clearProviderCredential();
@@ -297,7 +314,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       if (!(await browser.permissions.contains({ origins: [providerOriginPattern(message.provider.baseUrl)] }))) {
         throw new Error('Test the connection first to grant provider access.');
       }
-      return new OpenAiCompatibleProvider(message.provider).listModels();
+      return withProviderUtility(() => new OpenAiCompatibleProvider(message.provider).listModels());
     case 'refresh-provider-model': return refreshProviderModel();
     case 'get-provider-context-profile': {
       const provider = await retention.provider();
@@ -312,6 +329,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     }
     case 'set-notes-hidden': await retention.setNotesHidden(message.hidden); return { ok: true };
     case 'delete-transformation':
+      if (activeInstructionImprovement?.workId === message.workId || instructionImprovementStarting) throw new Error('Work deletion is locked while its Instruction improvement is active.');
       await retention.remove(message.workId);
       await storyData.deleteResultsForWork(message.workId);
       await generationSessions.clearPresentationsForWork(message.workId);
@@ -333,6 +351,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       };
     }
     case 'delete-story-work':
+      if (activeInstructionImprovement?.workId === message.workId || instructionImprovementStarting) throw new Error('Work deletion is locked while its Instruction improvement is active.');
       await retention.remove(message.workId);
       await storyData.deleteResultsForWork(message.workId);
       await generationSessions.clearPresentationsForWork(message.workId);
@@ -369,12 +388,16 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'inspect-backup': return typeof message.raw === 'string'
       ? retention.inspectBackup(message.raw)
       : (await readArchiveBackup(message.raw)).summary;
-    case 'restore-backup': return withPresetMutation(async () => {
+    case 'restore-backup':
+      if (activeInstructionImprovement || instructionImprovementStarting || providerUtilityInFlight) throw new Error('Backup restore is locked while a provider operation is active.');
+      return withPresetMutation(async () => {
       if (typeof message.raw === 'string') await restoreLegacyBackup(message.raw);
       else await restoreArchiveBackup(message.raw);
       return { ok: true };
     }, 'Backup restore is locked while a transformation is active.');
-    case 'clear-data': return withPresetMutation(async () => {
+    case 'clear-data':
+      if (activeInstructionImprovement || instructionImprovementStarting || providerUtilityInFlight) throw new Error('Data deletion is locked while a provider operation is active.');
+      return withPresetMutation(async () => {
       const provider = await retention.provider();
       if (provider) await revokeProviderOrigin(provider.baseUrl);
       await retention.clearAll();
@@ -389,7 +412,20 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-generation-session': return generationFor(message.tabId, message.workId);
     case 'get-instruction-draft': return generationSessions.draft(message.tabId, message.workId);
     case 'save-instruction-draft':
+      if (instructionImprovementMutationInFlight) throw new Error('The Instruction draft is being updated in another popup.');
       await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin, message.includeTagContext);
+      return { ok: true };
+    case 'get-instruction-improvement': return retention.instructionImprovement(message.workId);
+    case 'start-instruction-improvement': return startInstructionImprovement(message);
+    case 'update-instruction-improvement':
+      if (instructionImprovementMutationInFlight) throw new Error('The Instruction improvement is being applied in another popup.');
+      return retention.updateInstructionImprovementProposal(message.workId, message.expectedUpdatedAt, message.proposedInstruction);
+    case 'apply-instruction-improvement': return applyInstructionImprovement(message);
+    case 'discard-instruction-improvement':
+      if (activeInstructionImprovement?.workId === message.workId || instructionImprovementStarting || instructionImprovementMutationInFlight) {
+        throw new Error('An Instruction improvement is still active.');
+      }
+      await retention.removeInstructionImprovement(message.workId);
       return { ok: true };
     case 'focus-generation-tab':
       if (active) await browser.tabs.update(active.generation.session.tabId, { active: true });
@@ -476,7 +512,148 @@ function countCompositionImages(composition: ExportComposition): number {
     + composition.chapters.reduce((total, chapter) => total + count(chapter.beginningNotes) + count(chapter.content) + count(chapter.endNotes), 0);
 }
 
+async function startInstructionImprovement(
+  message: Extract<RuntimeMessage, { type: 'start-instruction-improvement' }>
+): Promise<{ ok: true; improvement: import('../src/retention/service').InstructionImprovement } | { ok: false; error: string }> {
+  if (active || generationStarting || activeRange || rangeStarting || activeInstructionImprovement || instructionImprovementStarting || instructionImprovementMutationInFlight || providerUtilityInFlight) {
+    return { ok: false, error: 'Another provider operation is already active.' };
+  }
+  instructionImprovementStarting = true;
+  try {
+    const instructionError = transformationInstructionError(message.instruction);
+    if (instructionError) return { ok: false, error: instructionError };
+    const providerSettings = await retention.provider();
+    if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
+    if (!selectedModelAvailable) return { ok: false, error: 'The selected model is unavailable. Reselect and test a model first.' };
+    if (!(await browser.permissions.contains({ origins: [providerOriginPattern(providerSettings.baseUrl)] }))) {
+      return { ok: false, error: 'Provider permission was revoked. Test the connection again to grant access.' };
+    }
+    const snapshot = {
+      instruction: message.instruction.trim(),
+      guardrails: normalizeTransformationGuardrails(message.guardrails)
+    };
+    const now = Date.now();
+    const improvement: import('../src/retention/service').InstructionImprovement = {
+      workId: message.workId,
+      status: 'active',
+      snapshot,
+      startedAt: now,
+      updatedAt: now
+    };
+    const controller = new AbortController();
+    activeInstructionImprovement = { controller, workId: message.workId };
+    try {
+      await retention.beginInstructionImprovement(
+        improvement,
+        message.replaceExisting ? message.expectedExistingUpdatedAt : undefined
+      );
+    } catch (cause) {
+      activeInstructionImprovement = undefined;
+      return {
+        ok: false,
+        error: cause instanceof Error ? cause.message : 'Unable to retain temporary Instruction improvement state.'
+      };
+    }
+
+    void (async () => {
+      try {
+        const provider = new OpenAiCompatibleProvider(providerSettings);
+        const completion = await provider.transform(
+          instructionImprovementMessages(snapshot.instruction, snapshot.guardrails),
+          Math.min(INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS, providerSettings.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS),
+          controller.signal,
+          undefined,
+          { responseFormat: 'json_object' }
+        );
+        const proposedInstruction = parseInstructionImprovement(completion.html, completion.finishReason);
+        await retention.saveInstructionImprovement({
+          ...improvement,
+          status: 'completed',
+          proposedInstruction,
+          updatedAt: Date.now()
+        });
+      } catch (cause) {
+        const error = controller.signal.aborted && isPauseReason(controller.signal.reason)
+          ? PAUSE_ABORT_MESSAGE
+          : cause instanceof Error
+            ? cause.message
+            : 'Instruction improvement failed.';
+        await retention.saveInstructionImprovement({
+          ...improvement,
+          status: 'failed',
+          error,
+          updatedAt: Date.now()
+        }).catch(() => undefined);
+      } finally {
+        if (activeInstructionImprovement?.controller === controller) activeInstructionImprovement = undefined;
+      }
+    })();
+
+    return { ok: true, improvement };
+  } finally {
+    instructionImprovementStarting = false;
+  }
+}
+
+async function applyInstructionImprovement(
+  message: Extract<RuntimeMessage, { type: 'apply-instruction-improvement' }>
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (instructionImprovementMutationInFlight) {
+    return { ok: false, error: 'The Instruction improvement is being changed in another popup.' };
+  }
+  if (active || generationStarting || activeRange || rangeStarting) {
+    return { ok: false, error: 'The Instruction draft is locked while generation is active.' };
+  }
+  instructionImprovementMutationInFlight = true;
+  try {
+    const retained = await retention.instructionImprovement(message.workId);
+    if (retained?.status !== 'completed' || retained.updatedAt !== message.expectedProposalUpdatedAt) {
+      return { ok: false, error: 'The improved instruction changed in another popup. Review it before applying.' };
+    }
+    const draft = await generationSessions.draft(message.tabId, message.workId);
+    const currentGuardrails = normalizeTransformationGuardrails(draft?.guardrails);
+    if ((draft?.instruction ?? '') !== message.expectedCurrentInstruction
+      || !sameGuardrails(currentGuardrails, message.expectedCurrentGuardrails)) {
+      return { ok: false, error: 'The current Instruction draft changed in another popup. Review it before applying.' };
+    }
+    const stale = retained.snapshot.instruction !== message.expectedCurrentInstruction.trim()
+      || !sameGuardrails(retained.snapshot.guardrails, currentGuardrails);
+    if (stale && !message.staleConfirmed) {
+      return { ok: false, error: 'Confirm replacement of the newer Instruction draft first.' };
+    }
+    const instructionError = transformationInstructionError(message.proposedInstruction);
+    if (instructionError) return { ok: false, error: instructionError };
+    await generationSessions.saveDraft(
+      message.tabId,
+      message.workId,
+      message.proposedInstruction.trim(),
+      currentGuardrails,
+      undefined,
+      draft?.includeTagContext
+    );
+    try {
+      await retention.removeInstructionImprovement(message.workId);
+    } catch (cause) {
+      await generationSessions.saveDraft(
+        message.tabId,
+        message.workId,
+        draft?.instruction ?? '',
+        draft?.guardrails,
+        draft?.presetOrigin,
+        draft?.includeTagContext
+      );
+      throw cause;
+    }
+    return { ok: true };
+  } finally {
+    instructionImprovementMutationInFlight = false;
+  }
+}
+
 async function startTransformation(message: Extract<RuntimeMessage, { type: 'transform' }>): Promise<{ ok: true; session: GenerationSession } | { ok: false; error: string; active?: GenerationSession }> {
+  if (instructionImprovementMutationInFlight) return { ok: false, error: 'The Instruction draft is being updated in another popup.' };
+  if (activeInstructionImprovement || instructionImprovementStarting) return { ok: false, error: 'An Instruction improvement is already active.' };
+  if (providerUtilityInFlight) return { ok: false, error: 'Another provider operation is already active.' };
   if (activeRange || rangeStarting) return { ok: false, error: activeRange ? `A range job is already active for work ${activeRange.job.workId}.` : 'A range job is already starting.' };
   if (active) return { ok: false, error: `A transformation is already active for work ${active.generation.session.workId}.`, active: active.generation.session };
   if (generationStarting) return { ok: false, error: 'A transformation is already starting.' };
@@ -564,6 +741,9 @@ async function withPresetMutation<T>(operation: () => Promise<T>, lockedMessage 
 }
 
 async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-range-job' }>): Promise<{ ok: true; job: RangeJob } | { ok: false; error: string }> {
+  if (instructionImprovementMutationInFlight) return { ok: false, error: 'The Instruction draft is being updated in another popup.' };
+  if (activeInstructionImprovement || instructionImprovementStarting) return { ok: false, error: 'An Instruction improvement is already active.' };
+  if (providerUtilityInFlight) return { ok: false, error: 'Another provider operation is already active.' };
   if (active || generationStarting) return { ok: false, error: 'A quick transformation is already active.' };
   if (activeRange || rangeStarting) return { ok: false, error: activeRange ? `A range job is already active for work ${activeRange.job.workId}.` : 'A range job is already starting.' };
   rangeStarting = true;
@@ -1136,6 +1316,7 @@ function isTimeoutReason(reason: unknown): reason is { name: 'TimeoutError'; mes
 async function setPaused(paused: boolean): Promise<{ ok: true }> {
   if (paused) active?.controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
   if (paused) activeRange?.controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
+  if (paused) activeInstructionImprovement?.controller.abort(new DOMException(PAUSE_ABORT_MESSAGE, 'AbortError'));
   await retention.setPaused(paused);
   await notifyRegisteredPages({ type: 'global-pause-changed', paused });
   return { ok: true };
@@ -1429,6 +1610,9 @@ async function revokeProviderOrigin(baseUrl: string): Promise<void> {
 }
 
 async function saveProvider(provider: Parameters<typeof retention.saveProvider>[0]): Promise<{ ok: true }> {
+  if (activeInstructionImprovement || instructionImprovementStarting || providerUtilityInFlight) {
+    throw new Error('Provider settings are locked while a provider operation is active.');
+  }
   if (!(await retention.preferences()).onboarded) throw new Error('Read and acknowledge the privacy disclosure first.');
   const candidateOrigin = providerOriginPattern(provider.baseUrl);
   if (!(await browser.permissions.contains({ origins: [candidateOrigin] }))) {
@@ -1448,7 +1632,7 @@ async function testProvider(provider: Parameters<typeof retention.saveProvider>[
   if (!(await browser.permissions.contains({ origins: [candidateOrigin] }))) {
     throw new Error('Grant provider origin permission from the Test connection button first.');
   }
-  await new OpenAiCompatibleProvider(provider).testConnection();
+  await withProviderUtility(() => new OpenAiCompatibleProvider(provider).testConnection());
   return { ok: true };
 }
 
@@ -1461,7 +1645,7 @@ async function verifyAndSaveProvider(provider: Parameters<typeof retention.saveP
   const previous = await retention.provider();
   const previousOrigin = previous ? providerOriginPattern(previous.baseUrl) : undefined;
   try {
-    await new OpenAiCompatibleProvider(provider).testConnection();
+    await withProviderUtility(() => new OpenAiCompatibleProvider(provider).testConnection());
     if (previousOrigin && previousOrigin !== candidateOrigin) await browser.permissions.remove({ origins: [previousOrigin] });
     await retention.saveProvider(provider);
     selectedModelAvailable = true;
@@ -1470,6 +1654,30 @@ async function verifyAndSaveProvider(provider: Parameters<typeof retention.saveP
     if (candidateOrigin !== previousOrigin) await browser.permissions.remove({ origins: [candidateOrigin] });
     throw error;
   }
+}
+
+async function withProviderUtility<T>(operation: () => Promise<T>): Promise<T> {
+  if (active || generationStarting || activeRange || rangeStarting || activeInstructionImprovement || instructionImprovementStarting || providerUtilityInFlight) {
+    throw new Error('Another provider operation is already active.');
+  }
+  providerUtilityInFlight += 1;
+  try {
+    return await operation();
+  } finally {
+    providerUtilityInFlight -= 1;
+  }
+}
+
+function providerOperationBusy(): boolean {
+  return Boolean(
+    active
+    || generationStarting
+    || activeRange
+    || rangeStarting
+    || activeInstructionImprovement
+    || instructionImprovementStarting
+    || providerUtilityInFlight
+  );
 }
 
 async function refreshProviderModel(): Promise<{
@@ -1481,9 +1689,17 @@ async function refreshProviderModel(): Promise<{
   const provider = await retention.provider();
   if (!provider) return { available: false, pricingKnown: false, warning: 'Configure and test an AI provider first.' };
   const publicProvider = (): Omit<typeof provider, 'apiKey'> => omitProviderSecrets(provider);
+  if (active || generationStarting || activeRange || rangeStarting || activeInstructionImprovement || instructionImprovementStarting || providerUtilityInFlight) {
+    return {
+      provider: publicProvider(),
+      available: selectedModelAvailable,
+      pricingKnown: Boolean(provider.pricing),
+      warning: 'Provider metadata refresh is deferred while another provider operation is active.'
+    };
+  }
   if (!isNanoGptEndpoint(provider.baseUrl)) return { provider: publicProvider(), available: true, pricingKnown: Boolean(provider.pricing) };
   try {
-    const models = await new OpenAiCompatibleProvider(provider).listModels();
+    const models = await withProviderUtility(() => new OpenAiCompatibleProvider(provider).listModels());
     const selected = models.find((model) => model.id === provider.model);
     if (!selected) {
       selectedModelAvailable = false;

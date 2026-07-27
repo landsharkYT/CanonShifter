@@ -160,6 +160,28 @@ describe('settings security controls', () => {
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'verify-and-save-provider' }));
   });
 
+  it('lets the reader restore AI charge confirmations', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true, aiChargeConfirmationSuppressed: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') return { granted: true, enabled: true, active: false };
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+
+    const confirmation = wrapper.get<HTMLInputElement>('[data-testid="show-ai-charge-confirmations"]');
+    expect(confirmation.element.checked).toBe(false);
+    await confirmation.setValue(true);
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'set-ai-charge-confirmation-suppressed', suppressed: false
+    });
+  });
+
   it('offers only the three Context profiles and saves the reader selection', async () => {
     browserMock.permissions.request.mockResolvedValue(true);
     const wrapper = mount(App);

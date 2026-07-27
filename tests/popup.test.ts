@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../entrypoints/popup/App.vue';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
 const browserMock = vi.hoisted(() => ({
   tabs: {
@@ -72,6 +73,127 @@ describe('reader popup', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'open-export-workspace', workId: '12345', currentChapterId: 'work-12345', sourceTabId: 7
     });
+  });
+
+  it('confirms a charged Instruction improvement, previews it, and applies it without changing guardrails', async () => {
+    vi.useFakeTimers();
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    let improvementStarted = false;
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') {
+        return { paused: false, notesHidden: false, aiChargeConfirmationSuppressed: false };
+      }
+      if (message.type === 'get-instruction-draft') return { instruction: 'Make the dialogue sharper.' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'refresh-provider-model') return {
+        available: true,
+        pricingKnown: true,
+        provider: {
+          baseUrl: 'https://provider.example/v1', model: 'model', contextLimit: 8000, maxOutputTokens: 4096,
+          pricing: {
+            currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2,
+            retrievedAt: '2026-07-20T00:00:00.000Z'
+          }
+        }
+      };
+      if (message.type === 'start-instruction-improvement') {
+        improvementStarted = true;
+        return {
+          ok: true,
+          improvement: {
+            workId: '12345', status: 'active', snapshot: {
+              instruction: 'Make the dialogue sharper.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+            }, startedAt: 1, updatedAt: 1
+          }
+        };
+      }
+      if (message.type === 'get-instruction-improvement' && improvementStarted) return {
+        workId: '12345', status: 'completed', snapshot: {
+          instruction: 'Make the dialogue sharper.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+        },
+        proposedInstruction: 'Sharpen the dialogue while preserving each exchange’s meaning.',
+        startedAt: 1, updatedAt: 2
+      };
+      if (message.type === 'update-instruction-improvement') return {
+        workId: '12345', status: 'completed', snapshot: {
+          instruction: 'Make the dialogue sharper.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+        },
+        proposedInstruction: message.proposedInstruction,
+        startedAt: 1, updatedAt: 3
+      };
+      if (message.type === 'apply-instruction-improvement') return { ok: true };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="improve-instruction"]').trigger('click');
+    expect(wrapper.get('[data-testid="improvement-charge-dialog"]').text()).toContain('maximum estimated charge');
+    await wrapper.get('[data-testid="suppress-improvement-charge"]').setValue(true);
+    await wrapper.get('[data-testid="confirm-improvement"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'set-ai-charge-confirmation-suppressed', suppressed: true
+    });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      instruction: 'Make the dialogue sharper.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      replaceExisting: false
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    await flushPromises();
+    const proposal = wrapper.get<HTMLTextAreaElement>('[data-testid="improved-instruction"]');
+    expect(proposal.element.value).toContain('Sharpen the dialogue');
+    await proposal.setValue('Sharpen every exchange without changing its meaning.');
+    await vi.advanceTimersByTimeAsync(300);
+    await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'update-instruction-improvement',
+      workId: '12345',
+      proposedInstruction: 'Sharpen every exchange without changing its meaning.',
+      expectedUpdatedAt: 2
+    });
+    await wrapper.get('[data-testid="apply-improved-instruction"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Sharpen every exchange without changing its meaning.');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'apply-instruction-improvement',
+      tabId: 7,
+      workId: '12345',
+      proposedInstruction: 'Sharpen every exchange without changing its meaning.',
+      expectedProposalUpdatedAt: 3,
+      expectedCurrentInstruction: 'Make the dialogue sharper.',
+      expectedCurrentGuardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      staleConfirmed: false
+    });
+  });
+
+  it('disables Instruction improvement while another provider operation is active', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: 'Improve this.' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'get-provider-operation-status') return { busy: true };
+      if (message.type === 'refresh-provider-model') return {
+        available: true,
+        pricingKnown: false,
+        provider: { baseUrl: 'https://provider.example/v1', model: 'model', contextLimit: 8000 }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="improve-instruction"]').element.disabled).toBe(true);
   });
 
   it('reconnects after reloading an AO3 tab whose content script was disconnected', async () => {

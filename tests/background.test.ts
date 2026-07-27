@@ -113,6 +113,155 @@ describe('background provider access', () => {
     expect(stored.provider).toBeUndefined();
   });
 
+  it('improves an instruction without disclosing story content and retains the proposal by work', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000,
+        maxOutputTokens: 4096
+      }
+    });
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(new Response(JSON.stringify({
+      choices: [{
+        message: { content: JSON.stringify({ proposedInstruction: 'Make the dialogue more concise while preserving its meaning.' }) },
+        finish_reason: 'stop'
+      }]
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    await expect(listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      instruction: 'Fix the dialogue.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).resolves.toMatchObject({ ok: true, improvement: { status: 'active', workId: '12345' } });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-instruction-improvement', workId: '12345'
+    })).resolves.toMatchObject({
+      status: 'completed',
+      proposedInstruction: 'Make the dialogue more concise while preserving its meaning.'
+    }));
+
+    const request = vi.mocked(globalThis.fetch).mock.calls.at(-1);
+    const body = JSON.parse(String((request?.[1] as RequestInit | undefined)?.body)) as {
+      messages: Array<{ role: string; content: string }>;
+      max_tokens: number;
+    };
+    const disclosed = body.messages.map(({ content }) => content).join('\n');
+    expect(disclosed).toContain('Fix the dialogue.');
+    expect(disclosed).toContain('"dialogue":"preserve-meaning"');
+    expect(disclosed).not.toContain('Story text.');
+    expect(body.max_tokens).toBe(2048);
+
+    await expect(listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      instruction: 'Try again.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).resolves.toEqual({
+      ok: false,
+      error: 'Confirm replacement of the existing unapplied improved instruction first.'
+    });
+    const completed = await listener?.({
+      type: 'get-instruction-improvement', workId: '12345'
+    }) as { updatedAt: number };
+    await expect(listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      instruction: 'Try again.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      replaceExisting: true,
+      expectedExistingUpdatedAt: completed.updatedAt - 1
+    })).resolves.toEqual({
+      ok: false,
+      error: 'The unapplied improved instruction changed after confirmation. Review it and try again.'
+    });
+
+    await listener?.({
+      type: 'save-instruction-draft',
+      tabId: 7,
+      workId: '12345',
+      instruction: 'Fix the dialogue.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
+    await expect(listener?.({
+      type: 'apply-instruction-improvement',
+      tabId: 7,
+      workId: '12345',
+      proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
+      expectedProposalUpdatedAt: completed.updatedAt,
+      expectedCurrentInstruction: 'Fix the dialogue.',
+      expectedCurrentGuardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      staleConfirmed: false
+    })).resolves.toEqual({ ok: true });
+    await expect(listener?.({
+      type: 'get-instruction-draft', tabId: 7, workId: '12345'
+    })).resolves.toMatchObject({
+      instruction: 'Make the dialogue more concise while preserving its meaning.',
+      presetOrigin: undefined
+    });
+  });
+
+  it('does not start an Instruction improvement while a connection test is active', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    const provider = {
+      baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000
+    };
+    await listener?.({ type: 'save-provider', provider });
+    let release: (() => void) | undefined;
+    vi.mocked(globalThis.fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => {
+      release = () => resolve(new Response(JSON.stringify({
+        choices: [{ message: { content: 'OK' } }]
+      }), { status: 200 }));
+    }));
+
+    const connectionTest = listener?.({ type: 'test-provider', provider });
+    await vi.waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
+    await expect(listener?.({ type: 'get-provider-operation-status' })).resolves.toEqual({ busy: true });
+    await expect(listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      instruction: 'Improve this.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    })).resolves.toEqual({ ok: false, error: 'Another provider operation is already active.' });
+
+    release?.();
+    await connectionTest;
+  });
+
+  it('stops an active Instruction improvement when Global Pause is enabled', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000 }
+    });
+    vi.mocked(globalThis.fetch).mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+    }));
+
+    await listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      instruction: 'Improve this.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
+    await listener?.({ type: 'set-paused', paused: true });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-instruction-improvement', workId: '12345'
+    })).resolves.toMatchObject({
+      status: 'failed',
+      error: 'Transformation stopped because CanonShifter was paused.'
+    }));
+  });
+
   it('changes Context profiles without exposing or replacing the saved credential', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;

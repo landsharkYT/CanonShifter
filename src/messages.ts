@@ -96,6 +96,13 @@ export type RuntimeMessage =
   | { type: 'get-generation-session'; tabId: number; workId: string }
   | { type: 'get-instruction-draft'; tabId: number; workId: string }
   | { type: 'save-instruction-draft'; tabId: number; workId: string; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }
+  | { type: 'get-instruction-improvement'; workId: string }
+  | { type: 'start-instruction-improvement'; workId: string; instruction: string; guardrails: TransformationGuardrails; replaceExisting?: boolean; expectedExistingUpdatedAt?: number }
+  | { type: 'update-instruction-improvement'; workId: string; proposedInstruction: string; expectedUpdatedAt: number }
+  | { type: 'apply-instruction-improvement'; tabId: number; workId: string; proposedInstruction: string; expectedProposalUpdatedAt: number; expectedCurrentInstruction: string; expectedCurrentGuardrails: TransformationGuardrails; staleConfirmed: boolean }
+  | { type: 'discard-instruction-improvement'; workId: string }
+  | { type: 'get-provider-operation-status' }
+  | { type: 'set-ai-charge-confirmation-suppressed'; suppressed: boolean }
   | { type: 'list-user-presets' }
   | { type: 'get-preset-library-status' }
   | { type: 'create-user-preset'; input: UserPresetInput }

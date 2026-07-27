@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { browser } from 'wxt/browser';
 import type { GenerationSession, PageInfo, PresetDraftOrigin } from '../../src/messages';
-import type { ProviderSettings, TokenUsage } from '../../src/retention/service';
+import type { InstructionImprovement, ProviderSettings, TokenUsage } from '../../src/retention/service';
 import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
   MAX_LENGTH_PERCENT,
@@ -20,6 +20,10 @@ import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformation
 import type { RangeJob } from '../../src/range/service';
 import { tagCount } from '../../src/tag-context';
 import { chapterWordCountComparison, wordCountDifferenceLabel } from '../../src/word-count';
+import {
+  INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
+  instructionImprovementMessages
+} from '../../src/instruction-improvement';
 
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
@@ -48,6 +52,15 @@ const styleFidelityGuardrail = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.styleFideli
 const includeTagContext = ref(false);
 const userPresets = shallowRef<UserPreset[]>([]);
 const presetOrigin = shallowRef<PresetDraftOrigin>();
+const instructionImprovement = shallowRef<InstructionImprovement>();
+const proposedInstruction = ref('');
+const chargeConfirmationOpen = ref(false);
+const suppressImprovementCharge = ref(false);
+const aiChargeConfirmationSuppressed = ref(false);
+const startingImprovement = ref(false);
+const providerOperationBusy = ref(false);
+const replacingInstructionImprovement = ref(false);
+const replacingInstructionImprovementUpdatedAt = ref<number>();
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
 const instructionValidationError = computed(() => instructionIssue.value && instructionIssue.value !== 'required'
   ? transformationInstructionError(instruction.value) : undefined);
@@ -181,6 +194,29 @@ const hasSavedWork = computed(() => Boolean(page.value?.saved || page.value?.cha
 const savedWorkEnabled = computed(() => page.value?.saved?.enabled ?? page.value?.chapterResultsEnabled ?? true);
 const generating = computed(() => session.value?.status === 'active');
 const rangeJobOpen = computed(() => Boolean(isRangeJob(rangeJob.value) && !['completed', 'cancelled'].includes(rangeJob.value.status)));
+const improvementActive = computed(() => instructionImprovement.value?.status === 'active');
+const improvementStale = computed(() => Boolean(instructionImprovement.value) && (
+  instruction.value.trim() !== instructionImprovement.value?.snapshot.instruction
+  || !sameGuardrails(selectedGuardrails(), instructionImprovement.value.snapshot.guardrails)
+));
+const improvementMaximumCost = computed(() => {
+  const provider = providerSummary.value?.provider;
+  const pricing = providerSummary.value?.pricingKnown ? provider?.pricing : undefined;
+  if (!provider || !pricing) return undefined;
+  const messages = instructionImprovementMessages(instruction.value.trim(), selectedGuardrails());
+  const outputTokens = Math.min(INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS, provider.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS);
+  const requestBody = JSON.stringify({
+    model: provider.model,
+    messages,
+    max_tokens: outputTokens,
+    stream: true,
+    tools: [],
+    response_format: { type: 'json_object' },
+    ...(isNanoGptEndpoint(provider.baseUrl) ? { stream_options: { include_usage: true } } : {})
+  });
+  const inputTokens = new TextEncoder().encode(requestBody).byteLength + 256;
+  return (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000;
+});
 const controlsLocked = computed(() => generating.value || rangeJobOpen.value || startingGeneration.value || Boolean(acquisitionProgress.value) || !draftReady.value);
 const rangeProgress = computed(() => {
   if (!isRangeJob(rangeJob.value)) return '';
@@ -213,6 +249,7 @@ const progressText = computed(() => {
 let pollTimer: ReturnType<typeof setInterval> | undefined;
 let acquisitionTimer: ReturnType<typeof setInterval> | undefined;
 let draftTimer: ReturnType<typeof setTimeout> | undefined;
+let proposalTimer: ReturnType<typeof setTimeout> | undefined;
 const draftReady = ref(false);
 
 onMounted(async () => {
@@ -221,9 +258,10 @@ onMounted(async () => {
   tabId.value = tab.id;
   try {
     page.value = await discoverPage(tab.id);
-    const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean };
+    const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean; aiChargeConfirmationSuppressed?: boolean };
     paused.value = preferences.paused;
     notesHidden.value = preferences.notesHidden;
+    aiChargeConfirmationSuppressed.value = preferences.aiChargeConfirmationSuppressed === true;
     await initializeEligiblePage();
     await refreshProviderSummary();
   } catch {
@@ -259,6 +297,10 @@ onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer);
   if (acquisitionTimer) clearInterval(acquisitionTimer);
   if (draftTimer) clearTimeout(draftTimer);
+  if (proposalTimer) {
+    clearTimeout(proposalTimer);
+    void persistEditedProposal();
+  }
   void persistDraft();
 });
 
@@ -399,6 +441,9 @@ async function refreshGeneration(): Promise<void> {
   session.value = response?.session;
   const retainedRangeJob = await browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId });
   rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
+  const providerStatus = await browser.runtime.sendMessage({ type: 'get-provider-operation-status' }) as { busy?: boolean } | undefined;
+  providerOperationBusy.value = providerStatus?.busy === true;
+  await refreshInstructionImprovement();
   if (extracted.value.entireWork) await refreshPage().catch(() => undefined);
   if (session.value?.status === 'completed' && previousStatus !== 'completed') {
     instruction.value = '';
@@ -414,15 +459,19 @@ async function focusActiveTab(): Promise<void> {
 
 async function initializeEligiblePage(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
-  const [generation, draft, retainedPresets, retainedRangeJob] = await Promise.all([
+  const [generation, draft, retainedPresets, retainedRangeJob, retainedImprovement, providerStatus] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ session: GenerationSession } | undefined>,
     browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }>,
     browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>,
-    browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId }) as Promise<RangeJob | undefined>
+    browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId }) as Promise<RangeJob | undefined>,
+    browser.runtime.sendMessage({ type: 'get-instruction-improvement', workId: extracted.value.workId }) as Promise<InstructionImprovement | undefined>,
+    browser.runtime.sendMessage({ type: 'get-provider-operation-status' }) as Promise<{ busy?: boolean } | undefined>
   ]);
   userPresets.value = retainedPresets ?? [];
   session.value = generation?.session;
   rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
+  setInstructionImprovement(retainedImprovement);
+  providerOperationBusy.value = providerStatus?.busy === true;
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
   presetOrigin.value = generation?.session?.presetOrigin ?? draft?.presetOrigin;
   includeTagContext.value = tagContextAvailable.value && (generation?.session?.includeTagContext ?? draft?.includeTagContext ?? false);
@@ -438,6 +487,147 @@ async function initializeEligiblePage(): Promise<void> {
   styleFidelityGuardrail.value = restoredGuardrails.styleFidelity !== false;
   draftReady.value = true;
   if (!pollTimer) pollTimer = setInterval(() => { void refreshGeneration(); }, 500);
+}
+
+function setInstructionImprovement(next: InstructionImprovement | undefined): void {
+  const changed = next?.updatedAt !== instructionImprovement.value?.updatedAt
+    || next?.status !== instructionImprovement.value?.status;
+  instructionImprovement.value = next;
+  if (changed && next?.status === 'completed') proposedInstruction.value = next.proposedInstruction ?? '';
+}
+
+async function refreshInstructionImprovement(): Promise<void> {
+  if (!extracted.value) return;
+  const retained = await browser.runtime.sendMessage({
+    type: 'get-instruction-improvement', workId: extracted.value.workId
+  }) as InstructionImprovement | undefined;
+  setInstructionImprovement(retained);
+}
+
+async function requestInstructionImprovement(): Promise<void> {
+  if (!instruction.value.trim() || improvementActive.value || startingImprovement.value) return;
+  replacingInstructionImprovement.value = instructionImprovement.value?.status === 'completed';
+  replacingInstructionImprovementUpdatedAt.value = replacingInstructionImprovement.value
+    ? instructionImprovement.value?.updatedAt
+    : undefined;
+  if (replacingInstructionImprovement.value
+    && !globalThis.confirm('Replace the existing unapplied improved instruction with a new charged request?')) {
+    replacingInstructionImprovement.value = false;
+    replacingInstructionImprovementUpdatedAt.value = undefined;
+    return;
+  }
+  if (aiChargeConfirmationSuppressed.value) {
+    await startInstructionImprovement();
+    return;
+  }
+  suppressImprovementCharge.value = false;
+  chargeConfirmationOpen.value = true;
+}
+
+async function confirmInstructionImprovement(): Promise<void> {
+  if (suppressImprovementCharge.value) {
+    await browser.runtime.sendMessage({ type: 'set-ai-charge-confirmation-suppressed', suppressed: true });
+    aiChargeConfirmationSuppressed.value = true;
+  }
+  chargeConfirmationOpen.value = false;
+  await startInstructionImprovement();
+}
+
+function cancelInstructionImprovementConfirmation(): void {
+  chargeConfirmationOpen.value = false;
+  replacingInstructionImprovement.value = false;
+  replacingInstructionImprovementUpdatedAt.value = undefined;
+}
+
+async function startInstructionImprovement(): Promise<void> {
+  if (!extracted.value || startingImprovement.value) return;
+  error.value = '';
+  startingImprovement.value = true;
+  try {
+    await persistDraft();
+    const result = await browser.runtime.sendMessage({
+      type: 'start-instruction-improvement',
+      workId: extracted.value.workId,
+      instruction: instruction.value.trim(),
+      guardrails: selectedGuardrails(),
+      replaceExisting: replacingInstructionImprovement.value,
+      ...(replacingInstructionImprovement.value
+        ? { expectedExistingUpdatedAt: replacingInstructionImprovementUpdatedAt.value }
+        : {})
+    }) as { ok: boolean; error?: string; improvement?: InstructionImprovement } | undefined;
+    if (!result?.ok || !result.improvement) {
+      error.value = result?.error ?? 'Instruction improvement could not start.';
+      return;
+    }
+    setInstructionImprovement(result.improvement);
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
+  } finally {
+    startingImprovement.value = false;
+    replacingInstructionImprovement.value = false;
+    replacingInstructionImprovementUpdatedAt.value = undefined;
+  }
+}
+
+function scheduleProposalPersistence(): void {
+  if (proposalTimer) clearTimeout(proposalTimer);
+  proposalTimer = setTimeout(() => { void persistEditedProposal(); }, 300);
+}
+
+async function persistEditedProposal(): Promise<void> {
+  if (proposalTimer) clearTimeout(proposalTimer);
+  proposalTimer = undefined;
+  const retained = instructionImprovement.value;
+  if (!extracted.value || retained?.status !== 'completed' || !proposedInstruction.value.trim()) return;
+  try {
+    instructionImprovement.value = await browser.runtime.sendMessage({
+      type: 'update-instruction-improvement',
+      workId: extracted.value.workId,
+      proposedInstruction: proposedInstruction.value,
+      expectedUpdatedAt: retained.updatedAt
+    }) as InstructionImprovement;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'The edited improved instruction could not be retained.';
+  }
+}
+
+async function applyInstructionImprovement(): Promise<void> {
+  if (!tabId.value || !extracted.value || !proposedInstruction.value.trim()) return;
+  const stale = improvementStale.value;
+  if (stale
+    && !globalThis.confirm('The instruction or guardrails changed after this proposal started. Replace the newer instruction with this proposal?')) return;
+  await persistDraft();
+  if (proposalTimer) await persistEditedProposal();
+  const retained = instructionImprovement.value;
+  if (retained?.status !== 'completed') return;
+  const nextInstruction = proposedInstruction.value.trim();
+  const result = await browser.runtime.sendMessage({
+    type: 'apply-instruction-improvement',
+    tabId: tabId.value,
+    workId: extracted.value.workId,
+    proposedInstruction: nextInstruction,
+    expectedProposalUpdatedAt: retained.updatedAt,
+    expectedCurrentInstruction: instruction.value,
+    expectedCurrentGuardrails: selectedGuardrails(),
+    staleConfirmed: stale
+  }) as { ok: boolean; error?: string } | undefined;
+  if (!result?.ok) {
+    error.value = result?.error ?? 'The improved instruction could not be applied.';
+    return;
+  }
+  instruction.value = nextInstruction;
+  presetOrigin.value = undefined;
+  setInstructionImprovement(undefined);
+  proposedInstruction.value = '';
+}
+
+async function discardInstructionImprovement(): Promise<void> {
+  if (!extracted.value || improvementActive.value) return;
+  if (proposalTimer) clearTimeout(proposalTimer);
+  proposalTimer = undefined;
+  await browser.runtime.sendMessage({ type: 'discard-instruction-improvement', workId: extracted.value.workId });
+  setInstructionImprovement(undefined);
+  proposedInstruction.value = '';
 }
 
 async function persistDraft(): Promise<void> {
@@ -679,6 +869,36 @@ function usageText(usage: TokenUsage): string {
       <p class="status">Transformation base: {{ selectedChapterVersion ? `V${selectedChapterVersion.versionNumber}` : 'Source' }}</p>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
+      <button
+        data-testid="improve-instruction"
+        :disabled="paused || controlsLocked || providerOperationBusy || improvementActive || startingImprovement || Boolean(instructionIssue) || !providerReady || !providerSummary?.provider || providerSummary.available === false"
+        @click="requestInstructionImprovement"
+      >
+        {{ improvementActive || startingImprovement ? 'Improving prompt…' : 'Improve prompt with AI…' }}
+      </button>
+      <p v-if="improvementActive" class="progress" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Improving instruction…</p>
+      <section v-else-if="instructionImprovement?.status === 'failed'" class="improvement-panel" aria-labelledby="improvement-failed-heading">
+        <h2 id="improvement-failed-heading">Instruction improvement failed</h2>
+        <p class="error">{{ instructionImprovement.error }}</p>
+        <div class="dialog-actions">
+          <button @click="requestInstructionImprovement">Try again…</button>
+          <button @click="discardInstructionImprovement">Dismiss</button>
+        </div>
+      </section>
+      <section v-else-if="instructionImprovement?.status === 'completed'" class="improvement-panel" aria-labelledby="improvement-preview-heading">
+        <h2 id="improvement-preview-heading">Improved instruction preview</h2>
+        <p v-if="improvementStale" class="warning" role="alert">The instruction or guardrails changed after this proposal started. Applying it will replace the newer instruction; guardrails will remain unchanged.</p>
+        <label>Current instruction
+          <textarea :value="instruction" readonly rows="4"></textarea>
+        </label>
+        <label>Improved instruction
+          <textarea v-model="proposedInstruction" data-testid="improved-instruction" rows="6" maxlength="10000" @input="scheduleProposalPersistence"></textarea>
+        </label>
+        <div class="dialog-actions">
+          <button class="primary" data-testid="apply-improved-instruction" :disabled="controlsLocked || !proposedInstruction.trim()" @click="applyInstructionImprovement">{{ improvementStale ? 'Replace current instruction' : 'Use improved instruction' }}</button>
+          <button @click="discardInstructionImprovement">Keep current instruction</button>
+        </div>
+      </section>
       <fieldset class="guardrails" :disabled="controlsLocked">
         <legend>Transformation guardrails</legend>
         <div class="length-heading"><span>Length</span><label><input v-model="aiChoosesLength" data-testid="ai-length-choice" type="checkbox"> AI’s choice</label></div>
@@ -715,7 +935,7 @@ function usageText(usage: TokenUsage): string {
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || rangeJobOpen || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      <button v-else class="primary" :disabled="paused || rangeJobOpen || providerOperationBusy || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button>
@@ -729,6 +949,19 @@ function usageText(usage: TokenUsage): string {
             <span class="word-count-difference" :data-direction="visibleWordCounts.direction">{{ wordCountDifferenceLabel(visibleWordCounts) }}</span>
           </template>
         </p>
+      </div>
+      <div v-if="chargeConfirmationOpen" class="modal-backdrop">
+        <section data-testid="improvement-charge-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="improvement-charge-heading">
+          <h2 id="improvement-charge-heading">Provider charge</h2>
+          <p>Improving this prompt makes one request to your configured AI provider and may incur a provider charge.</p>
+          <p v-if="improvementMaximumCost !== undefined">The maximum estimated charge is {{ formatUsd(improvementMaximumCost) }}. This is an estimate; final billing may differ.</p>
+          <p v-else>Provider charge amount unavailable. Check your provider’s pricing before continuing.</p>
+          <label><input v-model="suppressImprovementCharge" data-testid="suppress-improvement-charge" type="checkbox"> Don’t show me again</label>
+          <div class="dialog-actions">
+            <button class="primary" data-testid="confirm-improvement" @click="confirmInstructionImprovement">Improve prompt</button>
+            <button @click="cancelInstructionImprovementConfirmation">Cancel</button>
+          </div>
+        </section>
       </div>
     </template>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
@@ -746,6 +979,14 @@ main { display: grid; gap: .7rem; padding: 1rem; }
 .word-count-difference[data-direction="same"] { color: #63584e; }
 .range-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .5rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
 .range-summary p { margin: 0; }
+.improvement-panel, .modal { display: grid; gap: .55rem; padding: .7rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
+.improvement-panel h2, .modal h2 { margin: 0; font-size: 1rem; }
+.improvement-panel label { display: grid; gap: .25rem; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .45rem; }
+.warning { margin: 0; color: #8a5200; }
+.modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(36 29 24 / .45); z-index: 10; }
+.modal { width: min(28rem, calc(100vw - 2rem)); box-sizing: border-box; box-shadow: 0 .5rem 2rem rgb(36 29 24 / .25); }
+.modal p { margin: 0; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .preset-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; color: #63584e; font-size: .85rem; } .preset-actions { display: flex; flex-wrap: wrap; gap: .35rem; } .preset-actions button { padding: .25rem .4rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>

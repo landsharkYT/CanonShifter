@@ -130,6 +130,61 @@ describe('retention service', () => {
     expect(await service.preferences()).toMatchObject({ paused: true });
   });
 
+  it('retains one unapplied Instruction improvement per work without adding it to backups', async () => {
+    const service = createRetentionService(createMemoryStore());
+    const proposal = {
+      workId: '12345',
+      status: 'completed' as const,
+      snapshot: { instruction: 'Make it warmer.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS },
+      proposedInstruction: 'Increase the warmth of the prose while preserving its meaning.',
+      startedAt: 1,
+      updatedAt: 2
+    };
+
+    await service.saveInstructionImprovement(proposal);
+    await service.setAiChargeConfirmationSuppressed(true);
+
+    await expect(service.instructionImprovement('12345')).resolves.toEqual(proposal);
+    const edited = await service.updateInstructionImprovementProposal(
+      '12345',
+      proposal.updatedAt,
+      'Increase warmth while preserving meaning.'
+    );
+    await expect(service.instructionImprovement('12345')).resolves.toEqual(edited);
+    await expect(service.beginInstructionImprovement({
+      ...proposal,
+      status: 'active',
+      proposedInstruction: undefined,
+      updatedAt: 4
+    }, edited.updatedAt - 1)).rejects.toThrow('changed after confirmation');
+    await expect(service.instructionImprovement('12345')).resolves.toEqual(edited);
+    await expect(service.preferences()).resolves.toMatchObject({ aiChargeConfirmationSuppressed: true });
+    const backup = await service.exportBackup();
+    expect(backup).not.toContain('Increase the warmth');
+    expect(backup).not.toContain('Increase warmth');
+
+    await service.remove('12345');
+    await expect(service.instructionImprovement('12345')).resolves.toBeUndefined();
+  });
+
+  it('marks an orphaned active Instruction improvement as failed without retrying it', async () => {
+    const service = createRetentionService(createMemoryStore());
+    await service.saveInstructionImprovement({
+      workId: '12345',
+      status: 'active',
+      snapshot: { instruction: 'Clarify this.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS },
+      startedAt: 1,
+      updatedAt: 1
+    });
+
+    await service.interruptInstructionImprovements();
+
+    await expect(service.instructionImprovement('12345')).resolves.toMatchObject({
+      status: 'failed',
+      error: 'Instruction improvement was interrupted. Try again to make a new provider request.'
+    });
+  });
+
   it('rejects retained User presets whose map key does not match their stable ID', async () => {
     const memory = createMemoryStore();
     const source = createRetentionService(memory);

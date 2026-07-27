@@ -68,6 +68,19 @@ export interface ProviderSettings {
   pricing?: PricingSnapshot;
 }
 
+export interface InstructionImprovement {
+  workId: string;
+  status: 'active' | 'completed' | 'failed';
+  snapshot: {
+    instruction: string;
+    guardrails: TransformationGuardrails;
+  };
+  proposedInstruction?: string;
+  startedAt: number;
+  updatedAt: number;
+  error?: string;
+}
+
 export interface DiagnosticRecord {
   at: string;
   category: 'provider' | 'storage' | 'extraction' | 'page';
@@ -81,8 +94,10 @@ interface PersistedState {
   paused: boolean;
   notesHidden: boolean;
   onboarded: boolean;
+  aiChargeConfirmationSuppressed: boolean;
   diagnostics: DiagnosticRecord[];
   userPresets: Record<string, UserPreset>;
+  instructionImprovements: Record<string, InstructionImprovement>;
 }
 
 interface BackupPayloadV3 {
@@ -145,8 +160,10 @@ export function createRetentionService(store: KeyValueStore) {
       paused: false,
       notesHidden: false,
       onboarded: false,
+      aiChargeConfirmationSuppressed: false,
       diagnostics: [],
-      userPresets: {}
+      userPresets: {},
+      instructionImprovements: {}
     };
   }
 
@@ -180,8 +197,10 @@ export function createRetentionService(store: KeyValueStore) {
       await serializeStateMutation(async () => {
         const current = await state();
         const transformations = { ...current.transformations };
+        const instructionImprovements = { ...current.instructionImprovements };
         delete transformations[workId];
-        await persist({ ...current, transformations });
+        delete instructionImprovements[workId];
+        await persist({ ...current, transformations, instructionImprovements });
       });
     },
 
@@ -220,9 +239,14 @@ export function createRetentionService(store: KeyValueStore) {
       await serializeStateMutation(async () => persist({ ...(await state()), paused }));
     },
 
-    async preferences(): Promise<Pick<PersistedState, 'paused' | 'notesHidden' | 'onboarded'>> {
+    async preferences(): Promise<Pick<PersistedState, 'paused' | 'notesHidden' | 'onboarded' | 'aiChargeConfirmationSuppressed'>> {
       const current = await state();
-      return { paused: current.paused, notesHidden: current.notesHidden, onboarded: current.onboarded };
+      return {
+        paused: current.paused,
+        notesHidden: current.notesHidden,
+        onboarded: current.onboarded,
+        aiChargeConfirmationSuppressed: current.aiChargeConfirmationSuppressed
+      };
     },
 
     async setNotesHidden(notesHidden: boolean): Promise<void> {
@@ -231,6 +255,101 @@ export function createRetentionService(store: KeyValueStore) {
 
     async setOnboarded(onboarded: boolean): Promise<void> {
       await serializeStateMutation(async () => persist({ ...(await state()), onboarded }));
+    },
+
+    async setAiChargeConfirmationSuppressed(aiChargeConfirmationSuppressed: boolean): Promise<void> {
+      await serializeStateMutation(async () => persist({ ...(await state()), aiChargeConfirmationSuppressed }));
+    },
+
+    async instructionImprovement(workId: string): Promise<InstructionImprovement | undefined> {
+      return (await state()).instructionImprovements[workId];
+    },
+
+    async saveInstructionImprovement(improvement: InstructionImprovement): Promise<void> {
+      await serializeStateMutation(async () => {
+        const current = await state();
+        await persist({
+          ...current,
+          instructionImprovements: { ...current.instructionImprovements, [improvement.workId]: improvement }
+        });
+      });
+    },
+
+    async beginInstructionImprovement(
+      improvement: InstructionImprovement,
+      expectedExistingUpdatedAt?: number
+    ): Promise<void> {
+      await serializeStateMutation(async () => {
+        const current = await state();
+        const existing = current.instructionImprovements[improvement.workId];
+        if (existing?.status === 'completed') {
+          if (expectedExistingUpdatedAt === undefined) {
+            throw new Error('Confirm replacement of the existing unapplied improved instruction first.');
+          }
+          if (existing.updatedAt !== expectedExistingUpdatedAt) {
+            throw new Error('The unapplied improved instruction changed after confirmation. Review it and try again.');
+          }
+        }
+        await persist({
+          ...current,
+          instructionImprovements: { ...current.instructionImprovements, [improvement.workId]: improvement }
+        });
+      });
+    },
+
+    async updateInstructionImprovementProposal(
+      workId: string,
+      expectedUpdatedAt: number,
+      proposedInstruction: string
+    ): Promise<InstructionImprovement> {
+      return serializeStateMutation(async () => {
+        const proposal = proposedInstruction.trim();
+        if (!proposal || proposal.length > 10_000) throw new Error('The improved instruction must contain 1–10,000 characters.');
+        const current = await state();
+        const existing = current.instructionImprovements[workId];
+        if (!existing || existing.status !== 'completed') throw new Error('That Instruction improvement is no longer available.');
+        if (existing.updatedAt !== expectedUpdatedAt) throw new Error('That Instruction improvement changed in another popup.');
+        const updated = {
+          ...existing,
+          proposedInstruction: proposal,
+          updatedAt: Math.max(Date.now(), existing.updatedAt + 1)
+        };
+        await persist({
+          ...current,
+          instructionImprovements: { ...current.instructionImprovements, [workId]: updated }
+        });
+        return updated;
+      });
+    },
+
+    async removeInstructionImprovement(workId: string): Promise<void> {
+      await serializeStateMutation(async () => {
+        const current = await state();
+        const instructionImprovements = { ...current.instructionImprovements };
+        delete instructionImprovements[workId];
+        await persist({ ...current, instructionImprovements });
+      });
+    },
+
+    async interruptInstructionImprovements(): Promise<void> {
+      await serializeStateMutation(async () => {
+        const current = await state();
+        const now = Date.now();
+        const instructionImprovements = Object.fromEntries(
+          Object.entries(current.instructionImprovements).map(([workId, improvement]) => [
+            workId,
+            improvement.status === 'active'
+              ? {
+                  ...improvement,
+                  status: 'failed' as const,
+                  error: 'Instruction improvement was interrupted. Try again to make a new provider request.',
+                  updatedAt: now
+                }
+              : improvement
+          ])
+        );
+        await persist({ ...current, instructionImprovements });
+      });
     },
 
     async recordDiagnostic(record: Omit<DiagnosticRecord, 'at'>): Promise<void> {
@@ -359,8 +478,10 @@ export function createRetentionService(store: KeyValueStore) {
           paused: parsed.paused,
           notesHidden: parsed.notesHidden,
           onboarded: parsed.onboarded,
+          aiChargeConfirmationSuppressed: current.aiChargeConfirmationSuppressed,
           diagnostics: [],
-          userPresets
+          userPresets,
+          instructionImprovements: {}
         };
         await persist(next);
         try {
@@ -568,6 +689,16 @@ function migratePersistedState(stored: PersistedState): PersistedState {
     ])),
     diagnostics: stored.diagnostics ?? [],
     userPresets,
+    aiChargeConfirmationSuppressed: stored.aiChargeConfirmationSuppressed === true,
+    instructionImprovements: Object.fromEntries(
+      Object.entries(stored.instructionImprovements ?? {}).filter(([workId, improvement]) =>
+        workId === improvement.workId
+        && improvement.snapshot?.instruction?.trim()
+        && improvement.snapshot.instruction.length <= 10_000
+        && isTransformationGuardrails(improvement.snapshot.guardrails)
+        && ['active', 'completed', 'failed'].includes(improvement.status)
+      )
+    ),
     provider: stored.provider ? normalizeProviderSettings(stored.provider) : undefined
   };
 }
