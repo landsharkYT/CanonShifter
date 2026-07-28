@@ -259,12 +259,59 @@ describe('reader popup', () => {
     await flushPromises();
 
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
-      type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: 17
+      type: 'enable-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-desktop',
+      tabId: 17
     });
     expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://www.fanfiction.net/*'] });
     expect(browserMock.permissions.contains).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('Transformation instruction');
     expect(wrapper.get('[data-testid="tag-context-control"]').text()).toContain('Include story details in context');
+  });
+
+  it('offers a separate mobile permission action on m.fanfiction.net', async () => {
+    vi.useFakeTimers();
+    let enabled = false;
+    browserMock.permissions.request.mockResolvedValue(true);
+    browserMock.tabs.query.mockResolvedValue([{ id: 18, url: 'https://m.fanfiction.net/s/9001/2/Synthetic-Story' }]);
+    browserMock.tabs.sendMessage.mockImplementation(async () => {
+      if (!enabled) throw new Error('Could not establish connection');
+      return {
+        ...eligiblePage,
+        extraction: {
+          ...eligiblePage.extraction,
+          sourceId: 'fanfiction-net',
+          pageFamilyId: 'fanfiction-net-mobile',
+          nativeWorkId: '9001',
+          workId: 'fanfiction-net:9001',
+          currentChapterId: '2'
+        }
+      };
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: false };
+      if (message.type === 'enable-source-access') { enabled = true; return { granted: true, enabled: true }; }
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    expect(wrapper.get('[data-testid="enable-fanfiction-net-mobile"]').text()).toBe('Enable m.fanfiction.net');
+
+    await wrapper.get('[data-testid="enable-fanfiction-net-mobile"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://m.fanfiction.net/*'] });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'enable-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile',
+      tabId: 18
+    });
   });
 
   it('toggles between source and a saved transformation with a checkbox', async () => {
@@ -547,6 +594,34 @@ describe('reader popup', () => {
     browserMock.tabs.sendMessage.mockResolvedValue({ ...eligiblePage, extraction: { ...eligiblePage.extraction, tagContext: { groups: [] } } });
     const empty = mount(App); await flushPromises();
     expect(empty.get('[data-testid="tag-context-control"]').attributes('title')).toBe('No supported tags are available for this work.');
+  });
+
+  it('describes unvalidated FanFiction.net Story details as unavailable', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://m.fanfiction.net/s/9001/1/Story' }]);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) =>
+      message.type === 'get-preferences'
+        ? { paused: false, notesHidden: false }
+        : message.type === 'get-instruction-draft'
+          ? { instruction: '' }
+          : undefined
+    );
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      extraction: {
+        ...eligiblePage.extraction,
+        sourceId: 'fanfiction-net',
+        pageFamilyId: 'fanfiction-net-mobile',
+        workId: 'fanfiction-net:9001',
+        tagContext: undefined
+      }
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="tag-context-control"]').attributes('title')).toBe(
+      'Story details are unavailable for this work because the page metadata could not be validated.'
+    );
   });
 
   it('requires a content category before running the softening preset', async () => {

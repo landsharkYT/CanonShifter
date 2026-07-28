@@ -21,6 +21,7 @@ export interface ChapterSnapshot {
 
 export interface ChapteredWorkSnapshot {
   sourceId?: string;
+  pageFamilyId?: string;
   nativeWorkId?: string;
   workId: string;
   workTitle?: string;

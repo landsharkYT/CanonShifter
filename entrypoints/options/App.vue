@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, shallowRef } from 'vue';
+import { computed, onMounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
 import { isNanoGptEndpoint, providerOriginPattern, type ProviderModel } from '../../src/provider/client';
 import type { ContextProfile } from '../../src/provider/context-profile';
@@ -23,18 +23,24 @@ const providerConfigured = ref(false);
 const showAiChargeConfirmations = ref(true);
 type SourceState = { granted: boolean; enabled: boolean; active: boolean };
 const ao3Access = ref<SourceState>({ granted: true, enabled: true, active: false });
-const fanFictionAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
+const fanFictionDesktopAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
+const fanFictionMobileAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
+const fanFictionAccessSummary = computed(() => {
+  const enabled = [fanFictionDesktopAccess.value, fanFictionMobileAccess.value].filter((state) => state.enabled).length;
+  return enabled === 0 ? 'No sites enabled' : `${enabled} of 2 sites enabled`;
+});
 const activeMenu = ref<'sources' | 'settings'>('settings');
 const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: string; bytes: number; chapters: number }> }>({ totalBytes: 0, works: [] });
 
 onMounted(async () => {
-  const [preferences, retainedDiagnostics, storage, savedProfile, ao3SourceAccess, fanFictionSourceAccess] = await Promise.all([
+  const [preferences, retainedDiagnostics, storage, savedProfile, ao3SourceAccess, fanFictionDesktopSourceAccess, fanFictionMobileSourceAccess] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean; aiChargeConfirmationSuppressed?: boolean }>,
     browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
     browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>,
     browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>,
     browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'ao3' }) as Promise<Partial<SourceState>>,
-    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }) as Promise<Partial<SourceState>>
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-desktop' }) as Promise<Partial<SourceState>>,
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-mobile' }) as Promise<Partial<SourceState>>
   ]);
   acknowledged.value = preferences.onboarded;
   showAiChargeConfirmations.value = preferences.aiChargeConfirmationSuppressed !== true;
@@ -48,39 +54,45 @@ onMounted(async () => {
     enabled: ao3SourceAccess?.enabled !== false,
     active: ao3SourceAccess?.active === true
   };
-  fanFictionAccess.value = {
-    granted: fanFictionSourceAccess?.granted === true,
-    enabled: fanFictionSourceAccess?.enabled === true,
-    active: fanFictionSourceAccess?.active === true
-  };
+  fanFictionDesktopAccess.value = sourceState(fanFictionDesktopSourceAccess);
+  fanFictionMobileAccess.value = sourceState(fanFictionMobileSourceAccess);
   if (savedProfile?.contextProfile) contextProfile.value = savedProfile.contextProfile;
 });
 
-async function enableFanFictionNet(): Promise<void> {
+async function enableFanFictionNetPageFamily(
+  pageFamilyId: 'fanfiction-net-desktop' | 'fanfiction-net-mobile',
+  hostname: 'www.fanfiction.net' | 'm.fanfiction.net'
+): Promise<void> {
+  const target = pageFamilyId === 'fanfiction-net-desktop' ? fanFictionDesktopAccess : fanFictionMobileAccess;
   try {
-    const permission = { origins: ['https://www.fanfiction.net/*'] };
+    const permission = { origins: [`https://${hostname}/*`] };
     const granted = await browser.permissions.request(permission);
     if (!granted) {
-      fanFictionAccess.value = { granted: false, enabled: false, active: false };
-      message.value = 'FanFiction.net access was not granted.';
+      target.value = { granted: false, enabled: false, active: false };
+      message.value = `${hostname} access was not granted.`;
       return;
     }
-    await browser.runtime.sendMessage({ type: 'enable-source-access', sourceId: 'fanfiction-net' });
-    fanFictionAccess.value = await readSourceState('fanfiction-net');
-    message.value = fanFictionAccess.value.enabled
-      ? 'FanFiction.net enabled.'
-      : 'FanFiction.net could not be enabled.';
+    await browser.runtime.sendMessage({ type: 'enable-source-access', sourceId: 'fanfiction-net', pageFamilyId });
+    target.value = await readSourceState('fanfiction-net', pageFamilyId);
+    message.value = target.value.enabled
+      ? `${hostname} enabled.`
+      : `${hostname} could not be enabled.`;
   } catch (error) {
-    fanFictionAccess.value = await readSourceState('fanfiction-net').catch(() => fanFictionAccess.value);
-    message.value = error instanceof Error ? error.message : 'FanFiction.net could not be enabled.';
+    target.value = await readSourceState('fanfiction-net', pageFamilyId).catch(() => target.value);
+    message.value = error instanceof Error ? error.message : `${hostname} could not be enabled.`;
   }
 }
 
-async function revokeFanFictionNet(): Promise<void> {
-  if (fanFictionAccess.value.active && !confirm('Stop the active FanFiction.net request and revoke access? Accepted versions and resumable state will remain.')) return;
-  await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'fanfiction-net' });
-  fanFictionAccess.value = { granted: false, enabled: false, active: false };
-  message.value = 'Source access was removed. Turn it back on to continue.';
+async function revokeFanFictionNetPageFamily(
+  pageFamilyId: 'fanfiction-net-desktop' | 'fanfiction-net-mobile',
+  hostname: 'www.fanfiction.net' | 'm.fanfiction.net'
+): Promise<void> {
+  const target = pageFamilyId === 'fanfiction-net-desktop' ? fanFictionDesktopAccess : fanFictionMobileAccess;
+  target.value = await readSourceState('fanfiction-net', pageFamilyId).catch(() => target.value);
+  if (target.value.active && !confirm(`Stop the active ${hostname} request and revoke access? Accepted versions and resumable state will remain.`)) return;
+  await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'fanfiction-net', pageFamilyId });
+  target.value = { granted: false, enabled: false, active: false };
+  message.value = `${hostname} access was removed. Turn it back on to continue.`;
 }
 
 async function enableAo3(): Promise<void> {
@@ -96,10 +108,21 @@ async function disableAo3(): Promise<void> {
   message.value = 'Archive of Our Own disabled.';
 }
 
-async function readSourceState(sourceId: 'ao3' | 'fanfiction-net'): Promise<SourceState> {
-  const state = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId }) as Partial<SourceState>;
+async function readSourceState(
+  sourceId: 'ao3' | 'fanfiction-net',
+  pageFamilyId?: 'fanfiction-net-desktop' | 'fanfiction-net-mobile'
+): Promise<SourceState> {
+  const state = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId, pageFamilyId }) as Partial<SourceState>;
   return {
     granted: sourceId === 'ao3' || state?.granted === true,
+    enabled: state?.enabled === true,
+    active: state?.active === true
+  };
+}
+
+function sourceState(state: Partial<SourceState> | undefined): SourceState {
+  return {
+    granted: state?.granted === true,
     enabled: state?.enabled === true,
     active: state?.active === true
   };
@@ -292,10 +315,19 @@ async function copyDiagnostics(): Promise<void> {
           <button v-if="ao3Access.enabled" data-testid="disable-ao3" @click="disableAo3">Disable AO3</button>
           <button v-else data-testid="enable-ao3" @click="enableAo3">Enable AO3</button>
         </div>
-        <div class="source-control">
-          <div><h3>FanFiction.net</h3><p>FanFiction.net · {{ fanFictionAccess.enabled ? 'Enabled' : 'Disabled' }}</p><p>Requires permission to read stories on www.fanfiction.net.</p></div>
-          <button v-if="fanFictionAccess.enabled" data-testid="disable-fanfiction-net" @click="revokeFanFictionNet">Disable FanFiction.net</button>
-          <button v-else data-testid="enable-fanfiction-net-settings" @click="enableFanFictionNet">Enable FanFiction.net</button>
+        <div class="source-group">
+          <h3>FanFiction.net</h3>
+          <p>FanFiction.net · {{ fanFictionAccessSummary }}</p>
+          <div class="page-family-control">
+            <div><strong>www.fanfiction.net</strong><p>{{ fanFictionDesktopAccess.enabled ? 'Enabled' : 'Disabled' }}</p></div>
+            <button v-if="fanFictionDesktopAccess.enabled" data-testid="disable-fanfiction-net-desktop" @click="revokeFanFictionNetPageFamily('fanfiction-net-desktop', 'www.fanfiction.net')">Disable www.fanfiction.net</button>
+            <button v-else data-testid="enable-fanfiction-net-desktop" @click="enableFanFictionNetPageFamily('fanfiction-net-desktop', 'www.fanfiction.net')">Enable www.fanfiction.net</button>
+          </div>
+          <div class="page-family-control">
+            <div><strong>m.fanfiction.net</strong><p>{{ fanFictionMobileAccess.enabled ? 'Enabled' : 'Disabled' }}</p></div>
+            <button v-if="fanFictionMobileAccess.enabled" data-testid="disable-fanfiction-net-mobile" @click="revokeFanFictionNetPageFamily('fanfiction-net-mobile', 'm.fanfiction.net')">Disable m.fanfiction.net</button>
+            <button v-else data-testid="enable-fanfiction-net-mobile" @click="enableFanFictionNetPageFamily('fanfiction-net-mobile', 'm.fanfiction.net')">Enable m.fanfiction.net</button>
+          </div>
         </div>
         <p role="status" aria-live="polite">{{ message }}</p>
       </section>
@@ -329,5 +361,5 @@ async function copyDiagnostics(): Promise<void> {
 </template>
 
 <style>
-body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } nav, .provider-actions { display: flex; gap: .5rem; } nav { border-bottom: 1px solid #c9bdb2; padding-bottom: .65rem; } nav button[aria-current="page"] { background: #3b302a; color: #fff; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } .checkbox-label { display: flex; align-items: center; gap: .45rem; width: fit-content; } .checkbox-label input { margin: 0; padding: 0; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; } .source-control { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .8rem 0; border-top: 1px solid #ddd1c7; } .source-control:first-of-type { border-top: 0; } .source-control h3, .source-control p { margin: .2rem 0; }
+body { margin: 0; font: 16px system-ui; background: #fffaf3; color: #241d18; } main { max-width: 48rem; display: grid; gap: .8rem; padding: 2rem; margin: auto; } nav, .provider-actions { display: flex; gap: .5rem; } nav { border-bottom: 1px solid #c9bdb2; padding-bottom: .65rem; } nav button[aria-current="page"] { background: #3b302a; color: #fff; } label { display: grid; gap: .25rem; } input { padding: .45rem; font: inherit; } .checkbox-label { display: flex; align-items: center; gap: .45rem; width: fit-content; } .checkbox-label input { margin: 0; padding: 0; } button { width: fit-content; padding: .5rem .75rem; font: inherit; cursor: pointer; } p { line-height: 1.5; } section { border: 1px solid #c9bdb2; padding: .8rem; } section h3 { margin-top: 0; } section ul { display: grid; gap: .5rem; padding-left: 1.2rem; } section li { padding-left: .25rem; } .source-control, .source-group { padding: .8rem 0; border-top: 1px solid #ddd1c7; } .source-control { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } .source-control:first-of-type { border-top: 0; } .source-control h3, .source-control p, .source-group h3, .source-group > p, .page-family-control p { margin: .2rem 0; } .page-family-control { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: .65rem 0; border-top: 1px solid #eadfd6; }
 </style>

@@ -868,4 +868,104 @@ describe('background provider access', () => {
       enabled: true
     });
   });
+
+  it('isolates active operations and revocation by FanFiction.net Page family', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000 }
+    });
+    await listener?.({
+      type: 'enable-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    });
+    vi.stubGlobal('fetch', vi.fn((_input, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    })));
+
+    await expect(listener?.({
+      type: 'transform',
+      tabId: 91,
+      extraction: {
+        status: 'eligible',
+        sourceId: 'fanfiction-net',
+        pageFamilyId: 'fanfiction-net-mobile',
+        nativeWorkId: '9001',
+        workId: 'fanfiction-net:9001',
+        chapters: [],
+        currentChapterId: '2',
+        entireWork: false,
+        sourceText: 'Story.',
+        modelText: 'Story.',
+        fingerprint: 'a'.repeat(64),
+        notes: [],
+        segments: []
+      },
+      instruction: 'Rewrite it.',
+      baselineState: 'Source'
+    })).resolves.toMatchObject({ ok: true });
+
+    await expect(listener?.({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-desktop'
+    })).resolves.toMatchObject({ active: false });
+    await expect(listener?.({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    })).resolves.toMatchObject({ active: true });
+
+    await listener?.({
+      type: 'revoke-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-desktop'
+    });
+    await expect(listener?.({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    })).resolves.toMatchObject({ active: true });
+
+    await listener?.({
+      type: 'revoke-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    });
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    })).resolves.toMatchObject({ active: false, enabled: false }));
+  });
+
+  it('reports a content-owned acquisition as active only for its Page family', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({
+      type: 'enable-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    });
+    browserMock.tabs.query.mockImplementation(async (query: { url?: string[] }) =>
+      query.url?.includes('https://m.fanfiction.net/*') ? [{ id: 92 }] : []
+    );
+    browserMock.tabs.sendMessage.mockImplementation(async (_tabId: number, message: RuntimeMessage) =>
+      message.type === 'get-work-acquisition' ? { completed: 1, total: 3 } : undefined
+    );
+
+    await expect(listener?.({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    })).resolves.toMatchObject({ active: true });
+    await expect(listener?.({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-desktop'
+    })).resolves.toMatchObject({ active: false });
+  });
 });

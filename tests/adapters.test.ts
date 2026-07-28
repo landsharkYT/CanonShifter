@@ -19,7 +19,17 @@ describe('Source adapter registry', () => {
       sourceId: 'fanfiction-net',
       displayName: 'FanFiction.net',
       required: false,
-      permissionPatterns: ['https://www.fanfiction.net/*'],
+      permissionPatterns: ['https://www.fanfiction.net/*', 'https://m.fanfiction.net/*'],
+      pageFamilies: [
+        {
+          pageFamilyId: 'fanfiction-net-desktop',
+          permissionPatterns: ['https://www.fanfiction.net/*']
+        },
+        {
+          pageFamilyId: 'fanfiction-net-mobile',
+          permissionPatterns: ['https://m.fanfiction.net/*']
+        }
+      ],
       capabilities: {
         workAcquisition: true,
         tagContext: true,

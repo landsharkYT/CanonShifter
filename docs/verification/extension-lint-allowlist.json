@@ -15,8 +15,8 @@
     },
     {
       "code": "UNSAFE_VAR_ASSIGNMENT",
-      "filePattern": "^content-scripts/(?:ao3|fanfiction-net)\\.js$",
-      "count": 2,
+      "filePattern": "^content-scripts/(?:ao3|fanfiction-net(?:-mobile)?)\\.js$",
+      "count": 3,
       "review": "These source content bundles share the reviewed ReadingRenderer path. Provider output crosses sanitizeTransformedHtml, is parsed in an inert DOM, and is inserted with replaceChildren; the reported innerHTML operation reads a detached clone for normalized state capture."
     }
   ]

@@ -7,7 +7,11 @@ export default defineContentScript({
   matches: ['https://www.fanfiction.net/s/*'],
   registration: 'runtime',
   main: async (ctx) => {
-    const access = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' })
+    const access = await browser.runtime.sendMessage({
+      type: 'get-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-desktop'
+    })
       .catch(() => ({ enabled: true })) as { enabled?: boolean };
     if (access.enabled === false) return;
     const extraction = await extractFanFictionPage(document, location.href);

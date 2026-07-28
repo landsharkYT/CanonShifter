@@ -31,7 +31,7 @@ import {
   type ExportSnapshot
 } from '../src/export/reading';
 import { createSourceAccessService } from '../src/adapters/source-access';
-import { sourceManifest } from '../src/adapters/registry';
+import { sourcePageFamily } from '../src/adapters/registry';
 import {
   INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
   instructionImprovementMessages,
@@ -63,7 +63,7 @@ let instructionImprovementStarting = false;
 let instructionImprovementMutationInFlight = false;
 let providerUtilityInFlight = 0;
 const cancelledRangeJobs = new Set<string>();
-const pageRegistrations = new Map<number, { sourceId: string; workId: string; currentChapterId: string }>();
+const pageRegistrations = new Map<number, { sourceId: string; pageFamilyId?: string; workId: string; currentChapterId: string }>();
 const RANGE_WORKSPACE_KEY = 'canonshifter-range-workspace-v1';
 const VERSION_HISTORY_KEY = 'canonshifter-version-history-v1';
 const EXPORT_WORKSPACE_KEY = 'canonshifter-export-workspace-v1';
@@ -101,6 +101,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       if (tabId) {
         pageRegistrations.set(tabId, {
           sourceId: message.extraction.sourceId ?? 'ao3',
+          pageFamilyId: message.extraction.pageFamilyId,
           workId: message.extraction.workId,
           currentChapterId: message.extraction.currentChapterId
         });
@@ -126,20 +127,35 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       return { preferences, result, generation, presentation, tabId, chapterResults, staleChapterIds, chapterVersions: await storyData.versionsForWork(message.extraction.workId), readingSelections: await storyData.readingSelectionsForWork(message.extraction.workId), chapterResultsEnabled, rangeJob: await rangeJobForWork(message.extraction.workId) };
     }
     case 'get-source-access': {
-      const state = await sourceAccess.state(message.sourceId);
+      const state = await sourceAccess.state(message.sourceId, message.pageFamilyId);
+      const family = sourcePageFamily(message.sourceId, message.pageFamilyId);
+      const acquisitionActive = state.enabled && family
+        ? await pageFamilyHasActiveAcquisition(family.permissionPatterns)
+        : false;
       return {
         ...state,
-        active: Boolean(
-          active && workBelongsToSource(active.generation.session.workId, message.sourceId)
-          || activeRange && workBelongsToSource(activeRange.job.workId, message.sourceId)
+        active: state.enabled && Boolean(
+          active && operationBelongsToPageFamily(
+            active.generation.session.workId,
+            active.generation.session.pageFamilyId,
+            message.sourceId,
+            message.pageFamilyId
+          )
+          || activeRange && operationBelongsToPageFamily(
+            activeRange.job.workId,
+            activeRange.job.snapshot.pageFamilyId,
+            message.sourceId,
+            message.pageFamilyId
+          )
+          || acquisitionActive
         )
       };
     }
     case 'enable-source-access': {
-      const result = await sourceAccess.enable(message.sourceId, message.tabId);
-      const manifest = sourceManifest(message.sourceId);
-      if (result.enabled && manifest) {
-        const tabs = await browser.tabs.query({ url: manifest.permissionPatterns });
+      const result = await sourceAccess.enable(message.sourceId, message.pageFamilyId, message.tabId);
+      const family = sourcePageFamily(message.sourceId, message.pageFamilyId);
+      if (result.enabled && family) {
+        const tabs = await browser.tabs.query({ url: family.permissionPatterns });
         await Promise.all(tabs.flatMap(({ id }) => id === undefined || id === message.tabId
           ? []
           : [browser.tabs.reload(id).catch(() => undefined)]));
@@ -147,19 +163,33 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       return result;
     }
     case 'revoke-source-access': {
-      const manifest = sourceManifest(message.sourceId);
-      if (!manifest) throw new Error('That Source is not compiled into this release.');
-      if (active && workBelongsToSource(active.generation.session.workId, message.sourceId)) {
+      const family = sourcePageFamily(message.sourceId, message.pageFamilyId);
+      if (!family) throw new Error('That Page family is not compiled into this release.');
+      if (active && operationBelongsToPageFamily(
+        active.generation.session.workId,
+        active.generation.session.pageFamilyId,
+        message.sourceId,
+        message.pageFamilyId
+      )) {
         active.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
       }
-      if (activeRange && workBelongsToSource(activeRange.job.workId, message.sourceId)) {
+      if (activeRange && operationBelongsToPageFamily(
+        activeRange.job.workId,
+        activeRange.job.snapshot.pageFamilyId,
+        message.sourceId,
+        message.pageFamilyId
+      )) {
         activeRange.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
       }
-      const tabs = await browser.tabs.query({ url: manifest.permissionPatterns });
+      const tabs = await browser.tabs.query({ url: family.permissionPatterns });
       await Promise.all(tabs.flatMap(({ id }) => id === undefined ? [] : [
-        browser.tabs.sendMessage(id, { type: 'source-access-revoked', sourceId: message.sourceId }).catch(() => undefined)
+        browser.tabs.sendMessage(id, {
+          type: 'source-access-revoked',
+          sourceId: message.sourceId,
+          pageFamilyId: message.pageFamilyId
+        }).catch(() => undefined)
       ]));
-      await sourceAccess.revoke(message.sourceId);
+      await sourceAccess.revoke(message.sourceId, message.pageFamilyId);
       return { ok: true };
     }
     case 'open-range-workspace': {
@@ -701,6 +731,7 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
     id: globalThis.crypto?.randomUUID?.() ?? `${now}-${Math.random()}`,
     tabId: message.tabId,
     workId: message.extraction.workId,
+    pageFamilyId: message.extraction.pageFamilyId,
     instruction: message.instruction,
     guardrails: message.guardrails,
     presetOrigin: message.presetOrigin,
@@ -1407,6 +1438,27 @@ function workBelongsToSource(workId: string, sourceId: string): boolean {
     : workId.startsWith(`${sourceId}:`);
 }
 
+function operationBelongsToPageFamily(
+  workId: string,
+  operationPageFamilyId: string | undefined,
+  sourceId: string,
+  requestedPageFamilyId?: string
+): boolean {
+  if (!workBelongsToSource(workId, sourceId)) return false;
+  if (!requestedPageFamilyId) return true;
+  const resolvedOperationFamily = operationPageFamilyId
+    ?? (sourceId === 'fanfiction-net' ? 'fanfiction-net-desktop' : sourceId);
+  return resolvedOperationFamily === requestedPageFamilyId;
+}
+
+async function pageFamilyHasActiveAcquisition(permissionPatterns: string[]): Promise<boolean> {
+  const tabs = await browser.tabs.query({ url: permissionPatterns });
+  const states = await Promise.all(tabs.flatMap(({ id }) => id === undefined ? [] : [
+    browser.tabs.sendMessage(id, { type: 'get-work-acquisition' }).catch(() => undefined)
+  ]));
+  return states.some(Boolean);
+}
+
 async function rebuildPageRegistrations(): Promise<void> {
   const tabs = await browser.tabs.query({});
   await Promise.all(tabs.flatMap(({ id }) => id === undefined ? [] : [browser.tabs.sendMessage(id, { type: 'page-info' }).then((info: unknown) => {
@@ -1414,6 +1466,7 @@ async function rebuildPageRegistrations(): Promise<void> {
     if (extraction?.status === 'eligible') {
       pageRegistrations.set(id, {
         sourceId: extraction.sourceId ?? 'ao3',
+        pageFamilyId: extraction.pageFamilyId,
         workId: extraction.workId,
         currentChapterId: extraction.currentChapterId
       });

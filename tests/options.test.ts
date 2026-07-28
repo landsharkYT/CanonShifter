@@ -45,14 +45,79 @@ describe('settings security controls', () => {
     await wrapper.get('[data-testid="sources-menu"]').trigger('click');
 
     expect(wrapper.text()).toContain('FanFiction.net');
-    expect(wrapper.text()).toContain('Enabled');
-    await wrapper.get('[data-testid="disable-fanfiction-net"]').trigger('click');
+    expect(wrapper.text()).toContain('2 of 2 sites enabled');
+    await wrapper.get('[data-testid="disable-fanfiction-net-desktop"]').trigger('click');
     await flushPromises();
 
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
-      type: 'revoke-source-access', sourceId: 'fanfiction-net'
+      type: 'revoke-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-desktop'
     });
-    expect(wrapper.text()).toContain('Source access was removed. Turn it back on to continue.');
+    expect(wrapper.text()).toContain('www.fanfiction.net access was removed. Turn it back on to continue.');
+  });
+
+  it('shows independent desktop and mobile FanFiction.net controls in one Source section', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') {
+        if (message.sourceId === 'ao3') return { granted: true, enabled: true, active: false };
+        return message.pageFamilyId === 'fanfiction-net-desktop'
+          ? { granted: true, enabled: true, active: false }
+          : { granted: false, enabled: false, active: false };
+      }
+      return { granted: true, enabled: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="sources-menu"]').trigger('click');
+
+    expect(wrapper.text()).toContain('FanFiction.net · 1 of 2 sites enabled');
+    expect(wrapper.get('[data-testid="disable-fanfiction-net-desktop"]').text()).toBe('Disable www.fanfiction.net');
+    expect(wrapper.get('[data-testid="enable-fanfiction-net-mobile"]').text()).toBe('Enable m.fanfiction.net');
+
+    await wrapper.get('[data-testid="enable-fanfiction-net-mobile"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://m.fanfiction.net/*'] });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'enable-source-access',
+      sourceId: 'fanfiction-net',
+      pageFamilyId: 'fanfiction-net-mobile'
+    });
+  });
+
+  it('refreshes family activity and confirms before stopping an active acquisition', async () => {
+    let mobileReads = 0;
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') {
+        if (message.sourceId === 'ao3') return { granted: true, enabled: true, active: false };
+        if (message.pageFamilyId === 'fanfiction-net-mobile') {
+          mobileReads += 1;
+          return { granted: true, enabled: true, active: mobileReads > 1 };
+        }
+        return { granted: true, enabled: true, active: false };
+      }
+      return { ok: true };
+    });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="sources-menu"]').trigger('click');
+    await wrapper.get('[data-testid="disable-fanfiction-net-mobile"]').trigger('click');
+    await flushPromises();
+
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('active m.fanfiction.net request'));
+    expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({
+      type: 'revoke-source-access',
+      pageFamilyId: 'fanfiction-net-mobile'
+    }));
   });
 
   it('hides all Source controls until the disclosure is acknowledged', async () => {
@@ -83,9 +148,11 @@ describe('settings security controls', () => {
       if (message.type === 'get-diagnostics') return [];
       if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
       if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
-      if (message.type === 'get-source-access') return message.sourceId === 'ao3'
-        ? { granted: true, enabled: true, active: false }
-        : { granted: enabled, enabled, active: false };
+      if (message.type === 'get-source-access') {
+        if (message.sourceId === 'ao3') return { granted: true, enabled: true, active: false };
+        if (message.pageFamilyId === 'fanfiction-net-mobile') return { granted: false, enabled: false, active: false };
+        return { granted: enabled, enabled, active: false };
+      }
       if (message.type === 'enable-source-access') {
         enabled = true;
         return { granted: true, enabled: true };
@@ -95,14 +162,16 @@ describe('settings security controls', () => {
     const wrapper = mount(App);
     await flushPromises();
     await wrapper.get('[data-testid="sources-menu"]').trigger('click');
-    await wrapper.get('[data-testid="enable-fanfiction-net-settings"]').trigger('click');
+    await wrapper.get('[data-testid="enable-fanfiction-net-desktop"]').trigger('click');
     await flushPromises();
 
     expect(browserMock.permissions.request).toHaveBeenCalledWith({ origins: ['https://www.fanfiction.net/*'] });
     expect(browserMock.permissions.contains).not.toHaveBeenCalled();
-    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'enable-source-access', sourceId: 'fanfiction-net' });
-    expect(wrapper.text()).toContain('FanFiction.net · Enabled');
-    expect(wrapper.find('[data-testid="disable-fanfiction-net"]').exists()).toBe(true);
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'enable-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-desktop'
+    });
+    expect(wrapper.text()).toContain('FanFiction.net · 1 of 2 sites enabled');
+    expect(wrapper.find('[data-testid="disable-fanfiction-net-desktop"]').exists()).toBe(true);
   });
 
   it('shows AO3 in the Sources menu as enabled by default and allows disabling it', async () => {

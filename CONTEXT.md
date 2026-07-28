@@ -189,8 +189,16 @@ The automated import, vocabulary, contract, and build checks that keep source-sp
 _Avoid_: Architecture review, naming convention, adapter lint suggestion
 
 **Source access**:
-The reader-granted host permission and active content-script registration that allow CanonShifter to operate on one optional Supported source. Revocation immediately interrupts provider-owning work for that source and disables its adapter without deleting accepted data or resumable state.
-_Avoid_: Provider-origin permission, source deletion, account connection
+The reader-granted authority that allows CanonShifter to operate on at least one Page family of an optional Supported source. A source with multiple Page families may expose independently managed host permissions without splitting its identity or retained data.
+_Avoid_: Provider-origin permission, source deletion, account connection, host permission
+
+**FanFiction.net Page-family access**:
+The independently managed reader permission for CanonShifter to operate on either the `www.fanfiction.net` or `m.fanfiction.net` Page family under the shared `fanfiction-net` Source identity. Settings names each hostname explicitly through paired **Enable** and **Disable** actions; changing one does not grant or revoke the other.
+_Avoid_: Mobile Source, FanFiction.net Source access, bundled host permission
+
+**Page-family operation ownership**:
+The Page family through which an active acquisition or provider-owning operation received its source material. Revoking that Page family's access interrupts its operation without affecting operations from another Page family of the same Source.
+_Avoid_: Source ownership, active tab, permission owner
 
 **Dormant source data**:
 Strictly validated retained work from a Source identity that has no adapter in the current build. It may be listed, previewed safely, backed up, or deleted, but cannot be refreshed, transformed, rendered into a source page, or exported.
@@ -213,12 +221,16 @@ A public work page from a Supported source that its Source adapter can identify 
 _Avoid_: Any webpage, compatible website
 
 **FanFiction.net story eligibility**:
-A valid desktop story page that the reader's browser session has successfully loaded, regardless of its Fiction rating. A login, consent, challenge, or error response is not a Supported page until the reader legitimately resolves the gate and loads the story; CanonShifter never bypasses it.
-_Avoid_: Mature-story exclusion, challenge bypass, recognizable host
+A valid story page from an enabled FanFiction.net Page family that the reader's browser session has successfully loaded, regardless of its Fiction rating. A login, consent, challenge, error, or cross-family response is not a Supported page until the reader legitimately reaches the requested story within that Page family; CanonShifter never bypasses or silently crosses the gate.
+_Avoid_: Desktop-only eligibility, mature-story exclusion, challenge bypass, recognizable host
 
 **Page family**:
 A source-specific group of pages that shares one extraction, navigation, and rendering structure. FanFiction.net’s desktop and mobile sites are separate Page families even though they publish the same Works and Chapter identities.
 _Avoid_: Supported source, responsive layout, separate work
+
+**Cross-family source equivalence**:
+The requirement that two Page families for one Source normalize the same published chapter to the same Work identity, Chapter identity, and source fingerprint before sharing its version lineage. A mismatch is treated as stale or ineligible rather than as a separate family-specific history.
+_Avoid_: Similar text, mobile version, cross-site migration
 
 **Story body**:
 The chapter content eligible for transformation, excluding reliably distinguishable author notes, site navigation, comments, ratings, and other surrounding page content. When a source embeds author notes without a safe structural boundary, they remain part of the Story body rather than being removed heuristically.

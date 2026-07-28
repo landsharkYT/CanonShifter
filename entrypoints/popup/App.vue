@@ -39,6 +39,10 @@ const paused = ref(false);
 const notesHidden = ref(false);
 const canReloadAo3 = ref(false);
 const canEnableFanFictionNet = ref(false);
+const fanFictionPageFamily = shallowRef<{
+  id: 'fanfiction-net-desktop' | 'fanfiction-net-mobile';
+  hostname: 'www.fanfiction.net' | 'm.fanfiction.net';
+}>();
 const providerSummary = shallowRef<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
 const startingGeneration = ref(false);
@@ -124,7 +128,9 @@ const usesStoryDetails = computed(() => extracted.value?.sourceId === 'fanfictio
 const contextNoun = computed(() => usesStoryDetails.value ? 'story details' : 'tags');
 const contextControlLabel = computed(() => usesStoryDetails.value ? 'Include story details in context' : 'Include tags in context');
 const tagContextTooltip = computed(() => extracted.value?.tagContext === undefined
-  ? `This site does not provide supported ${contextNoun.value} for transformation context.`
+  ? usesStoryDetails.value
+    ? 'Story details are unavailable for this work because the page metadata could not be validated.'
+    : `This site does not provide supported ${contextNoun.value} for transformation context.`
   : availableTagCount.value === 0
     ? `No supported ${contextNoun.value} are available for this work.`
     : `${availableTagCount.value} ${contextNoun.value} ${includeTagContext.value ? 'included' : 'available'}. The work’s ${contextNoun.value} will be sent to your AI provider along with the chapter.`);
@@ -265,13 +271,21 @@ onMounted(async () => {
     await initializeEligiblePage();
     await refreshProviderSummary();
   } catch {
-    const fanFictionPage = Boolean(tab.url?.startsWith('https://www.fanfiction.net/s/'));
-    if (fanFictionPage) {
-      const access = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net' }).catch(() => ({ granted: false })) as { granted: boolean };
+    fanFictionPageFamily.value = tab.url?.startsWith('https://www.fanfiction.net/s/')
+      ? { id: 'fanfiction-net-desktop', hostname: 'www.fanfiction.net' }
+      : tab.url?.startsWith('https://m.fanfiction.net/s/')
+        ? { id: 'fanfiction-net-mobile', hostname: 'm.fanfiction.net' }
+        : undefined;
+    if (fanFictionPageFamily.value) {
+      const access = await browser.runtime.sendMessage({
+        type: 'get-source-access',
+        sourceId: 'fanfiction-net',
+        pageFamilyId: fanFictionPageFamily.value.id
+      }).catch(() => ({ granted: false })) as { granted: boolean };
       canEnableFanFictionNet.value = !access.granted;
       error.value = access.granted
-        ? 'CanonShifter is not connected to this FanFiction.net tab. Reopen the page and try again.'
-        : 'Enable FanFiction.net to let CanonShifter read and transform stories on this site.';
+        ? `CanonShifter is not connected to this ${fanFictionPageFamily.value.hostname} tab. Reopen the page and try again.`
+        : `Enable ${fanFictionPageFamily.value.hostname} to let CanonShifter read and transform stories on this site.`;
       return;
     }
     canReloadAo3.value = Boolean(tab.url?.startsWith('https://archiveofourown.org/works/'));
@@ -289,6 +303,7 @@ async function activeReaderTab() {
   return tabs
     .filter((tab) => tab.url?.startsWith('https://archiveofourown.org/works/')
       || tab.url?.startsWith('https://www.fanfiction.net/s/')
+      || tab.url?.startsWith('https://m.fanfiction.net/s/')
       || tab.url?.startsWith('http://127.0.0.1'))
     .sort((left, right) => (right.lastAccessed ?? 0) - (left.lastAccessed ?? 0))[0];
 }
@@ -354,24 +369,28 @@ async function reloadAo3Page(): Promise<void> {
 }
 
 async function enableFanFictionNet(): Promise<void> {
-  if (!tabId.value) return;
+  if (!tabId.value || !fanFictionPageFamily.value) return;
+  const family = fanFictionPageFamily.value;
   let granted = false;
   try {
-    const permission = { origins: ['https://www.fanfiction.net/*'] };
+    const permission = { origins: [`https://${family.hostname}/*`] };
     granted = await browser.permissions.request(permission);
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'FanFiction.net access could not be requested.';
+    error.value = cause instanceof Error ? cause.message : `${family.hostname} access could not be requested.`;
     return;
   }
   if (!granted) {
-    error.value = 'FanFiction.net access was not granted.';
+    error.value = `${family.hostname} access was not granted.`;
     return;
   }
   const result = await browser.runtime.sendMessage({
-    type: 'enable-source-access', sourceId: 'fanfiction-net', tabId: tabId.value
+    type: 'enable-source-access',
+    sourceId: 'fanfiction-net',
+    pageFamilyId: family.id,
+    tabId: tabId.value
   }) as { granted: boolean; enabled?: boolean };
   if (!result.granted || result.enabled === false) {
-    error.value = 'FanFiction.net access was not granted.';
+    error.value = `${family.hostname} access was not granted.`;
     return;
   }
   canEnableFanFictionNet.value = false;
@@ -384,7 +403,7 @@ async function enableFanFictionNet(): Promise<void> {
     await refreshProviderSummary();
     error.value = '';
   } catch {
-    error.value = 'FanFiction.net access was granted, but CanonShifter could not read this page. Reopen the page and try again.';
+    error.value = `${family.hostname} access was granted, but CanonShifter could not read this page. Reopen the page and try again.`;
   }
 }
 
@@ -837,7 +856,13 @@ function usageText(usage: TokenUsage): string {
     <template v-if="error">
       <p class="error">{{ error }}</p>
       <button v-if="canReloadAo3" data-testid="reload-ao3" @click="reloadAo3Page">Reload AO3 page</button>
-      <button v-if="canEnableFanFictionNet" data-testid="enable-fanfiction-net" @click="enableFanFictionNet">Enable FanFiction.net</button>
+      <button
+        v-if="canEnableFanFictionNet && fanFictionPageFamily"
+        :data-testid="fanFictionPageFamily.id === 'fanfiction-net-mobile' ? 'enable-fanfiction-net-mobile' : 'enable-fanfiction-net'"
+        @click="enableFanFictionNet"
+      >
+        Enable {{ fanFictionPageFamily.hostname }}
+      </button>
       <button v-if="otherActive" @click="focusActiveTab">Focus work {{ otherActive.workId }}</button>
     </template>
     <template v-else-if="eligible">

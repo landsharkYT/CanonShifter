@@ -1,5 +1,5 @@
 import { sourceManifest } from './registry';
-import type { SourceIdentity } from './types';
+import type { PageFamilyIdentity, SourceIdentity } from './types';
 
 interface SourceAccessApi {
   storage: {
@@ -10,7 +10,6 @@ interface SourceAccessApi {
   };
   permissions: {
     contains(permissions: { origins: string[] }): Promise<boolean>;
-    request(permissions: { origins: string[] }): Promise<boolean>;
     remove(permissions: { origins: string[] }): Promise<boolean>;
   };
   scripting: {
@@ -29,76 +28,106 @@ interface SourceAccessApi {
 const SOURCE_STATES_KEY = 'canonshifter-source-states-v1';
 
 const definitions = {
-  'fanfiction-net': {
-    id: 'canonshifter:fanfiction-net',
+  'fanfiction-net-desktop': {
+    sourceId: 'fanfiction-net',
+    id: 'canonshifter:fanfiction-net-desktop',
     matches: ['https://www.fanfiction.net/s/*'],
+    origins: ['https://www.fanfiction.net/*'],
     files: ['content-scripts/fanfiction-net.js']
+  },
+  'fanfiction-net-mobile': {
+    sourceId: 'fanfiction-net',
+    id: 'canonshifter:fanfiction-net-mobile',
+    matches: ['https://m.fanfiction.net/s/*'],
+    origins: ['https://m.fanfiction.net/*'],
+    files: ['content-scripts/fanfiction-net-mobile.js']
   }
 } as const;
 
 export function createSourceAccessService(api: SourceAccessApi) {
   return {
-    async state(sourceId: SourceIdentity): Promise<{ granted: boolean; enabled: boolean }> {
+    async state(sourceId: SourceIdentity, pageFamilyId?: PageFamilyIdentity): Promise<{ granted: boolean; enabled: boolean }> {
       const manifest = requiredManifest(sourceId);
-      const granted = manifest.required
-        || await api.permissions.contains({ origins: manifest.permissionPatterns });
       const stored = await sourceStates(api);
+      if (manifest.required) {
+        return { granted: true, enabled: stored[sourceId] ?? true };
+      }
+      const definition = definitionFor(sourceId, pageFamilyId);
+      const granted = await api.permissions.contains({ origins: [...definition.origins] });
+      const legacyEnabled = definition.sourceId === 'fanfiction-net' && definition === definitions['fanfiction-net-desktop']
+        ? stored[sourceId]
+        : undefined;
       return {
         granted,
-        enabled: stored[sourceId] ?? (manifest.required || granted)
+        enabled: granted && (stored[definitionKey(definition)] ?? legacyEnabled ?? (definition === definitions['fanfiction-net-desktop'] && granted))
       };
     },
 
-    async enable(sourceId: SourceIdentity, tabId?: number): Promise<{ granted: boolean; enabled: boolean }> {
+    async enable(
+      sourceId: SourceIdentity,
+      pageFamilyOrTabId?: PageFamilyIdentity | number,
+      targetTabId?: number
+    ): Promise<{ granted: boolean; enabled: boolean }> {
       const manifest = requiredManifest(sourceId);
       if (manifest.required) {
         await setSourceEnabled(api, sourceId, true);
         return { granted: true, enabled: true };
       }
-      const granted = await api.permissions.contains({ origins: manifest.permissionPatterns })
-        || await api.permissions.request({ origins: manifest.permissionPatterns });
+      const pageFamilyId = typeof pageFamilyOrTabId === 'string' ? pageFamilyOrTabId : undefined;
+      const tabId = typeof pageFamilyOrTabId === 'number' ? pageFamilyOrTabId : targetTabId;
+      const definition = definitionFor(sourceId, pageFamilyId);
+      const granted = await api.permissions.contains({ origins: [...definition.origins] });
       if (!granted) {
-        await setSourceEnabled(api, sourceId, false);
+        await setSourceEnabled(api, definitionKey(definition), false);
         return { granted: false, enabled: false };
       }
-      await setSourceEnabled(api, sourceId, true);
-      await ensureRegistered(api, sourceId);
-      const definition = definitionFor(sourceId);
+      await setSourceEnabled(api, definitionKey(definition), true);
+      await ensureRegistered(api, definition);
       if (tabId !== undefined) {
         await api.scripting.executeScript({ target: { tabId }, files: [...definition.files] });
       }
       return { granted: true, enabled: true };
     },
 
-    async revoke(sourceId: SourceIdentity): Promise<{ revoked: boolean; enabled: false }> {
+    async revoke(sourceId: SourceIdentity, pageFamilyId?: PageFamilyIdentity): Promise<{ revoked: boolean; enabled: false }> {
       const manifest = requiredManifest(sourceId);
-      await setSourceEnabled(api, sourceId, false);
-      if (manifest.required) return { revoked: true, enabled: false };
-      const definition = definitionFor(sourceId);
+      if (manifest.required) {
+        await setSourceEnabled(api, sourceId, false);
+        return { revoked: true, enabled: false };
+      }
+      const definition = definitionFor(sourceId, pageFamilyId);
+      await setSourceEnabled(api, definitionKey(definition), false);
       const registered = await api.scripting.getRegisteredContentScripts();
       if (registered.some(({ id }) => id === definition.id)) {
         await api.scripting.unregisterContentScripts({ ids: [definition.id] });
       }
-      return { revoked: await api.permissions.remove({ origins: manifest.permissionPatterns }), enabled: false };
+      return { revoked: await api.permissions.remove({ origins: [...definition.origins] }), enabled: false };
     },
 
     async sync(): Promise<void> {
-      for (const sourceId of Object.keys(definitions) as Array<keyof typeof definitions>) {
-        const manifest = optionalManifest(sourceId);
-        const granted = await api.permissions.contains({ origins: manifest.permissionPatterns });
-        const enabled = (await sourceStates(api))[sourceId] ?? granted;
-        const definition = definitionFor(sourceId);
+      const legacyRegistrationId = 'canonshifter:fanfiction-net';
+      const existing = await api.scripting.getRegisteredContentScripts();
+      if (existing.some(({ id }) => id === legacyRegistrationId)) {
+        await api.scripting.unregisterContentScripts({ ids: [legacyRegistrationId] });
+      }
+      for (const definition of Object.values(definitions)) {
+        optionalManifest(definition.sourceId);
+        const granted = await api.permissions.contains({ origins: [...definition.origins] });
+        const stored = await sourceStates(api);
+        const legacyEnabled = definition === definitions['fanfiction-net-desktop'] ? stored[definition.sourceId] : undefined;
+        const enabled = stored[definitionKey(definition)] ?? legacyEnabled ?? (definition === definitions['fanfiction-net-desktop'] && granted);
         const registered = await api.scripting.getRegisteredContentScripts();
         const present = registered.some(({ id }) => id === definition.id);
-        if (granted && enabled && !present) await ensureRegistered(api, sourceId);
+        if (granted && enabled && !present) await ensureRegistered(api, definition);
         if ((!granted || !enabled) && present) await api.scripting.unregisterContentScripts({ ids: [definition.id] });
       }
     }
   };
 }
 
-async function ensureRegistered(api: SourceAccessApi, sourceId: SourceIdentity): Promise<void> {
-  const definition = definitionFor(sourceId);
+type OptionalDefinition = typeof definitions[keyof typeof definitions];
+
+async function ensureRegistered(api: SourceAccessApi, definition: OptionalDefinition): Promise<void> {
   const registered = await api.scripting.getRegisteredContentScripts();
   if (registered.some(({ id }) => id === definition.id)) return;
   await api.scripting.registerContentScripts([{
@@ -133,8 +162,14 @@ async function setSourceEnabled(api: SourceAccessApi, sourceId: SourceIdentity, 
   });
 }
 
-function definitionFor(sourceId: SourceIdentity) {
-  const definition = definitions[sourceId as keyof typeof definitions];
+function definitionFor(sourceId: SourceIdentity, pageFamilyId?: PageFamilyIdentity): OptionalDefinition {
+  const resolvedPageFamilyId = pageFamilyId ?? (sourceId === 'fanfiction-net' ? 'fanfiction-net-desktop' : sourceId);
+  const definition = definitions[resolvedPageFamilyId as keyof typeof definitions];
+  if (definition?.sourceId !== sourceId) throw new Error('That Page family does not belong to this Source.');
   if (!definition) throw new Error('That optional Source has no compiled content script.');
   return definition;
+}
+
+function definitionKey(definition: OptionalDefinition): string {
+  return Object.entries(definitions).find(([, candidate]) => candidate === definition)?.[0] ?? definition.id;
 }

@@ -7,7 +7,7 @@ This dossier defines the first production target for CanonShifter's multi-source
 - Source identity: `fanfiction-net`
 - First-pass Page family: desktop story pages on `www.fanfiction.net`
 - Canonical story route: `/s/{work}/{chapter}/{slug}`
-- Excluded Page family: `m.fanfiction.net`
+- Separate Page family: `m.fanfiction.net`, governed by the [mobile Page-family dossier](./fanfiction-net-mobile.md)
 - A valid loaded desktop story page is eligible regardless of Fiction rating.
 - Login, consent, challenge, and error pages are ineligible until the reader legitimately reaches a story page.
 
@@ -77,12 +77,12 @@ Title, author, summary, dates, chapter/word/engagement counts, and native identi
 ## Permission lifecycle
 
 - The adapter begins disabled and visiting FFN never triggers a permission prompt.
-- The optional host permission is exactly `https://www.fanfiction.net/*`; HTTP, wildcard and mobile/new subdomains, FictionPress, and asset hosts are excluded.
-- **Enable FanFiction.net** explains host access and invokes the browser prompt only after explicit reader action.
+- The desktop Page-family permission is exactly `https://www.fanfiction.net/*`; HTTP, wildcard and mobile/new subdomains, FictionPress, and asset hosts are excluded.
+- **Enable www.fanfiction.net** explains desktop host access and invokes the browser prompt only after explicit reader action.
 - Granting permission registers the adapter and refreshes extraction in the current tab without a manual reload.
-- Settings exposes **Revoke access**.
-- Revocation disables the adapter and removes permission without deleting retained data.
-- Confirmation is required only when FFN owns the active provider job.
+- Settings exposes paired **Enable/Disable www.fanfiction.net** actions alongside the independently managed mobile row.
+- Desktop revocation disables only the desktop Page adapter and removes its permission without deleting shared retained data or affecting mobile access.
+- Confirmation is required only when the desktop Page family owns the active operation.
 
 ## Synthetic contract fixtures
 

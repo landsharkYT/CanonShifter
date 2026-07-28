@@ -6,7 +6,7 @@ import type { UserPresetInput } from './presets';
 import type { ChapteredWorkSnapshot, RangeJob } from './range/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from './storage/story-data';
 import type { ExportFormat, ExportScope } from './export/reading';
-import type { SourceIdentity } from './adapters/types';
+import type { PageFamilyIdentity, SourceIdentity } from './adapters/types';
 
 export interface PresetDraftOrigin {
   kind: 'builtin' | 'user';
@@ -24,6 +24,7 @@ export interface GenerationSession {
   id: string;
   tabId: number;
   workId: string;
+  pageFamilyId?: PageFamilyIdentity;
   instruction: string;
   guardrails?: TransformationGuardrails;
   phase: GenerationPhase;
@@ -63,10 +64,10 @@ export type RuntimeMessage =
   | { type: 'apply-chapter-generation'; workId: string; chapterId: string; html?: string; job: RangeJob }
   | { type: 'apply-chapter-result'; result: SavedChapterResult }
   | { type: 'page-info' }
-  | { type: 'get-source-access'; sourceId: SourceIdentity }
-  | { type: 'enable-source-access'; sourceId: SourceIdentity; tabId?: number }
-  | { type: 'revoke-source-access'; sourceId: SourceIdentity }
-  | { type: 'source-access-revoked'; sourceId: SourceIdentity }
+  | { type: 'get-source-access'; sourceId: SourceIdentity; pageFamilyId?: PageFamilyIdentity }
+  | { type: 'enable-source-access'; sourceId: SourceIdentity; pageFamilyId?: PageFamilyIdentity; tabId?: number }
+  | { type: 'revoke-source-access'; sourceId: SourceIdentity; pageFamilyId?: PageFamilyIdentity }
+  | { type: 'source-access-revoked'; sourceId: SourceIdentity; pageFamilyId?: PageFamilyIdentity }
   | { type: 'apply'; html: string; unsaved?: boolean; saved?: SavedTransformation }
   | { type: 'apply-generation'; html?: string; session: GenerationSession }
   | { type: 'apply-state'; state: 'Generating' | 'Stale' }

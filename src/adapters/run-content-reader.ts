@@ -105,6 +105,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
         }
         case 'source-access-revoked':
           if (message.sourceId !== extraction.sourceId) return Promise.resolve({ ok: true });
+          if (message.pageFamilyId && message.pageFamilyId !== extraction.pageFamilyId) return Promise.resolve({ ok: true });
           options.cancelAcquisition?.();
           paused = true;
           renderer.setProgress(undefined);

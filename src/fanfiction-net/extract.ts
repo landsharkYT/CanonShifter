@@ -5,12 +5,18 @@ import type { ChapteredWorkSnapshot } from '../range/service';
 import type { TagContext } from '../tag-context';
 
 export const FANFICTION_NET_SOURCE_ID = 'fanfiction-net' as const;
+export const FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID = 'fanfiction-net-desktop' as const;
+export const FANFICTION_NET_MOBILE_PAGE_FAMILY_ID = 'fanfiction-net-mobile' as const;
+type FanFictionPageFamilyId =
+  | typeof FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID
+  | typeof FANFICTION_NET_MOBILE_PAGE_FAMILY_ID;
 
 export type FanFictionExtraction =
   | { status: 'ineligible'; reason: 'not-fanfiction-story' | 'missing-story-body' | 'ambiguous-chapters' | 'invalid-metadata' }
   | {
       status: 'eligible';
       sourceId: typeof FANFICTION_NET_SOURCE_ID;
+      pageFamilyId: FanFictionPageFamilyId;
       nativeWorkId: string;
       workId: string;
       workTitle: string;
@@ -23,7 +29,7 @@ export type FanFictionExtraction =
       notes: [];
       segments: StorySegment[];
       exportSnapshot: ExportSnapshot;
-      tagContext: TagContext;
+      tagContext?: TagContext;
       inventory: FanFictionInventory;
     };
 
@@ -58,7 +64,7 @@ type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Respo
 export class FanFictionAcquisitionError extends Error {
   constructor(
     public readonly chapterOrdinal: number,
-    public readonly code: 'transient' | 'challenge' | 'invalid-response' | 'identity-mismatch' | 'inventory-changed',
+    public readonly code: 'transient' | 'challenge' | 'invalid-response' | 'identity-mismatch' | 'inventory-changed' | 'cross-family',
     message = `FanFiction.net chapter ${chapterOrdinal} could not be acquired.`
   ) {
     super(message);
@@ -92,9 +98,26 @@ export async function acquireFanFictionWork(
     if (pages.has(descriptor.ordinal)) continue;
     if (successfulFetchPending) await wait(delay, 1000, options.signal);
     options.signal?.throwIfAborted();
-    const response = await fetchChapterResponse(current.nativeWorkId, descriptor.ordinal, fetcher, delay, options.signal);
+    const response = await fetchChapterResponse(
+      current.nativeWorkId,
+      descriptor.ordinal,
+      current.pageFamilyId,
+      fetcher,
+      delay,
+      options.signal
+    );
     successfulFetchPending = true;
     const responseIdentity = identityFromUrl(response.url);
+    if (responseIdentity && responseIdentity.pageFamilyId !== current.pageFamilyId) {
+      throw new FanFictionAcquisitionError(descriptor.ordinal, 'cross-family');
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const redirectedIdentity = identityFromUrl(new URL(response.headers.get('location') ?? '', response.url).href);
+      throw new FanFictionAcquisitionError(
+        descriptor.ordinal,
+        redirectedIdentity && redirectedIdentity.pageFamilyId !== current.pageFamilyId ? 'cross-family' : 'invalid-response'
+      );
+    }
     if (!responseIdentity || responseIdentity.nativeWorkId !== current.nativeWorkId || responseIdentity.chapterOrdinal !== descriptor.ordinal) {
       throw new FanFictionAcquisitionError(descriptor.ordinal, 'identity-mismatch');
     }
@@ -108,6 +131,9 @@ export async function acquireFanFictionWork(
     }
     if (extraction.nativeWorkId !== current.nativeWorkId || extraction.currentChapterId !== String(descriptor.ordinal)) {
       throw new FanFictionAcquisitionError(descriptor.ordinal, 'identity-mismatch');
+    }
+    if (extraction.pageFamilyId !== current.pageFamilyId) {
+      throw new FanFictionAcquisitionError(descriptor.ordinal, 'cross-family');
     }
     if (!sameInventory(current.inventory, extraction.inventory)) {
       throw new FanFictionAcquisitionError(descriptor.ordinal, 'inventory-changed');
@@ -142,11 +168,12 @@ export async function acquireFanFictionWork(
   });
   return {
     sourceId: current.sourceId,
+    pageFamilyId: current.pageFamilyId,
     nativeWorkId: current.nativeWorkId,
     workId: current.workId,
     workTitle: current.workTitle,
     acquiredAt: new Date().toISOString(),
-    tagContext: structuredClone(current.tagContext),
+    ...(current.tagContext ? { tagContext: structuredClone(current.tagContext) } : {}),
     chapters,
     exportSnapshot: {
       ...structuredClone(current.exportSnapshot),
@@ -158,11 +185,15 @@ export async function acquireFanFictionWork(
 export async function extractFanFictionPage(document: Document, pageUrl: string): Promise<FanFictionExtraction> {
   const identity = identityFromUrl(pageUrl);
   if (!identity) return { status: 'ineligible', reason: 'not-fanfiction-story' };
-  const story = document.querySelector<HTMLElement>('#storytext');
+  const story = identity.pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+    ? document.querySelector<HTMLElement>('#storytext, #storytextp, #storycontent, .storycontent')
+    : document.querySelector<HTMLElement>('#storytext');
   if (!story || isGatePage(document)) return { status: 'ineligible', reason: 'missing-story-body' };
-  const metadata = storyMetadata(document);
-  if (!metadata) return { status: 'ineligible', reason: 'invalid-metadata' };
-  const inventory = chapterInventory(document, identity.chapterOrdinal, metadata.chapterCount);
+  const metadata = storyMetadata(document, identity.pageFamilyId, identity.nativeWorkId);
+  if (!metadata && identity.pageFamilyId === FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID) {
+    return { status: 'ineligible', reason: 'invalid-metadata' };
+  }
+  const inventory = chapterInventory(document, identity.chapterOrdinal, metadata?.chapterCount, identity.pageFamilyId);
   if (!inventory) return { status: 'ineligible', reason: 'ambiguous-chapters' };
   const descriptor = inventory.chapters.find(({ ordinal }) => ordinal === identity.chapterOrdinal);
   if (!descriptor) return { status: 'ineligible', reason: 'ambiguous-chapters' };
@@ -173,8 +204,8 @@ export async function extractFanFictionPage(document: Document, pageUrl: string)
   const safeStory = safeStoryClone(story);
   const fingerprint = await fingerprintSource([sourceText, safeStory.innerHTML]);
   const workId = `${FANFICTION_NET_SOURCE_ID}:${identity.nativeWorkId}`;
-  const workTitle = workTitleFrom(document) || `Work ${identity.nativeWorkId}`;
-  const tagContext = storyDetails(document, metadata);
+  const workTitle = workTitleFrom(document, identity.pageFamilyId) || `Work ${identity.nativeWorkId}`;
+  const tagContext = metadata ? storyDetails(document, metadata, identity.pageFamilyId) : undefined;
   const author = authorFrom(document);
   const canonicalUrl = new URL(`/s/${identity.nativeWorkId}/${identity.chapterOrdinal}/`, 'https://www.fanfiction.net').href;
   const chapter: FanFictionChapter = {
@@ -193,8 +224,8 @@ export async function extractFanFictionPage(document: Document, pageUrl: string)
       title: workTitle,
       authors: author ? [author] : [],
       canonicalUrl,
-      language: languageCode(metadata.language),
-      tagGroups: tagContext.groups
+      language: metadata ? languageCode(metadata.language) : 'und',
+      tagGroups: tagContext?.groups ?? []
     },
     chapters: [{
       chapterId: chapter.chapterId,
@@ -207,6 +238,7 @@ export async function extractFanFictionPage(document: Document, pageUrl: string)
   return {
     status: 'eligible',
     sourceId: FANFICTION_NET_SOURCE_ID,
+    pageFamilyId: identity.pageFamilyId,
     nativeWorkId: identity.nativeWorkId,
     workId,
     workTitle,
@@ -219,7 +251,7 @@ export async function extractFanFictionPage(document: Document, pageUrl: string)
     notes: [],
     segments,
     exportSnapshot,
-    tagContext,
+    ...(tagContext ? { tagContext } : {}),
     inventory
   };
 }
@@ -227,23 +259,46 @@ export async function extractFanFictionPage(document: Document, pageUrl: string)
 async function fetchChapterResponse(
   nativeWorkId: string,
   ordinal: number,
+  pageFamilyId: FanFictionPageFamilyId,
   fetcher: FetchLike,
   delay: (milliseconds: number) => Promise<void>,
   signal?: AbortSignal
 ): Promise<Response> {
-  const url = new URL(`/s/${nativeWorkId}/${ordinal}/`, 'https://www.fanfiction.net').href;
+  const origin = pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+    ? 'https://m.fanfiction.net'
+    : 'https://www.fanfiction.net';
+  const url = new URL(`/s/${nativeWorkId}/${ordinal}/`, origin).href;
+  let requestUrl = url;
+  let redirects = 0;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     signal?.throwIfAborted();
     let response: Response;
     try {
-      response = await fetcher(url, {
+      response = await fetcher(requestUrl, {
         credentials: 'include',
-        redirect: 'follow',
+        redirect: 'manual',
         headers: { accept: 'text/html' },
         signal
       });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        const redirectedIdentity = location ? identityFromUrl(new URL(location, response.url || requestUrl).href) : undefined;
+        if (!redirectedIdentity) return response;
+        if (redirectedIdentity.pageFamilyId !== pageFamilyId) {
+          throw new FanFictionAcquisitionError(ordinal, 'cross-family');
+        }
+        if (redirectedIdentity.nativeWorkId !== nativeWorkId || redirectedIdentity.chapterOrdinal !== ordinal) {
+          throw new FanFictionAcquisitionError(ordinal, 'identity-mismatch');
+        }
+        if (redirects >= 2) return response;
+        requestUrl = new URL(location!, response.url || requestUrl).href;
+        redirects += 1;
+        attempt -= 1;
+        continue;
+      }
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (error instanceof FanFictionAcquisitionError) throw error;
       if (attempt === 2) throw new FanFictionAcquisitionError(ordinal, 'transient');
       await wait(delay, attempt === 0 ? 2000 : 8000, signal);
       continue;
@@ -291,13 +346,23 @@ function sameInventory(left: FanFictionInventory, right: FanFictionInventory): b
     && left.chapters.every((chapter, index) => chapter.ordinal === right.chapters[index]?.ordinal);
 }
 
-function identityFromUrl(value: string): { nativeWorkId: string; chapterOrdinal: number } | undefined {
+function identityFromUrl(value: string): {
+  nativeWorkId: string;
+  chapterOrdinal: number;
+  pageFamilyId: FanFictionPageFamilyId;
+} | undefined {
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || url.hostname !== 'www.fanfiction.net') return undefined;
+    if (url.protocol !== 'https:' || !['www.fanfiction.net', 'm.fanfiction.net'].includes(url.hostname)) return undefined;
     const match = /^\/s\/([1-9]\d{0,31})\/([1-9]\d{0,8})(?:\/|$)/u.exec(url.pathname);
     if (!match) return undefined;
-    return { nativeWorkId: match[1]!, chapterOrdinal: Number(match[2]) };
+    return {
+      nativeWorkId: match[1]!,
+      chapterOrdinal: Number(match[2]),
+      pageFamilyId: url.hostname === 'm.fanfiction.net'
+        ? FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+        : FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID
+    };
   } catch {
     return undefined;
   }
@@ -311,10 +376,19 @@ function isGatePage(document: Document): boolean {
     || text.includes('checking your browser before accessing');
 }
 
-function chapterInventory(document: Document, currentOrdinal: number, metadataCount?: number): FanFictionInventory | undefined {
-  const select = document.querySelector<HTMLSelectElement>('#chap_select');
+function chapterInventory(
+  document: Document,
+  currentOrdinal: number,
+  metadataCount: number | undefined,
+  pageFamilyId: FanFictionPageFamilyId
+): FanFictionInventory | undefined {
+  const select = pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+    ? document.querySelector<HTMLSelectElement>('select[name="chapter"]')
+    : document.querySelector<HTMLSelectElement>('#chap_select');
   if (!select) {
-    if (currentOrdinal !== 1 || (metadataCount !== undefined && metadataCount !== 1)) return undefined;
+    if (currentOrdinal !== 1
+      || (pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID && metadataCount !== 1)
+      || (metadataCount !== undefined && metadataCount !== 1)) return undefined;
     return { count: 1, chapters: [{ chapterId: '1', ordinal: 1, title: 'Chapter 1' }] };
   }
   const chapters = [...select.options].map((option) => {
@@ -330,12 +404,21 @@ function chapterInventory(document: Document, currentOrdinal: number, metadataCo
   return { count: chapters.length, chapters };
 }
 
-function storyMetadata(document: Document): StoryMetadata | undefined {
+function storyMetadata(
+  document: Document,
+  pageFamilyId: FanFictionPageFamilyId,
+  nativeWorkId: string
+): StoryMetadata | undefined {
   const raw = normalizeSource([
-    document.querySelector<HTMLElement>('#profile_top .xgray')?.textContent
-      ?? document.querySelector<HTMLElement>('#profile_top')?.textContent
-      ?? ''
+    pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+      ? document.querySelector<HTMLElement>('#profile_top .xgray, #profile_top, .story-meta, #storymeta')?.textContent ?? ''
+      : document.querySelector<HTMLElement>('#profile_top .xgray')?.textContent
+        ?? document.querySelector<HTMLElement>('#profile_top')?.textContent
+        ?? ''
   ]);
+  if (!new RegExp(`(?:^|\\s+-\\s+)id:\\s*${nativeWorkId}(?:\\s+-|$)`, 'u').test(raw)) return undefined;
+  const explicitStatus = /(?:^|\s+-\s+)Status:\s*([^-]+?)(?=\s+-|$)/u.exec(raw)?.[1]?.trim();
+  if (explicitStatus !== undefined && explicitStatus !== 'Complete') return undefined;
   const start = /Rated:\s*Fiction\s+([KTM+]+)\s+-\s+([^-]+?)\s+-\s+(.+?)(?=\s+-\s+(?:Chapters|Words|Reviews|Favs|Follows|Updated|Published|Status|id):)/u.exec(raw);
   if (!start) return undefined;
   const rating = start[1]!.trim();
@@ -359,11 +442,18 @@ function storyMetadata(document: Document): StoryMetadata | undefined {
   return { rating, language, genres, characters, pairings, status, chapterCount };
 }
 
-function storyDetails(document: Document, metadata: StoryMetadata): TagContext {
+function storyDetails(
+  document: Document,
+  metadata: StoryMetadata,
+  pageFamilyId: FanFictionPageFamilyId
+): TagContext | undefined {
   const groups: TagContext['groups'] = [];
   const category = normalizeSource([
-    document.querySelector<HTMLElement>('#pre_story_links a:last-of-type')?.textContent ?? ''
+    pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+      ? document.querySelector<HTMLElement>('#pre_story_links a:last-of-type, .story-category a')?.textContent ?? ''
+      : document.querySelector<HTMLElement>('#pre_story_links a:last-of-type')?.textContent ?? ''
   ]);
+  if (pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID && !category) return undefined;
   if (category) groups.push({ label: 'Category', values: [category] });
   groups.push({ label: 'Rating', values: [metadata.rating] });
   groups.push({ label: 'Language', values: [metadata.language] });
@@ -374,8 +464,13 @@ function storyDetails(document: Document, metadata: StoryMetadata): TagContext {
   return { groups };
 }
 
-function workTitleFrom(document: Document): string {
-  const candidates = [
+function workTitleFrom(document: Document, pageFamilyId: FanFictionPageFamilyId): string {
+  const candidates = pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID ? [
+    document.querySelector<HTMLElement>('#profile_top b.xcontrast_txt'),
+    document.querySelector<HTMLElement>('a.xcontrast_txt[href^="/s/"]'),
+    document.querySelector<HTMLElement>('#story h1 a[href^="/s/"]'),
+    document.querySelector<HTMLElement>('h1 a[href^="/s/"]')
+  ] : [
     document.querySelector<HTMLElement>('#profile_top b.xcontrast_txt'),
     document.querySelector<HTMLElement>('a.xcontrast_txt[href^="/s/"]'),
     document.querySelector<HTMLElement>('#profile_top .xcontrast_txt')
@@ -397,7 +492,7 @@ function storySegments(story: HTMLElement): StorySegment[] {
       const text = node.textContent ?? '';
       return text.trim() ? [{ kind: 'html', html: escapeHtml(text) }] : [];
     }
-    return node instanceof HTMLElement && node.textContent?.trim()
+    return node instanceof HTMLElement && (node.textContent?.trim() || node.matches('hr'))
       ? [{ kind: 'html', html: node.outerHTML }]
       : [];
   });

@@ -2,6 +2,11 @@ import type { ExportNode, ExportSnapshot } from '../export/reading';
 import type { TagContext } from '../tag-context';
 
 export type SourceIdentity = 'ao3' | 'fanfiction-net' | (string & {});
+export type PageFamilyIdentity =
+  | 'ao3'
+  | 'fanfiction-net-desktop'
+  | 'fanfiction-net-mobile'
+  | (string & {});
 
 export interface WorkIdentity {
   sourceId: SourceIdentity;
@@ -33,6 +38,7 @@ export interface ExtractedChapter {
 export interface EligiblePageExtraction {
   status: 'eligible';
   sourceId?: SourceIdentity;
+  pageFamilyId?: PageFamilyIdentity;
   nativeWorkId?: string;
   /**
    * Storage/routing key. New sources prefix this legacy-compatible key with
@@ -66,6 +72,10 @@ export interface SourceManifest {
   displayName: string;
   required: boolean;
   permissionPatterns: string[];
+  pageFamilies: Array<{
+    pageFamilyId: PageFamilyIdentity;
+    permissionPatterns: string[];
+  }>;
   capabilities: {
     workAcquisition: boolean;
     tagContext: boolean;
