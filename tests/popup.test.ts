@@ -99,7 +99,7 @@ describe('reader popup', () => {
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(19, { type: 'page-info' });
   });
 
-  it('uses a stable popup width that fits within a narrow Firefox window', async () => {
+  it('leaves popup width to Firefox instead of imposing a monitor-dependent fixed size', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
     browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
@@ -107,7 +107,8 @@ describe('reader popup', () => {
     const wrapper = mount(App);
     await flushPromises();
 
-    expect(getComputedStyle(wrapper.element).width).toBe('420px');
+    expect(wrapper.element.style.width).toBe('');
+    expect(document.body.style.width).toBe('');
   });
 
   it('opens the export workspace for every eligible work', async () => {

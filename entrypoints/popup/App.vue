@@ -1026,7 +1026,7 @@ function usageText(usage: TokenUsage): string {
 </script>
 
 <template>
-  <main style="box-sizing: border-box; width: 420px; max-width: 100vw;">
+  <main>
     <header><h1>CanonShifter</h1><button @click="togglePaused">{{ paused ? 'Resume' : 'Pause' }}</button></header>
     <p v-if="connectingToReader" class="progress" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Reading the complete Literotica submission…</p>
     <template v-if="error">
@@ -1184,9 +1184,8 @@ function usageText(usage: TokenUsage): string {
 </template>
 
 <style>
-:global(body) { box-sizing: border-box; width: 420px; max-width: 100vw; margin: 0; overflow-x: hidden; font: 14px system-ui; color: #241d18; background: #fffaf3; }
-main { display: grid; min-width: 0; gap: .7rem; padding: 1rem; }
-main > *, textarea, select { box-sizing: border-box; min-width: 0; max-width: 100%; }
+:global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
+main { display: grid; gap: .7rem; padding: 1rem; }
 .popup-footer { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
 .word-count-summary { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem .4rem; margin: 0; color: #63584e; font-size: .85rem; }
 .word-count-difference[data-direction="larger"] { color: #245f91; }
