@@ -1138,6 +1138,7 @@ function usageText(usage: TokenUsage): string {
         <p v-else>Charge unavailable.</p>
       </div>
       <div v-else class="estimate" aria-label="Generation estimate">
+        <span data-testid="popup-width-anchor" class="popup-width-anchor" aria-hidden="true">Estimated input: 00,000 tokens · Reserved output: 00,000 tokens.</span>
         <p>{{ providerOrigin }} · {{ providerSummary?.provider?.model || 'No model' }}</p>
         <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p><p v-if="sectionPlan">Sectioned generation · {{ sectionPlan.sections.length }} sections.</p>
         <p v-if="maximumCost !== undefined">Maximum estimated charge: {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown—check your provider.</p>
@@ -1199,6 +1200,7 @@ main { display: grid; gap: .7rem; padding: 1rem; }
 .inline-control { display: flex; align-items: center; gap: .4rem; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .45rem; }
 .warning { margin: 0; color: #8a5200; }
+.popup-width-anchor { display: block; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap; }
 .modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(36 29 24 / .45); z-index: 10; }
 .modal { width: min(28rem, calc(100vw - 2rem)); box-sizing: border-box; box-shadow: 0 .5rem 2rem rgb(36 29 24 / .25); }
 .modal p { margin: 0; }

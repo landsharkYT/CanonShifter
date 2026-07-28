@@ -109,6 +109,8 @@ describe('reader popup', () => {
 
     expect(wrapper.element.style.width).toBe('');
     expect(document.body.style.width).toBe('');
+    expect(wrapper.get('[data-testid="popup-width-anchor"]').text())
+      .toBe('Estimated input: 00,000 tokens · Reserved output: 00,000 tokens.');
   });
 
   it('opens the export workspace for every eligible work', async () => {
