@@ -31,6 +31,7 @@ const page = shallowRef<PageInfo | null>(null);
 const tabId = ref<number>();
 const instruction = ref('');
 const error = ref('');
+const connectingToReader = ref(false);
 const session = ref<GenerationSession>();
 const rangeJob = shallowRef<RangeJob>();
 const otherActive = ref<GenerationSession>();
@@ -39,6 +40,7 @@ const paused = ref(false);
 const notesHidden = ref(false);
 const canReloadAo3 = ref(false);
 const canEnableFanFictionNet = ref(false);
+const canEnableLiterotica = ref(false);
 const fanFictionPageFamily = shallowRef<{
   id: 'fanfiction-net-desktop' | 'fanfiction-net-mobile';
   hostname: 'www.fanfiction.net' | 'm.fanfiction.net';
@@ -124,7 +126,10 @@ const visibleWordCounts = computed(() => chapterWordCountComparison(
 ));
 const availableTagCount = computed(() => tagCount(extracted.value?.tagContext));
 const tagContextAvailable = computed(() => availableTagCount.value > 0);
-const usesStoryDetails = computed(() => extracted.value?.sourceId === 'fanfiction-net');
+const usesStoryDetails = computed(() => ['fanfiction-net', 'literotica'].includes(extracted.value?.sourceId ?? ''));
+const literoticaSubmissionTooltip = computed(() => extracted.value?.sourceId === 'literotica'
+  ? 'A Literotica submission is one CanonShifter chapter. CanonShifter reads every numbered story page before generation, so word counts, provider estimates, and charges cover the complete submission.'
+  : undefined);
 const contextNoun = computed(() => usesStoryDetails.value ? 'story details' : 'tags');
 const contextControlLabel = computed(() => usesStoryDetails.value ? 'Include story details in context' : 'Include tags in context');
 const tagContextTooltip = computed(() => extracted.value?.tagContext === undefined
@@ -262,8 +267,22 @@ onMounted(async () => {
   const tab = await activeReaderTab();
   if (!tab?.id) return;
   tabId.value = tab.id;
+  const preparingLiterotica = Boolean(tab.url?.match(/^https:\/\/(?:www|classic)\.literotica\.com\/s\/[^/?#]+/u));
+  if (preparingLiterotica) {
+    const access = await browser.runtime.sendMessage({
+      type: 'get-source-access',
+      sourceId: 'literotica'
+    }).catch(() => ({ granted: false })) as { granted: boolean };
+    if (!access.granted) {
+      canEnableLiterotica.value = true;
+      error.value = 'Enable Literotica to let CanonShifter read complete English submissions in the Current and Classic readers.';
+      return;
+    }
+  }
+  connectingToReader.value = preparingLiterotica;
   try {
-    page.value = await discoverPage(tab.id);
+    page.value = await discoverPage(tab.id, preparingLiterotica ? 240 : 4, 250);
+    connectingToReader.value = false;
     const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean; aiChargeConfirmationSuppressed?: boolean };
     paused.value = preferences.paused;
     notesHidden.value = preferences.notesHidden;
@@ -271,6 +290,24 @@ onMounted(async () => {
     await initializeEligiblePage();
     await refreshProviderSummary();
   } catch {
+    connectingToReader.value = false;
+    const literoticaStory = Boolean(tab.url?.match(/^https:\/\/(?:www|classic)\.literotica\.com\/s\/[^/?#]+/u));
+    const literoticaSite = Boolean(tab.url?.match(/^https:\/\/(?:www|classic)\.literotica\.com\//u));
+    if (literoticaStory) {
+      const access = await browser.runtime.sendMessage({
+        type: 'get-source-access',
+        sourceId: 'literotica'
+      }).catch(() => ({ granted: false })) as { granted: boolean };
+      canEnableLiterotica.value = !access.granted;
+      error.value = access.granted
+        ? 'CanonShifter is not connected to this Literotica story. Reopen the page and try again.'
+        : 'Enable Literotica to let CanonShifter read complete English submissions in the Current and Classic readers.';
+      return;
+    }
+    if (literoticaSite) {
+      error.value = 'Open an English Literotica story to use CanonShifter. Catalog, category, author, and series-list pages do not show transformation controls.';
+      return;
+    }
     fanFictionPageFamily.value = tab.url?.startsWith('https://www.fanfiction.net/s/')
       ? { id: 'fanfiction-net-desktop', hostname: 'www.fanfiction.net' }
       : tab.url?.startsWith('https://m.fanfiction.net/s/')
@@ -304,6 +341,8 @@ async function activeReaderTab() {
     .filter((tab) => tab.url?.startsWith('https://archiveofourown.org/works/')
       || tab.url?.startsWith('https://www.fanfiction.net/s/')
       || tab.url?.startsWith('https://m.fanfiction.net/s/')
+      || tab.url?.startsWith('https://www.literotica.com/')
+      || tab.url?.startsWith('https://classic.literotica.com/')
       || tab.url?.startsWith('http://127.0.0.1'))
     .sort((left, right) => (right.lastAccessed ?? 0) - (left.lastAccessed ?? 0))[0];
 }
@@ -404,6 +443,48 @@ async function enableFanFictionNet(): Promise<void> {
     error.value = '';
   } catch {
     error.value = `${family.hostname} access was granted, but CanonShifter could not read this page. Reopen the page and try again.`;
+  }
+}
+
+async function enableLiterotica(): Promise<void> {
+  if (!tabId.value) return;
+  const permission = {
+    origins: ['https://www.literotica.com/*', 'https://classic.literotica.com/*']
+  };
+  let granted = false;
+  try {
+    granted = await browser.permissions.request(permission);
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Literotica access could not be requested.';
+    return;
+  }
+  if (!granted) {
+    error.value = 'Literotica access was not granted.';
+    return;
+  }
+  const result = await browser.runtime.sendMessage({
+    type: 'enable-source-access',
+    sourceId: 'literotica',
+    tabId: tabId.value
+  }) as { granted: boolean; enabled?: boolean };
+  if (!result.granted || result.enabled === false) {
+    error.value = 'Literotica access was not enabled.';
+    return;
+  }
+  canEnableLiterotica.value = false;
+  connectingToReader.value = true;
+  try {
+    page.value = await discoverPage(tabId.value, 240, 250);
+    connectingToReader.value = false;
+    const preferences = await browser.runtime.sendMessage({ type: 'get-preferences' }) as { paused: boolean; notesHidden: boolean };
+    paused.value = preferences.paused;
+    notesHidden.value = preferences.notesHidden;
+    await initializeEligiblePage();
+    await refreshProviderSummary();
+    error.value = '';
+  } catch {
+    connectingToReader.value = false;
+    error.value = 'Literotica access was granted, but CanonShifter could not read this story. Reopen the story and try again.';
   }
 }
 
@@ -777,9 +858,10 @@ async function openRangeWorkspace(): Promise<void> {
 async function prepareEntireWork(): Promise<unknown> {
   if (!tabId.value) throw new Error('The source tab is no longer available.');
   const targetTabId = tabId.value;
-  if (extracted.value?.sourceId === 'fanfiction-net') {
-    const total = (extracted.value as typeof extracted.value & { inventory?: { count?: number } }).inventory?.count;
-    acquisitionProgress.value = { completed: 1, total: total ?? Math.max(1, extracted.value.chapters.length) };
+  const extraction = extracted.value;
+  if (extraction?.sourceId && ['fanfiction-net', 'literotica'].includes(extraction.sourceId)) {
+    const total = (extraction as typeof extraction & { inventory?: { count?: number } }).inventory?.count;
+    acquisitionProgress.value = { completed: 1, total: total ?? Math.max(1, extraction.chapters.length) };
     acquisitionTimer = setInterval(() => {
       void browser.tabs.sendMessage(targetTabId, { type: 'get-work-acquisition' })
         .then((progress) => {
@@ -853,6 +935,7 @@ function usageText(usage: TokenUsage): string {
 <template>
   <main>
     <header><h1>CanonShifter</h1><button @click="togglePaused">{{ paused ? 'Resume' : 'Pause' }}</button></header>
+    <p v-if="connectingToReader" class="progress" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Reading the complete Literotica submission…</p>
     <template v-if="error">
       <p class="error">{{ error }}</p>
       <button v-if="canReloadAo3" data-testid="reload-ao3" @click="reloadAo3Page">Reload AO3 page</button>
@@ -862,6 +945,9 @@ function usageText(usage: TokenUsage): string {
         @click="enableFanFictionNet"
       >
         Enable {{ fanFictionPageFamily.hostname }}
+      </button>
+      <button v-if="canEnableLiterotica" data-testid="enable-literotica" @click="enableLiterotica">
+        Enable Literotica
       </button>
       <button v-if="otherActive" @click="focusActiveTab">Focus work {{ otherActive.workId }}</button>
     </template>
@@ -960,13 +1046,15 @@ function usageText(usage: TokenUsage): string {
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
       <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
-      <button v-else class="primary" :disabled="paused || rangeJobOpen || providerOperationBusy || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
-      <button :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
+      <span v-else :title="literoticaSubmissionTooltip">
+        <button class="primary" :disabled="paused || rangeJobOpen || providerOperationBusy || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+      </span>
+      <button :title="literoticaSubmissionTooltip" :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button>
       <div class="popup-footer">
         <a href="/options.html" target="_blank">Settings, provider, backups</a>
-        <p data-testid="word-count-summary" class="word-count-summary">
+        <p data-testid="word-count-summary" class="word-count-summary" :title="literoticaSubmissionTooltip">
           <span>Source {{ visibleWordCounts.sourceWords.toLocaleString() }} {{ visibleWordCounts.sourceWords === 1 ? 'word' : 'words' }}</span>
           <template v-if="'readingWords' in visibleWordCounts">
             <span aria-hidden="true">→</span>

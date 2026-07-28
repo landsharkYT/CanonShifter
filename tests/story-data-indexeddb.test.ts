@@ -79,6 +79,35 @@ describe('IndexedDB story data repository', () => {
     await repository.deleteResultsForWork('12345');
     await expect(repository.chapterDescriptorsForWork('12345')).resolves.toEqual([]);
   });
+
+  it('atomically adopts an exact standalone Literotica lineage into a Series work', async () => {
+    const repository = createIndexedDbStoryDataRepository(new IDBFactory());
+    const standalone = {
+      ...result('<p>Standalone.</p>'),
+      workId: 'literotica:story:7001',
+      chapterId: '7001'
+    };
+    await repository.checkpointChapterVersion(standalone, undefined, undefined, true);
+
+    await expect(repository.adoptChapterLineage({
+      fromWorkId: standalone.workId,
+      toWorkId: 'literotica:series:9001',
+      chapterId: standalone.chapterId,
+      sourceFingerprint: standalone.sourceFingerprint,
+      ordinal: 1,
+      title: 'Part One'
+    })).resolves.toBe(true);
+    await expect(repository.versionsForWork(standalone.workId)).resolves.toEqual([]);
+    await expect(repository.versionsForChapter('literotica:series:9001', standalone.chapterId)).resolves.toHaveLength(1);
+    await expect(repository.chapterDescriptorsForWork('literotica:series:9001')).resolves.toEqual([
+      {
+        workId: 'literotica:series:9001',
+        chapterId: '7001',
+        ordinal: 1,
+        title: 'Part One'
+      }
+    ]);
+  });
 });
 
 async function seedHistoricalSchema(factory: IDBFactory, version: number): Promise<void> {

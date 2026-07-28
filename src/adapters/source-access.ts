@@ -41,6 +41,13 @@ const definitions = {
     matches: ['https://m.fanfiction.net/s/*'],
     origins: ['https://m.fanfiction.net/*'],
     files: ['content-scripts/fanfiction-net-mobile.js']
+  },
+  literotica: {
+    sourceId: 'literotica',
+    id: 'canonshifter:literotica',
+    matches: ['https://www.literotica.com/s/*', 'https://classic.literotica.com/s/*'],
+    origins: ['https://www.literotica.com/*', 'https://classic.literotica.com/*'],
+    files: ['content-scripts/literotica.js']
   }
 } as const;
 
@@ -163,7 +170,8 @@ async function setSourceEnabled(api: SourceAccessApi, sourceId: SourceIdentity, 
 }
 
 function definitionFor(sourceId: SourceIdentity, pageFamilyId?: PageFamilyIdentity): OptionalDefinition {
-  const resolvedPageFamilyId = pageFamilyId ?? (sourceId === 'fanfiction-net' ? 'fanfiction-net-desktop' : sourceId);
+  const resolvedPageFamilyId = pageFamilyId
+    ?? (sourceId === 'fanfiction-net' ? 'fanfiction-net-desktop' : sourceId);
   const definition = definitions[resolvedPageFamilyId as keyof typeof definitions];
   if (definition?.sourceId !== sourceId) throw new Error('That Page family does not belong to this Source.');
   if (!definition) throw new Error('That optional Source has no compiled content script.');

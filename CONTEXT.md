@@ -224,6 +224,46 @@ _Avoid_: Any webpage, compatible website
 A valid story page from an enabled FanFiction.net Page family that the reader's browser session has successfully loaded, regardless of its Fiction rating. A login, consent, challenge, error, or cross-family response is not a Supported page until the reader legitimately reaches the requested story within that Page family; CanonShifter never bypasses or silently crosses the gate.
 _Avoid_: Desktop-only eligibility, mature-story exclusion, challenge bypass, recognizable host
 
+**Literotica Series Work**:
+An explicit Literotica Series identified by its stable site Series identity and treated as one CanonShifter Work whose ordered story submissions are Chapters. A standalone submission is a one-Chapter Work, while its internal reading pages remain parts of that Chapter rather than separate Chapters.
+_Avoid_: Author catalog, paginated Work, one Work per Series entry
+
+**Literotica story submission**:
+One standard English `/s/` story publication identified by Literotica's stable site story identity, independently of its title or URL slug, and represented as a Chapter when it belongs to a Series or as a one-Chapter Work when standalone. Ordinary inline story formatting and images remain eligible fixed structure, while image/comic and interactive publication routes are different content models outside the Literotica adapter.
+_Avoid_: Reading page, Series, author work
+
+**Literotica reading page**:
+One source-controlled pagination slice of a Literotica story submission. It has no Chapter or Version identity; CanonShifter combines every validated reading page before transforming the submission and restores source pagination when showing Source.
+_Avoid_: Chapter, story submission, transformation range
+
+**Literotica submission word count**:
+CanonShifter's computed word count across every validated reading page of one Literotica story submission. It is the Source-side value compared with the complete transformed Chapter even when native Source presentation currently shows only one reading page; a dedicated tooltip discloses that complete-submission scope.
+_Avoid_: Current-page count, source-reported statistic, Series word count
+
+**Literotica submission details**:
+The category, ordered free-form story tags, and explicitly source-declared language belonging to one Literotica story submission. When story details are included in provider context, each target Chapter contributes only its own submission details; Series-wide tag unions and engagement statistics such as ratings, views, favorites, and list placement are excluded.
+_Avoid_: Series tags, popularity context, author profile
+
+**Literotica Series adoption**:
+The one-way reassignment of a formerly standalone submission's Version lineage to its Chapter in an explicit Literotica Series, permitted only when the stable submission identity and current source fingerprint match exactly and no conflicting destination lineage exists. An unsafe adoption remains separately retained and is reported as a conflict rather than heuristically merged.
+_Avoid_: Title matching, automatic history merge, Series import
+
+**Literotica Page families**:
+The English Current and Classic reader layouts that publish Literotica submissions through distinct extraction and rendering structures under one Source. One Literotica enablement requests only the bounded Current `www.literotica.com` and Classic `classic.literotica.com` origins, and CanonShifter detects the active layout rather than asking the reader to enable each layout separately. Language-specific Literotica domains are outside this capability and fail closed.
+_Avoid_: Separate Literotica Sources, separate site permissions, responsive breakpoint
+
+**Eligible Literotica reader**:
+A validated standard `/s/` story page in either supported Literotica Page family. Transformation controls activate only here: Quick targets the complete current submission, while Range targets its explicit Series or the standalone one-Chapter Work; Series indexes, author profiles, search results, and category listings remain discovery surfaces and direct the reader to open a story.
+_Avoid_: Literotica catalog page, Series index transformation, any Literotica URL
+
+**Literotica Source access**:
+The reader-granted optional authority for both supported Literotica Page families. After the source-access disclosure is acknowledged, one explicit **Enable Literotica** action requests exactly the Current and Classic English origin patterns from that click; **Disable Literotica** revokes both and stops the adapter without deleting retained Work data.
+_Avoid_: Automatic permission, layout-specific enablement, language-domain permission
+
+**Literotica continuity gap**:
+An explicitly ordered Series position whose story submission CanonShifter cannot currently validate or acquire. It remains visible as **Unavailable** without renumbering; Quick remains available on other validated submissions, but Range selection and continuity context may not cross the gap, and preflight blocks an invalid selection before any provider request. Retained lineage for a now-missing submission is preserved but is not treated as current Source.
+_Avoid_: Missing ordinal, skipped context, stale-source fallback
+
 **Page family**:
 A source-specific group of pages that shares one extraction, navigation, and rendering structure. FanFiction.net’s desktop and mobile sites are separate Page families even though they publish the same Works and Chapter identities.
 _Avoid_: Supported source, responsive layout, separate work
@@ -497,7 +537,11 @@ The source chapter structure normalized into CanonShifter's existing Safe transf
 _Avoid_: Raw FanFiction.net HTML, source styles, expanded safe markup
 
 **Author notes**:
-Site-structured notes attached to a work but outside its story body. In the first release, these are AO3's beginning and ending note sections.
+Site-structured notes attached to a work or chapter but outside its story body. These include AO3's beginning and ending note sections and a Literotica submission's positively identified Author's Note; they remain unchanged and outside provider story input.
+
+**Literotica Author's Note**:
+A source-labeled beginning note belonging to one Literotica story submission. When the active Page family provides a proven structural boundary, CanonShifter preserves it unchanged outside provider input and retains it beside that Chapter in transformed presentation and exports; without that boundary, the text remains in the Story body rather than being removed heuristically.
+_Avoid_: Story introduction, inferred author aside, Series note
 _Avoid_: Story text, content warning
 
 **Author intrusion**:

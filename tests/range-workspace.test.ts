@@ -186,4 +186,44 @@ describe('Range workspace', () => {
       type: 'open-export-workspace', workId: '12345', currentChapterId: '2', sourceTabId: 7
     });
   });
+
+  it('shows per-submission Literotica details and blocks ranges across an unavailable part', async () => {
+    const literoticaChapters = [
+      { ...chapters[0]!, tagContext: { groups: [{ label: 'Category', values: ['Romance'] }] } },
+      { ...chapters[1]!, availability: 'unavailable' as const, unavailableReason: 'The submission could not be acquired.' },
+      { ...chapters[2]!, tagContext: { groups: [{ label: 'Category', values: ['Fantasy'] }] } }
+    ];
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: {
+          sourceId: 'literotica',
+          workId: 'literotica:series:9001',
+          workTitle: 'Example Series',
+          acquiredAt: '2026-07-21T12:00:00.000Z',
+          chapters: literoticaChapters
+        },
+        currentChapterId: '1',
+        sourceTabId: 19,
+        results: [],
+        versions: [],
+        selections: [],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.text()).toContain('Literotica Series literotica:series:9001');
+    expect(wrapper.get('[data-testid="tag-context-control"]').attributes('title')).toContain('only its own Category, Tags, and Language');
+    expect(wrapper.get('[data-testid="chapter-word-count-2"]').text()).toContain('Unavailable');
+    expect(wrapper.get('[data-testid="chapter-word-count-2"] [data-column="source"]').text()).toBe('—');
+
+    const selects = wrapper.findAll('section[aria-labelledby="range-heading"] select');
+    await selects[1]!.setValue('2');
+    expect(wrapper.get('[data-testid="continuity-gap"]').text()).toContain('Continuity restarts after this gap');
+    expect(wrapper.get<HTMLButtonElement>('.actions .primary').element.disabled).toBe(true);
+    expect(wrapper.text()).not.toContain('· Entire work');
+  });
 });

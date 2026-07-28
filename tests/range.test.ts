@@ -55,6 +55,39 @@ describe('range job service', () => {
     expect(privateJob.snapshot.tagContext).toBeUndefined();
   });
 
+  it('retains per-chapter details only when the user includes them', () => {
+    const literoticaSnapshot = {
+      ...snapshot,
+      sourceId: 'literotica',
+      tagContext: undefined,
+      chapters: snapshot.chapters.map((chapter, index) => ({
+        ...chapter,
+        tagContext: { groups: [{ label: 'Category', values: [`Category ${index + 1}`] }] }
+      }))
+    };
+    const privateJob = createRangeJob({
+      snapshot: literoticaSnapshot,
+      startChapterId: '1',
+      endChapterId: '2',
+      instruction: 'Polish.',
+      providerOrigin: 'https://provider.example',
+      model: 'model'
+    });
+    expect(privateJob.snapshot.chapters.every((chapter) => chapter.tagContext === undefined)).toBe(true);
+
+    const includedJob = createRangeJob({
+      snapshot: literoticaSnapshot,
+      startChapterId: '1',
+      endChapterId: '2',
+      instruction: 'Polish.',
+      providerOrigin: 'https://provider.example',
+      model: 'model',
+      includeTagContext: true
+    });
+    expect(includedJob.includeTagContext).toBe(true);
+    expect(includedJob.snapshot.chapters[1]?.tagContext?.groups[0]?.values).toEqual(['Category 2']);
+  });
+
   it('transforms only the selected parent text while carrying bounded continuity context', () => {
     const request = buildChapterTransformationRequest({
       chapter: snapshot.chapters[1]!, instruction: 'Polish it.', maxOutputTokens: 500,

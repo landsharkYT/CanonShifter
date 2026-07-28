@@ -25,6 +25,7 @@ type SourceState = { granted: boolean; enabled: boolean; active: boolean };
 const ao3Access = ref<SourceState>({ granted: true, enabled: true, active: false });
 const fanFictionDesktopAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
 const fanFictionMobileAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
+const literoticaAccess = ref<SourceState>({ granted: false, enabled: false, active: false });
 const fanFictionAccessSummary = computed(() => {
   const enabled = [fanFictionDesktopAccess.value, fanFictionMobileAccess.value].filter((state) => state.enabled).length;
   return enabled === 0 ? 'No sites enabled' : `${enabled} of 2 sites enabled`;
@@ -33,14 +34,15 @@ const activeMenu = ref<'sources' | 'settings'>('settings');
 const storyStorage = shallowRef<{ totalBytes: number; works: Array<{ workId: string; bytes: number; chapters: number }> }>({ totalBytes: 0, works: [] });
 
 onMounted(async () => {
-  const [preferences, retainedDiagnostics, storage, savedProfile, ao3SourceAccess, fanFictionDesktopSourceAccess, fanFictionMobileSourceAccess] = await Promise.all([
+  const [preferences, retainedDiagnostics, storage, savedProfile, ao3SourceAccess, fanFictionDesktopSourceAccess, fanFictionMobileSourceAccess, literoticaSourceAccess] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ onboarded: boolean; aiChargeConfirmationSuppressed?: boolean }>,
     browser.runtime.sendMessage({ type: 'get-diagnostics' }) as Promise<DiagnosticRecord[]>,
     browser.runtime.sendMessage({ type: 'get-story-storage' }) as Promise<typeof storyStorage.value>,
     browser.runtime.sendMessage({ type: 'get-provider-context-profile' }) as Promise<{ configured: boolean; contextProfile: ContextProfile }>,
     browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'ao3' }) as Promise<Partial<SourceState>>,
     browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-desktop' }) as Promise<Partial<SourceState>>,
-    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-mobile' }) as Promise<Partial<SourceState>>
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'fanfiction-net', pageFamilyId: 'fanfiction-net-mobile' }) as Promise<Partial<SourceState>>,
+    browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'literotica' }) as Promise<Partial<SourceState>>
   ]);
   acknowledged.value = preferences.onboarded;
   showAiChargeConfirmations.value = preferences.aiChargeConfirmationSuppressed !== true;
@@ -56,6 +58,7 @@ onMounted(async () => {
   };
   fanFictionDesktopAccess.value = sourceState(fanFictionDesktopSourceAccess);
   fanFictionMobileAccess.value = sourceState(fanFictionMobileSourceAccess);
+  literoticaAccess.value = sourceState(literoticaSourceAccess);
   if (savedProfile?.contextProfile) contextProfile.value = savedProfile.contextProfile;
 });
 
@@ -108,8 +111,37 @@ async function disableAo3(): Promise<void> {
   message.value = 'Archive of Our Own disabled.';
 }
 
+async function enableLiterotica(): Promise<void> {
+  try {
+    const granted = await browser.permissions.request({
+      origins: ['https://www.literotica.com/*', 'https://classic.literotica.com/*']
+    });
+    if (!granted) {
+      literoticaAccess.value = { granted: false, enabled: false, active: false };
+      message.value = 'Literotica access was not granted.';
+      return;
+    }
+    await browser.runtime.sendMessage({ type: 'enable-source-access', sourceId: 'literotica' });
+    literoticaAccess.value = await readSourceState('literotica');
+    message.value = literoticaAccess.value.enabled
+      ? 'Literotica enabled for the English Current and Classic readers.'
+      : 'Literotica could not be enabled.';
+  } catch (error) {
+    literoticaAccess.value = await readSourceState('literotica').catch(() => literoticaAccess.value);
+    message.value = error instanceof Error ? error.message : 'Literotica could not be enabled.';
+  }
+}
+
+async function disableLiterotica(): Promise<void> {
+  literoticaAccess.value = await readSourceState('literotica').catch(() => literoticaAccess.value);
+  if (literoticaAccess.value.active && !confirm('Stop the active Literotica request and revoke access? Accepted versions and resumable state will remain.')) return;
+  await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'literotica' });
+  literoticaAccess.value = { granted: false, enabled: false, active: false };
+  message.value = 'Literotica access was removed. Turn it back on to continue.';
+}
+
 async function readSourceState(
-  sourceId: 'ao3' | 'fanfiction-net',
+  sourceId: 'ao3' | 'fanfiction-net' | 'literotica',
   pageFamilyId?: 'fanfiction-net-desktop' | 'fanfiction-net-mobile'
 ): Promise<SourceState> {
   const state = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId, pageFamilyId }) as Partial<SourceState>;
@@ -328,6 +360,11 @@ async function copyDiagnostics(): Promise<void> {
             <button v-if="fanFictionMobileAccess.enabled" data-testid="disable-fanfiction-net-mobile" @click="revokeFanFictionNetPageFamily('fanfiction-net-mobile', 'm.fanfiction.net')">Disable m.fanfiction.net</button>
             <button v-else data-testid="enable-fanfiction-net-mobile" @click="enableFanFictionNetPageFamily('fanfiction-net-mobile', 'm.fanfiction.net')">Enable m.fanfiction.net</button>
           </div>
+        </div>
+        <div class="source-control">
+          <div><h3>Literotica</h3><p>Literotica · {{ literoticaAccess.enabled ? 'Enabled' : 'Disabled' }}</p><p>Enables the English Current and Classic story readers.</p></div>
+          <button v-if="literoticaAccess.enabled" data-testid="disable-literotica" @click="disableLiterotica">Disable Literotica</button>
+          <button v-else data-testid="enable-literotica" @click="enableLiterotica">Enable Literotica</button>
         </div>
         <p role="status" aria-live="polite">{{ message }}</p>
       </section>

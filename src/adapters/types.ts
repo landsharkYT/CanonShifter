@@ -1,11 +1,13 @@
 import type { ExportNode, ExportSnapshot } from '../export/reading';
 import type { TagContext } from '../tag-context';
 
-export type SourceIdentity = 'ao3' | 'fanfiction-net' | (string & {});
+export type SourceIdentity = 'ao3' | 'fanfiction-net' | 'literotica' | (string & {});
 export type PageFamilyIdentity =
   | 'ao3'
   | 'fanfiction-net-desktop'
   | 'fanfiction-net-mobile'
+  | 'literotica-current'
+  | 'literotica-classic'
   | (string & {});
 
 export interface WorkIdentity {

@@ -61,6 +61,15 @@ export interface WorkRetention {
   enabled: boolean;
 }
 
+export interface ChapterLineageAdoption {
+  fromWorkId: string;
+  toWorkId: string;
+  chapterId: string;
+  sourceFingerprint: string;
+  ordinal: number;
+  title: string;
+}
+
 export interface StoryDataRepository {
   saveChapterResult(result: SavedChapterResult): Promise<void>;
   chapterResult(workId: string, chapterId: string): Promise<SavedChapterResult | undefined>;
@@ -92,6 +101,7 @@ export interface StoryDataRepository {
   deleteReadingSelection(workId: string, chapterId: string): Promise<void>;
   readingSelectionsForWork(workId: string): Promise<ReadingSelection[]>;
   deleteVersionBranch(versionId: string): Promise<number>;
+  adoptChapterLineage(input: ChapterLineageAdoption): Promise<boolean>;
   clearAll(): Promise<void>;
 }
 
@@ -212,6 +222,48 @@ export function createMemoryStoryDataRepository(): StoryDataRepository {
         selections.set(key, { workId: root.workId, chapterId: root.chapterId, versionId: fallback });
       }
       return deleted.size;
+    },
+    async adoptChapterLineage(input) {
+      if (input.fromWorkId === input.toWorkId
+        || [...jobs.values()].some(({ workId }) => workId === input.fromWorkId || workId === input.toWorkId)) return false;
+      const fromKey = chapterKey(input.fromWorkId, input.chapterId);
+      const toKey = chapterKey(input.toWorkId, input.chapterId);
+      const sourceResult = results.get(fromKey);
+      const sourceVersions = [...versions.values()].filter(({ workId, chapterId }) =>
+        workId === input.fromWorkId && chapterId === input.chapterId);
+      if ((!sourceResult && !sourceVersions.length)
+        || results.has(toKey)
+        || [...versions.values()].some(({ workId, chapterId }) => workId === input.toWorkId && chapterId === input.chapterId)
+        || [sourceResult, ...sourceVersions].filter(Boolean).some((record) => record!.sourceFingerprint !== input.sourceFingerprint)) return false;
+      if (sourceResult) {
+        results.delete(fromKey);
+        results.set(toKey, { ...sourceResult, workId: input.toWorkId });
+      }
+      for (const version of sourceVersions) versions.set(version.versionId, { ...version, workId: input.toWorkId });
+      const selection = selections.get(fromKey);
+      if (selection) {
+        selections.delete(fromKey);
+        selections.set(toKey, { ...selection, workId: input.toWorkId });
+      }
+      const counter = counters.get(fromKey);
+      if (counter) {
+        counters.delete(fromKey);
+        counters.set(toKey, { ...counter, workId: input.toWorkId });
+      }
+      descriptors.delete(fromKey);
+      descriptors.set(toKey, {
+        workId: input.toWorkId,
+        chapterId: input.chapterId,
+        ordinal: input.ordinal,
+        title: input.title
+      });
+      const enabled = works.get(input.fromWorkId)?.enabled;
+      if (enabled !== undefined) {
+        works.delete(input.fromWorkId);
+        works.set(input.toWorkId, { workId: input.toWorkId, enabled });
+      }
+      workDescriptors.delete(input.fromWorkId);
+      return true;
     },
     async clearAll() { results.clear(); versions.clear(); selections.clear(); counters.clear(); jobs.clear(); works.clear(); descriptors.clear(); workDescriptors.clear(); }
   };
@@ -409,6 +461,68 @@ export function createIndexedDbStoryDataRepository(factory: IDBFactory = indexed
         transaction.onerror = () => reject(transaction.error ?? new Error('Unable to delete this version branch.'));
       });
       return deleted.size;
+    },
+    async adoptChapterLineage(input) {
+      if (input.fromWorkId === input.toWorkId) return false;
+      const fromKey = chapterKey(input.fromWorkId, input.chapterId);
+      const toKey = chapterKey(input.toWorkId, input.chapterId);
+      const [sourceResult, targetResult, sourceVersions, targetVersions, sourceSelection, sourceCounter, jobs] = await Promise.all([
+        get<SavedChapterResult & { key: string }>(database, 'chapterResults', fromKey),
+        get<SavedChapterResult & { key: string }>(database, 'chapterResults', toKey),
+        getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'chapterKey', fromKey),
+        getAllFromIndex<ChapterVersion & { chapterKey: string }>(database, 'chapterVersions', 'chapterKey', toKey),
+        get<ReadingSelection & { key: string }>(database, 'readingSelections', fromKey),
+        get<VersionCounter & { key: string }>(database, 'versionCounters', fromKey),
+        getAll<StoredRangeJob>(database, 'rangeJobs')
+      ]);
+      const records = [
+        ...(sourceResult ? [withoutKey(sourceResult)] : []),
+        ...sourceVersions.map(withoutChapterKey)
+      ];
+      if (!records.length || targetResult || targetVersions.length
+        || jobs.some(({ workId }) => workId === input.fromWorkId || workId === input.toWorkId)
+        || records.some(({ sourceFingerprint }) => sourceFingerprint !== input.sourceFingerprint)) return false;
+      const sourceWork = await get<WorkRetention>(database, 'works', input.fromWorkId);
+      const db = await database;
+      await new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction(
+          ['chapterResults', 'chapterVersions', 'readingSelections', 'versionCounters', 'works', 'chapterDescriptors', 'workDescriptors'],
+          'readwrite'
+        );
+        const resultStore = transaction.objectStore('chapterResults');
+        if (sourceResult) {
+          resultStore.delete(fromKey);
+          resultStore.put({ ...withoutKey(sourceResult), workId: input.toWorkId, key: toKey });
+        }
+        const versionStore = transaction.objectStore('chapterVersions');
+        for (const version of sourceVersions) versionStore.put({ ...version, workId: input.toWorkId, chapterKey: toKey });
+        if (sourceSelection) {
+          transaction.objectStore('readingSelections').delete(fromKey);
+          transaction.objectStore('readingSelections').put({ ...sourceSelection, key: toKey, workId: input.toWorkId });
+        }
+        if (sourceCounter) {
+          transaction.objectStore('versionCounters').delete(fromKey);
+          transaction.objectStore('versionCounters').put({ ...sourceCounter, key: toKey, workId: input.toWorkId });
+        }
+        const descriptorStore = transaction.objectStore('chapterDescriptors');
+        descriptorStore.delete(fromKey);
+        descriptorStore.put({
+          key: toKey,
+          workId: input.toWorkId,
+          chapterId: input.chapterId,
+          ordinal: input.ordinal,
+          title: input.title
+        });
+        if (sourceWork) {
+          transaction.objectStore('works').delete(input.fromWorkId);
+          transaction.objectStore('works').put({ workId: input.toWorkId, enabled: sourceWork.enabled });
+        }
+        transaction.objectStore('workDescriptors').delete(input.fromWorkId);
+        transaction.oncomplete = () => resolve();
+        transaction.onerror = () => reject(transaction.error ?? new Error('Unable to adopt the standalone chapter lineage.'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('Standalone lineage adoption was aborted.'));
+      });
+      return true;
     },
     async clearAll() {
       const db = await database;

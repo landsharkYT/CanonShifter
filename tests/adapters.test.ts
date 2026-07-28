@@ -3,7 +3,7 @@ import { productionAdapterRegistry } from '../src/adapters/registry';
 
 describe('Source adapter registry', () => {
   it('owns the compiled production Source manifests and capability declarations', () => {
-    expect([...productionAdapterRegistry.keys()]).toEqual(['ao3', 'fanfiction-net']);
+    expect([...productionAdapterRegistry.keys()]).toEqual(['ao3', 'fanfiction-net', 'literotica']);
     expect(productionAdapterRegistry.get('ao3')?.manifest).toMatchObject({
       sourceId: 'ao3',
       required: true,
@@ -36,6 +36,29 @@ describe('Source adapter registry', () => {
         entireWorkExport: true,
         structuredAuthorNotes: false,
         fixedImages: false
+      }
+    });
+    expect(productionAdapterRegistry.get('literotica')?.manifest).toEqual({
+      sourceId: 'literotica',
+      displayName: 'Literotica',
+      required: false,
+      permissionPatterns: ['https://www.literotica.com/*', 'https://classic.literotica.com/*'],
+      pageFamilies: [
+        {
+          pageFamilyId: 'literotica-current',
+          permissionPatterns: ['https://www.literotica.com/*']
+        },
+        {
+          pageFamilyId: 'literotica-classic',
+          permissionPatterns: ['https://classic.literotica.com/*']
+        }
+      ],
+      capabilities: {
+        workAcquisition: true,
+        tagContext: true,
+        entireWorkExport: true,
+        structuredAuthorNotes: true,
+        fixedImages: true
       }
     });
   });

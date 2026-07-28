@@ -67,19 +67,31 @@ const workLabel = computed(() => {
   const snapshot = workspace.value?.snapshot;
   if (!snapshot) return '';
   const title = snapshot.workTitle ? ` * ${snapshot.workTitle}` : '';
-  return `AO3 work ${snapshot.workId}${title} * ${snapshot.chapters.length} chapters`;
+  const source = snapshot.sourceId === 'literotica'
+    ? 'Literotica Series'
+    : snapshot.sourceId === 'fanfiction-net'
+      ? 'FanFiction.net story'
+      : 'AO3 work';
+  return `${source} ${snapshot.workId}${title} * ${snapshot.chapters.length} chapters`;
 });
 const selected = computed(() => chapters.value.slice(startIndex.value, endIndex.value + 1));
-const displayedTagContext = computed(() => job.value?.tagContext ?? workspace.value?.snapshot.tagContext);
-const contextNoun = computed(() => workspace.value?.snapshot.sourceId === 'fanfiction-net' ? 'story details' : 'tags');
-const availableTagCount = computed(() => tagCount(displayedTagContext.value));
-const tagContextSupported = computed(() => displayedTagContext.value !== undefined);
+const displayedSnapshot = computed(() => job.value?.snapshot ?? workspace.value?.snapshot);
+function chapterTagContext(chapter: typeof chapters.value[number]) {
+  return chapter.tagContext ?? displayedSnapshot.value?.tagContext;
+}
+const contextNoun = computed(() => ['fanfiction-net', 'literotica'].includes(workspace.value?.snapshot.sourceId ?? '') ? 'story details' : 'tags');
+const availableTagCount = computed(() => selected.value.reduce((total, chapter) => total + tagCount(chapterTagContext(chapter)), 0));
+const tagContextSupported = computed(() => displayedSnapshot.value?.tagContext !== undefined
+  || displayedSnapshot.value?.chapters.some(({ tagContext }) => tagContext !== undefined));
 const tagContextAvailable = computed(() => tagContextSupported.value && availableTagCount.value > 0);
 const tagContextTooltip = computed(() => !tagContextSupported.value
   ? `This site does not provide supported ${contextNoun.value} for transformation context.`
   : availableTagCount.value === 0
-    ? `No supported ${contextNoun.value} are available for this work.`
-    : `${availableTagCount.value} ${contextNoun.value} ${includeTagContext.value ? 'included' : 'available'}. The work’s ${contextNoun.value} will be sent to your AI provider along with the chapter.`);
+    ? `No supported ${contextNoun.value} are available for the selected chapters.`
+    : workspace.value?.snapshot.sourceId === 'literotica'
+      ? `${availableTagCount.value} submission details ${includeTagContext.value ? 'included' : 'available'}. Each selected submission sends only its own Category, Tags, and Language to your AI provider.`
+      : `${availableTagCount.value} ${contextNoun.value} ${includeTagContext.value ? 'included' : 'available'}. The work’s ${contextNoun.value} will be sent to your AI provider along with the chapter.`);
+const selectionGap = computed(() => selected.value.find(({ availability }) => availability === 'unavailable'));
 const historyAvailable = computed(() => {
   const counts = new Map<string, number>();
   for (const version of workspace.value?.versions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
@@ -103,8 +115,10 @@ const chapterWordCountRows = computed(() => chapters.value.map((chapter) => {
   const fresh = retained?.sourceFingerprint === chapter.fingerprint ? retained : undefined;
   const rangeStatus = job.value?.chapterStates[chapter.chapterId]?.status;
   const activeStatus = rangeStatus && !['source', 'transformed'].includes(rangeStatus) ? rangeStatus : undefined;
-  const status = activeStatus
-    ?? (retained && !fresh
+  const status = chapter.availability === 'unavailable'
+    ? 'unavailable'
+    : activeStatus
+      ?? (retained && !fresh
       ? 'stale'
       : rangeStatus === 'transformed' || fresh
         ? 'transformed'
@@ -135,7 +149,7 @@ const budgets = computed(() => {
     contextLimit: contextCapacity.value,
     maximumOutputTokens: provider.maxOutputTokens,
     guardrails: guardrails.value,
-    tagContext: includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined
+    tagContext: includeTagContext.value ? chapterTagContext(chapter) : undefined
   }));
 });
 const sectionPlans = computed(() => selected.value.map((chapter, index) => {
@@ -144,7 +158,7 @@ const sectionPlans = computed(() => selected.value.map((chapter, index) => {
   if (!workspace.value?.sectionedGenerationAvailable || provider?.maxOutputTokens === undefined) return undefined;
   try {
     const base = transformationBase(chapter);
-    const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? workspace.value?.snapshot.tagContext : undefined));
+    const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? chapterTagContext(chapter) : undefined));
     const plan = planTransformationSections({
       segments: transformationContentSegments(base, base === chapter.modelText ? chapter.segments : undefined),
       maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens, guardrails.value.length, contextCapacity.value, variableTokens)
@@ -169,14 +183,14 @@ const reservedOutput = computed(() => chapterOutputReserves.value.reduce((total,
 const planningPartitions = computed(() => {
   const snapshot = workspace.value?.snapshot;
   const provider = workspace.value?.provider;
-  if (!snapshot || !provider || selected.value.length <= 1) return 0;
+  if (!snapshot || !provider || selected.value.length <= 1 || selectionGap.value) return 0;
   const planningBudget = continuityPlanningInputBudget(contextCapacity.value);
   return partitionContinuityChapters(snapshot, chapters.value[startIndex.value]!.chapterId, chapters.value[endIndex.value]!.chapterId, planningBudget).length;
 });
 const planningCalls = computed(() => planningPartitions.value <= 1 ? planningPartitions.value : planningPartitions.value + 1);
 const planningOversized = computed(() => {
   const provider = workspace.value?.provider;
-  if (!provider || selected.value.length <= 1) return false;
+  if (!provider || selected.value.length <= 1 || selectionGap.value) return false;
   if (workspace.value?.sectionedGenerationAvailable) return false;
   const budget = continuityPlanningInputBudget(contextCapacity.value);
   return chapters.value.slice(0, endIndex.value + 1).some((chapter) => chapterPlanningTokens(chapter) > budget);
@@ -209,7 +223,12 @@ const snapshotBytes = computed(() => {
   if (!snapshot) return 0;
   const retainedSnapshot = includeTagContext.value
     ? snapshot
-    : { workId: snapshot.workId, workTitle: snapshot.workTitle, acquiredAt: snapshot.acquiredAt, chapters: snapshot.chapters };
+    : {
+        workId: snapshot.workId,
+        workTitle: snapshot.workTitle,
+        acquiredAt: snapshot.acquiredAt,
+        chapters: snapshot.chapters.map((chapter) => ({ ...chapter, tagContext: undefined }))
+      };
   return new TextEncoder().encode(JSON.stringify(retainedSnapshot)).byteLength;
 });
 const estimatedStorageBytes = computed(() => budgets.value.reduce((total, _budget, index) => {
@@ -299,7 +318,7 @@ onMounted(async () => {
     browser.runtime.sendMessage({ type: 'get-range-workspace-state' }) as Promise<WorkspaceState | undefined>,
     browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>
   ]);
-  if (!state) { error.value = 'No AO3 range is prepared. Open this workspace from an AO3 work.'; return; }
+  if (!state) { error.value = 'No multi-chapter range is prepared. Open this workspace from a supported story.'; return; }
   workspace.value = state;
   job.value = state.job;
   userPresets.value = presets ?? [];
@@ -307,7 +326,7 @@ onMounted(async () => {
   startIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.startChapterId)) : current;
   endIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.endChapterId)) : current;
   if (state.job) {
-    includeTagContext.value = Boolean(state.job.tagContext);
+    includeTagContext.value = state.job.includeTagContext === true || Boolean(state.job.tagContext);
     instruction.value = state.job.instruction;
     verifyAdherence.value = state.job.verifyAdherence;
     contextBasis.value = state.job.contextBasis;
@@ -370,13 +389,14 @@ async function start(): Promise<void> {
   busy.value = true;
   error.value = '';
   try {
+    if (selectionGap.value) throw new Error('The selected range crosses an unavailable Literotica submission. Choose chapters on only one side of the gap.');
     const startChapterId = chapters.value[startIndex.value]!.chapterId;
     const endChapterId = chapters.value[endIndex.value]!.chapterId;
     const snapshot = await acquireFreshSnapshot();
-    if (tagCount(snapshot.tagContext) === 0) includeTagContext.value = false;
+    if (tagCount(snapshot.tagContext) === 0 && !snapshot.chapters.some(({ tagContext }) => tagCount(tagContext) > 0)) includeTagContext.value = false;
     if (!snapshot.chapters.some(({ chapterId }) => chapterId === startChapterId)
       || !snapshot.chapters.some(({ chapterId }) => chapterId === endChapterId)) {
-      throw new Error('The selected AO3 chapter range changed. Review the fresh chapter list and try again.');
+      throw new Error('The selected chapter range changed. Review the fresh chapter list and try again.');
     }
     const response = await browser.runtime.sendMessage({
       type: 'start-range-job', snapshot,
@@ -493,14 +513,16 @@ function formatChapterStatus(value: string): string {
       <section aria-labelledby="range-heading">
         <h2 id="range-heading">Chapter range</h2>
         <div class="selects">
-          <label>From chapter<select v-model.number="startIndex" :disabled="frozen" @change="keepRangeOrdered('start')"><option v-for="(chapter, index) in chapters" :key="chapter.chapterId" :value="index">{{ chapter.ordinal }}. {{ chapter.title }}</option></select></label>
-          <label>Through chapter<select v-model.number="endIndex" :disabled="frozen" @change="keepRangeOrdered('end')"><option v-for="(chapter, index) in chapters" :key="chapter.chapterId" :value="index">{{ chapter.ordinal }}. {{ chapter.title }}</option></select></label>
+          <label>From chapter<select v-model.number="startIndex" :disabled="frozen" @change="keepRangeOrdered('start')"><option v-for="(chapter, index) in chapters" :key="chapter.chapterId" :value="index" :disabled="chapter.availability === 'unavailable'">{{ chapter.ordinal }}. {{ chapter.title }}{{ chapter.availability === 'unavailable' ? ' — Unavailable' : '' }}</option></select></label>
+          <label>Through chapter<select v-model.number="endIndex" :disabled="frozen" @change="keepRangeOrdered('end')"><option v-for="(chapter, index) in chapters" :key="chapter.chapterId" :value="index" :disabled="chapter.availability === 'unavailable'">{{ chapter.ordinal }}. {{ chapter.title }}{{ chapter.availability === 'unavailable' ? ' — Unavailable' : '' }}</option></select></label>
         </div>
         <div class="sliders" aria-label="Chapter range sliders">
           <input v-model.number="startIndex" type="range" min="0" :max="chapters.length - 1" :disabled="frozen" aria-label="From chapter" @input="keepRangeOrdered('start')">
           <input v-model.number="endIndex" type="range" min="0" :max="chapters.length - 1" :disabled="frozen" aria-label="Through chapter" @input="keepRangeOrdered('end')">
         </div>
-        <p>{{ selected.length }} selected<span v-if="startIndex === 0 && endIndex === chapters.length - 1"> · Entire work</span><span v-if="existingCount"> · {{ existingCount }} version bases</span></p><button v-if="existingCount" :disabled="frozen" @click="deleteSelectedResults">Delete all versions in selected range</button>
+        <p>{{ selected.length }} selected<span v-if="startIndex === 0 && endIndex === chapters.length - 1 && !selectionGap"> · Entire work</span><span v-if="existingCount"> · {{ existingCount }} version bases</span></p>
+        <p v-if="selectionGap" class="error" data-testid="continuity-gap">Submission {{ selectionGap.ordinal }} is unavailable, so a transformation range cannot cross it. Continuity restarts after this gap.</p>
+        <button v-if="existingCount" :disabled="frozen" @click="deleteSelectedResults">Delete all versions in selected range</button>
       </section>
       <section aria-labelledby="instruction-heading">
         <h2 id="instruction-heading">Transformation</h2>
@@ -520,11 +542,11 @@ function formatChapterStatus(value: string): string {
           <span data-testid="tag-context-control" :title="tagContextTooltip"><label><input v-model="includeTagContext" data-testid="include-tag-context" type="checkbox" :disabled="frozen || !tagContextAvailable"> Include {{ contextNoun }} in context</label></span>
         </fieldset>
       </section>
-      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p v-if="sectionCount">Sectioned generation · {{ sectionCount }} sections</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} peak additional storage</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">{{ includeTagContext ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.' : 'At least one selected chapter cannot be divided into safe sections for this provider.' }}</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
+      <section aria-labelledby="preflight-heading"><h2 id="preflight-heading">Preflight</h2><p>{{ selected.length }} new versions · {{ branchCount }} new branch{{ branchCount === 1 ? '' : 'es' }} · {{ existingCount }} based on selected versions · {{ selected.length - existingCount }} based on Source</p><p>{{ sourceTokens.toLocaleString() }} estimated base tokens · {{ reservedOutput.toLocaleString() }} reserved output tokens</p><p v-if="sectionCount">Sectioned generation · {{ sectionCount }} sections</p><p>{{ planningPartitions }} planning partition{{ planningPartitions === 1 ? '' : 's' }} · {{ guaranteedCalls }} guaranteed calls · up to {{ possibleCalls }} with repairs</p><p>{{ formatBytes(snapshotBytes) }} temporary snapshot · up to {{ formatBytes(estimatedStorageBytes) }} peak additional storage</p><template v-if="chargeRange"><p>Estimated charge: {{ formatUsd(chargeRange.minimum) }} minimum · {{ formatUsd(chargeRange.maximum) }} maximum</p><label>Job spending cap (USD)<input v-model.number="spendingCapUsd" type="number" min="0" step="0.000001" :disabled="active"></label></template><label v-else><input v-model="unknownPricingAcknowledged" type="checkbox" :disabled="active"> I understand pricing is unknown and CanonShifter cannot enforce a reliable spending cap.</label><p v-if="blocked" class="error">{{ includeTagContext ? `The selected ${contextNoun} do not fit with this transformation. Uncheck Include ${contextNoun} in context or reduce the selected range.` : 'At least one selected chapter cannot be divided into safe sections for this provider.' }}</p><p v-if="planningOversized" class="error">At least one causal chapter is too large for bounded continuity planning.</p><p v-if="storageBlocked" class="error">This range exceeds CanonShifter’s temporary, per-work, or total story-data storage limit.</p></section>
       <section v-if="job" aria-labelledby="progress-heading"><h2 id="progress-heading">Job</h2><p role="status" aria-live="polite">{{ job.status }} · {{ progress }}</p><details v-if="job.continuityBrief || job.styleProfile"><summary>Continuity and style plan</summary><h3>Continuity brief</h3><pre>{{ job.continuityBrief }}</pre><h3>Style profile</h3><pre>{{ job.styleProfile }}</pre></details></section>
       <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><p v-if="needsReview.state.retryFromSection">Issue location: section or seam {{ needsReview.state.retryFromSection }}.</p><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate at issue location</summary><iframe class="preview" sandbox="" :title="`Candidate chapter preview near section ${needsReview.state.retryFromSection ?? 1}`" :srcdoc="reviewPreviewHtml"></iframe></details><p>{{ reviewRetryDisclosure }}</p><div class="review-actions"><button @click="resolveReview('accept')">Accept chapter anyway</button><button @click="resolveReview('retry')">{{ reviewRetryLabel }}</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
       <p v-if="smallerSectionDisclosure">{{ smallerSectionDisclosure }}</p>
-      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : providerReplanRequired ? 'Replan remaining sections' : outputLimitFailure ? 'Retry with smaller sections' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
+      <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : providerReplanRequired ? 'Replan remaining sections' : outputLimitFailure ? 'Retry with smaller sections' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || Boolean(selectionGap) || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
       <section aria-labelledby="chapter-word-counts-heading">
         <h2 id="chapter-word-counts-heading">Chapter word counts</h2>
         <table class="chapter-word-counts">
@@ -532,10 +554,10 @@ function formatChapterStatus(value: string): string {
           <tbody>
             <tr v-for="row in chapterWordCountRows" :key="row.chapter.chapterId" :data-testid="`chapter-word-count-${row.chapter.chapterId}`">
               <th scope="row" data-label="Chapter">{{ row.chapter.ordinal }}. {{ row.chapter.title }}</th>
-              <td data-label="Source" data-column="source">{{ row.comparison.sourceWords.toLocaleString() }}</td>
+              <td data-label="Source" data-column="source">{{ row.chapter.availability === 'unavailable' ? '—' : row.comparison.sourceWords.toLocaleString() }}</td>
               <td data-label="Reading" data-column="reading">{{ 'readingWords' in row.comparison ? row.comparison.readingWords.toLocaleString() : '—' }}</td>
               <td data-label="Difference" data-column="difference"><span v-if="'readingWords' in row.comparison" :data-direction="row.comparison.direction">{{ wordCountDifferenceLabel(row.comparison) }}</span><span v-else>—</span></td>
-              <td data-label="Status" data-column="status"><strong>{{ formatChapterStatus(row.status) }}</strong></td>
+              <td data-label="Status" data-column="status" :title="row.chapter.unavailableReason"><strong>{{ formatChapterStatus(row.status) }}</strong></td>
               <td data-label="Actions"><button v-if="row.retained" :data-testid="`delete-chapter-${row.chapter.chapterId}`" :disabled="frozen" @click="deleteChapterResult(row.chapter.chapterId)">Delete</button><span v-else>—</span></td>
             </tr>
           </tbody>

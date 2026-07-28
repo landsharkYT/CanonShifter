@@ -67,6 +67,35 @@ describe('story data repository', () => {
     expect(third.versionNumber).toBe(3);
   });
 
+  it('adopts an exact standalone Literotica version lineage into its Series work once', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const standalone = { ...result('7001', '<p>First.</p>'), workId: 'literotica:story:7001' };
+    const first = await repository.checkpointChapterVersion(standalone, undefined, undefined, false);
+    await repository.checkpointChapterVersion({ ...standalone, transformedHtml: '<p>Second.</p>' }, first.versionId, undefined, false);
+
+    await expect(repository.adoptChapterLineage({
+      fromWorkId: 'literotica:story:7001',
+      toWorkId: 'literotica:series:9001',
+      chapterId: '7001',
+      sourceFingerprint: standalone.sourceFingerprint,
+      ordinal: 2,
+      title: 'Part Two'
+    })).resolves.toBe(true);
+    await expect(repository.versionsForWork('literotica:story:7001')).resolves.toEqual([]);
+    await expect(repository.versionsForChapter('literotica:series:9001', '7001')).resolves.toHaveLength(2);
+    await expect(repository.chapterResult('literotica:series:9001', '7001')).resolves.toMatchObject({
+      transformedHtml: '<p>Second.</p>'
+    });
+    await expect(repository.adoptChapterLineage({
+      fromWorkId: 'literotica:story:7001',
+      toWorkId: 'literotica:series:9001',
+      chapterId: '7001',
+      sourceFingerprint: standalone.sourceFingerprint,
+      ordinal: 2,
+      title: 'Part Two'
+    })).resolves.toBe(false);
+  });
+
   it('can retain Source as an explicit reading selection', async () => {
     const repository = createMemoryStoryDataRepository();
     await repository.checkpointChapterVersion(result('1', '<p>First.</p>'), undefined, undefined, true);

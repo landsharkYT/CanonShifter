@@ -20,7 +20,15 @@ export default defineConfig({
       'https://archiveofourown.org/*',
       ...(localFixturesEnabled ? ['http://127.0.0.1/*'] : [])
     ],
-    optional_host_permissions: ['https://www.fanfiction.net/*', 'https://m.fanfiction.net/*', 'https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
+    optional_host_permissions: [
+      'https://www.fanfiction.net/*',
+      'https://m.fanfiction.net/*',
+      'https://www.literotica.com/*',
+      'https://classic.literotica.com/*',
+      'https://*/*',
+      'http://localhost/*',
+      'http://127.0.0.1/*'
+    ],
     incognito: 'not_allowed',
     // Firefox's temporary-add-on test path does not consistently grant MV3
     // host permissions on ESR. This test-only manifest flag makes the local
@@ -43,7 +51,9 @@ export default defineConfig({
     'build:manifestGenerated': (_wxt, manifest) => {
       manifest.host_permissions = manifest.host_permissions?.filter((pattern: string) => ![
         'https://www.fanfiction.net/',
-        'https://m.fanfiction.net/'
+        'https://m.fanfiction.net/',
+        'https://www.literotica.com/',
+        'https://classic.literotica.com/'
       ].some((origin) => pattern.startsWith(origin)));
     }
   },

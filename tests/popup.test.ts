@@ -314,6 +314,65 @@ describe('reader popup', () => {
     });
   });
 
+  it('enables both Literotica readers from one explicit story-page action', async () => {
+    vi.useFakeTimers();
+    let enabled = false;
+    browserMock.permissions.request.mockResolvedValue(true);
+    browserMock.tabs.query.mockResolvedValue([{ id: 19, url: 'https://www.literotica.com/s/synthetic-story' }]);
+    browserMock.tabs.sendMessage.mockImplementation(async () => {
+      if (!enabled) throw new Error('Could not establish connection');
+      return {
+        ...eligiblePage,
+        extraction: {
+          ...eligiblePage.extraction,
+          sourceId: 'literotica',
+          pageFamilyId: 'literotica-current',
+          nativeWorkId: 'story:7001',
+          workId: 'literotica:story:7001',
+          currentChapterId: '7001'
+        }
+      };
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: false };
+      if (message.type === 'enable-source-access') { enabled = true; return { granted: true, enabled: true }; }
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+    await wrapper.get('[data-testid="enable-literotica"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.permissions.request).toHaveBeenCalledWith({
+      origins: ['https://www.literotica.com/*', 'https://classic.literotica.com/*']
+    });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'enable-source-access',
+      sourceId: 'literotica',
+      tabId: 19
+    });
+    expect(wrapper.get('[data-testid="tag-context-control"]').text()).toContain('Include story details in context');
+    expect(wrapper.get('[data-testid="word-count-summary"]').attributes('title')).toContain('complete submission');
+  });
+
+  it('shows guidance without transformation controls on Literotica catalog pages', async () => {
+    vi.useFakeTimers();
+    browserMock.tabs.query.mockResolvedValue([{ id: 20, url: 'https://www.literotica.com/c/fiction' }]);
+    browserMock.tabs.sendMessage.mockRejectedValue(new Error('Could not establish connection'));
+
+    const wrapper = mount(App);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Catalog, category, author, and series-list pages');
+    expect(wrapper.text()).not.toContain('Transformation instruction');
+    expect(wrapper.find('[data-testid="enable-literotica"]').exists()).toBe(false);
+  });
+
   it('toggles between source and a saved transformation with a checkbox', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     let currentPage = { ...eligiblePage, state: 'Transformed', saved: savedTransformation };

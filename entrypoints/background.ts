@@ -1,7 +1,7 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 import type { GenerationSession, RuntimeMessage } from '../src/messages';
-import type { StorySegment } from '../src/adapters/types';
+import type { PageFamilyIdentity, SourceIdentity, StorySegment } from '../src/adapters/types';
 import { createGenerationSessionService, type StoredGeneration } from '../src/generation/service';
 import { createBrowserSessionStore, createBrowserStore } from '../src/platform/browser-store';
 import { isNanoGptEndpoint, OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
@@ -31,7 +31,7 @@ import {
   type ExportSnapshot
 } from '../src/export/reading';
 import { createSourceAccessService } from '../src/adapters/source-access';
-import { sourcePageFamily } from '../src/adapters/registry';
+import { sourceManifest, sourcePageFamily } from '../src/adapters/registry';
 import {
   INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
   instructionImprovementMessages,
@@ -90,6 +90,20 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
   await startup;
   switch (message.type) {
     case 'restore': {
+      if (message.extraction.sourceId === 'literotica'
+        && message.extraction.nativeWorkId?.startsWith('series:')) {
+        const chapter = message.extraction.chapters.find(({ chapterId }) => chapterId === message.extraction.currentChapterId);
+        if (chapter) {
+          await storyData.adoptChapterLineage({
+            fromWorkId: `literotica:story:${chapter.chapterId}`,
+            toWorkId: message.extraction.workId,
+            chapterId: chapter.chapterId,
+            sourceFingerprint: chapter.fingerprint,
+            ordinal: chapter.ordinal,
+            title: chapter.title
+          });
+        }
+      }
       await saveSnapshotDescriptors(message.extraction.workId, message.extraction.chapters);
       await storyData.saveWorkDescriptor({
         workId: message.extraction.workId,
@@ -129,8 +143,9 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-source-access': {
       const state = await sourceAccess.state(message.sourceId, message.pageFamilyId);
       const family = sourcePageFamily(message.sourceId, message.pageFamilyId);
+      const permissionPatterns = sourcePermissionPatterns(message.sourceId, message.pageFamilyId);
       const acquisitionActive = state.enabled && family
-        ? await pageFamilyHasActiveAcquisition(family.permissionPatterns)
+        ? await pageFamilyHasActiveAcquisition(permissionPatterns)
         : false;
       return {
         ...state,
@@ -155,7 +170,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       const result = await sourceAccess.enable(message.sourceId, message.pageFamilyId, message.tabId);
       const family = sourcePageFamily(message.sourceId, message.pageFamilyId);
       if (result.enabled && family) {
-        const tabs = await browser.tabs.query({ url: family.permissionPatterns });
+        const tabs = await browser.tabs.query({ url: sourcePermissionPatterns(message.sourceId, message.pageFamilyId) });
         await Promise.all(tabs.flatMap(({ id }) => id === undefined || id === message.tabId
           ? []
           : [browser.tabs.reload(id).catch(() => undefined)]));
@@ -181,7 +196,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       )) {
         activeRange.controller.abort(new DOMException('Source access was removed.', 'AbortError'));
       }
-      const tabs = await browser.tabs.query({ url: family.permissionPatterns });
+      const tabs = await browser.tabs.query({ url: sourcePermissionPatterns(message.sourceId, message.pageFamilyId) });
       await Promise.all(tabs.flatMap(({ id }) => id === undefined ? [] : [
         browser.tabs.sendMessage(id, {
           type: 'source-access-revoked',
@@ -194,6 +209,14 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     }
     case 'open-range-workspace': {
       await saveSnapshotDescriptors(message.snapshot.workId, message.snapshot.chapters);
+      if (message.snapshot.sourceId && message.snapshot.nativeWorkId) {
+        await storyData.saveWorkDescriptor({
+          workId: message.snapshot.workId,
+          sourceId: message.snapshot.sourceId,
+          nativeWorkId: message.snapshot.nativeWorkId,
+          title: message.snapshot.workTitle?.trim() || `Work ${message.snapshot.nativeWorkId}`
+        });
+      }
       await sessionStore.set(RANGE_WORKSPACE_KEY, {
         snapshot: message.snapshot,
         currentChapterId: message.currentChapterId,
@@ -856,14 +879,16 @@ async function validateRangePreflight(
     contextLimit: contextCapacity,
     maximumOutputTokens: provider.maxOutputTokens,
     guardrails,
-    tagContext: message.includeTagContext ? message.snapshot.tagContext : undefined
+    tagContext: message.includeTagContext ? chapter.tagContext ?? message.snapshot.tagContext : undefined
   }));
   const canUseSectionedGeneration = __CANONSHIFTER_SECTIONED_GENERATION__ && provider.maxOutputTokens !== undefined;
   const sectionPlans = budgets.map((budget, index) => {
     if (budget.fits || !canUseSectionedGeneration) return undefined;
     const base = transformationSources[index]!;
     try {
-      const variableTokens = estimateTokens(message.instruction + JSON.stringify(message.includeTagContext ? message.snapshot.tagContext : undefined));
+      const variableTokens = estimateTokens(message.instruction + JSON.stringify(
+        message.includeTagContext ? selection.chapters[index]?.tagContext ?? message.snapshot.tagContext : undefined
+      ));
       const plan = planTransformationSections({
         segments: transformationContentSegments(base),
         maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens!, guardrails.length, contextCapacity, variableTokens)
@@ -877,12 +902,13 @@ async function validateRangePreflight(
     } catch { return undefined; }
   });
   const unsafeSection = budgets.findIndex((budget, index) => !budget.fits && (!sectionPlans[index] || sectionPlans[index]!.sections.length < 2));
+  const contextNoun = ['fanfiction-net', 'literotica'].includes(message.snapshot.sourceId ?? '') ? 'story details' : 'tags';
   if (unsafeSection >= 0) return message.includeTagContext
-    ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.'
+    ? `The selected ${contextNoun} do not fit with this transformation. Uncheck Include ${contextNoun} in context or reduce the selected range.`
     : 'At least one selected chapter exceeds the configured model capacity.';
   if (!canUseSectionedGeneration && message.verifyAdherence && budgets.some((budget) => Math.ceil((budget.inputTokens + budget.reservedOutputTokens * 2 + 20_000) * 1.1) > contextCapacity)) {
     return message.includeTagContext
-      ? 'The work’s tags do not fit with this transformation. Uncheck Include tags in context or reduce the selected range.'
+      ? `The selected ${contextNoun} do not fit with this transformation. Uncheck Include ${contextNoun} in context or reduce the selected range.`
       : 'At least one selected chapter leaves insufficient context for adherence review and repair.';
   }
   if (selection.chapters.length > 1) {
@@ -898,7 +924,7 @@ async function validateRangePreflight(
         workId: message.snapshot.workId,
         workTitle: message.snapshot.workTitle,
         acquiredAt: message.snapshot.acquiredAt,
-        chapters: message.snapshot.chapters
+        chapters: message.snapshot.chapters.map((chapter) => ({ ...chapter, tagContext: undefined }))
       };
   const snapshotBytes = bytes(retainedSnapshot);
   if (snapshotBytes > MAX_WORK_SNAPSHOT_BYTES) return 'This work snapshot exceeds CanonShifter’s temporary storage limit.';
@@ -1449,6 +1475,11 @@ function operationBelongsToPageFamily(
   const resolvedOperationFamily = operationPageFamilyId
     ?? (sourceId === 'fanfiction-net' ? 'fanfiction-net-desktop' : sourceId);
   return resolvedOperationFamily === requestedPageFamilyId;
+}
+
+function sourcePermissionPatterns(sourceId: SourceIdentity, pageFamilyId?: PageFamilyIdentity): string[] {
+  if (sourceId === 'literotica' && !pageFamilyId) return sourceManifest('literotica')?.permissionPatterns ?? [];
+  return sourcePageFamily(sourceId, pageFamilyId)?.permissionPatterns ?? [];
 }
 
 async function pageFamilyHasActiveAcquisition(permissionPatterns: string[]): Promise<boolean> {

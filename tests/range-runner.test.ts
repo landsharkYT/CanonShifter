@@ -61,6 +61,49 @@ describe('range runner', () => {
     expect(transformationPayload).toContain('<p>First line<br>Second line with <strong>bold words</strong>.</p>');
     expect(transformationPayload).not.toContain('"story":"First lineSecond line with bold words."');
   });
+  it('sends only each Literotica submission’s own story details to that chapter', async () => {
+    const detailedSnapshot: ChapteredWorkSnapshot = {
+      workId: 'literotica:series:9001',
+      acquiredAt: '2026-07-27T12:00:00.000Z',
+      chapters: snapshot.chapters.map((chapter, index) => ({
+        ...chapter,
+        tagContext: { groups: [{ label: 'Tags', values: [index === 0 ? 'Opening' : 'Finale'] }] }
+      }))
+    };
+    const payloads: string[] = [];
+    const job = createRangeJob({
+      snapshot: detailedSnapshot,
+      startChapterId: '1',
+      endChapterId: '2',
+      instruction: 'Polish.',
+      providerOrigin: 'https://provider.example',
+      model: 'model',
+      verifyAdherence: false,
+      includeTagContext: true
+    });
+
+    const finished = await runRangeJob(job, {
+      repository: createMemoryStoryDataRepository(),
+      contextLimit: 1_000_000,
+      maximumOutputTokens: 20_000,
+      provider: {
+        async complete(messages) {
+          const system = messages[0]?.content ?? '';
+          if (system.includes('compact continuity brief')) {
+            return { text: JSON.stringify({ continuityBrief: 'Facts.', styleProfile: 'Plain.' }) };
+          }
+          payloads.push(messages[1]?.content ?? '');
+          return { text: '<p>Changed.</p>' };
+        }
+      }
+    });
+
+    expect(finished.status).toBe('completed');
+    expect(payloads[0]).toContain('Opening');
+    expect(payloads[0]).not.toContain('Finale');
+    expect(payloads[1]).toContain('Finale');
+    expect(payloads[1]).not.toContain('Opening');
+  });
   it('plans once, transforms sequentially, reviews, and checkpoints each accepted chapter', async () => {
     const calls: string[] = [];
     const provider: RangeProvider = {

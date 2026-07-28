@@ -187,6 +187,43 @@ describe('settings security controls', () => {
     expect(wrapper.text()).toContain('Archive of Our Own · Disabled');
   });
 
+  it('requests and manages Current and Classic Literotica through one Source control', async () => {
+    let literoticaEnabled = false;
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { onboarded: true };
+      if (message.type === 'get-diagnostics') return [];
+      if (message.type === 'get-story-storage') return { totalBytes: 0, works: [] };
+      if (message.type === 'get-provider-context-profile') return { configured: false, contextProfile: '1m' };
+      if (message.type === 'get-source-access') {
+        if (message.sourceId === 'ao3') return { granted: true, enabled: true, active: false };
+        if (message.sourceId === 'literotica') return { granted: literoticaEnabled, enabled: literoticaEnabled, active: false };
+        return { granted: false, enabled: false, active: false };
+      }
+      if (message.type === 'enable-source-access' && message.sourceId === 'literotica') {
+        literoticaEnabled = true;
+        return { granted: true, enabled: true };
+      }
+      return { ok: true };
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('[data-testid="sources-menu"]').trigger('click');
+
+    expect(wrapper.text()).toContain('Literotica · Disabled');
+    expect(wrapper.text()).toContain('Enables the English Current and Classic story readers.');
+    await wrapper.get('[data-testid="enable-literotica"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.permissions.request).toHaveBeenCalledWith({
+      origins: ['https://www.literotica.com/*', 'https://classic.literotica.com/*']
+    });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'enable-source-access', sourceId: 'literotica'
+    });
+    expect(wrapper.text()).toContain('Literotica · Enabled');
+    expect(wrapper.get('[data-testid="disable-literotica"]').text()).toBe('Disable Literotica');
+  });
+
   afterEach(() => vi.unstubAllGlobals());
 
   it('clears the provider credential without deleting other data', async () => {

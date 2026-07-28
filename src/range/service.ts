@@ -17,6 +17,9 @@ export interface ChapterSnapshot {
   imageCount: number;
   images?: Array<{ src: string; alt: string }>;
   segments?: ChapterContentSegment[];
+  tagContext?: TagContext;
+  availability?: 'unavailable';
+  unavailableReason?: string;
 }
 
 export interface ChapteredWorkSnapshot {
@@ -71,6 +74,7 @@ export interface RangeJob {
   workId: string;
   snapshot: ChapteredWorkSnapshot;
   tagContext?: TagContext;
+  includeTagContext?: boolean;
   startChapterId: string;
   endChapterId: string;
   instruction: string;
@@ -105,12 +109,20 @@ export function rangeSelection(snapshot: ChapteredWorkSnapshot, startChapterId: 
   const endIndex = snapshot.chapters.findIndex(({ chapterId }) => chapterId === endChapterId);
   if (startIndex < 0 || endIndex < 0) throw new Error('The selected chapter no longer exists in this work snapshot.');
   if (startIndex > endIndex) throw new Error('The selected chapter order is invalid.');
+  const chapters = snapshot.chapters.slice(startIndex, endIndex + 1);
+  if (chapters.some(({ availability }) => availability === 'unavailable')) {
+    throw new Error('The selected chapter range crosses an unavailable source chapter.');
+  }
+  const lastGap = snapshot.chapters.slice(0, startIndex)
+    .map(({ availability }) => availability === 'unavailable')
+    .lastIndexOf(true);
   return {
     startIndex,
     endIndex,
-    entireWork: startIndex === 0 && endIndex === snapshot.chapters.length - 1,
-    chapters: snapshot.chapters.slice(startIndex, endIndex + 1),
-    causalChapters: snapshot.chapters.slice(0, endIndex + 1)
+    entireWork: startIndex === 0 && endIndex === snapshot.chapters.length - 1
+      && snapshot.chapters.every(({ availability }) => availability !== 'unavailable'),
+    chapters,
+    causalChapters: snapshot.chapters.slice(lastGap + 1, endIndex + 1)
   };
 }
 
@@ -250,12 +262,22 @@ export function createRangeJob(input: {
 }): RangeJob {
   const selection = rangeSelection(input.snapshot, input.startChapterId, input.endChapterId);
   const now = input.now ?? new Date().toISOString();
-  const { tagContext: availableTagContext, ...snapshot } = input.snapshot;
+  const { tagContext: availableTagContext, ...snapshotWithoutWorkContext } = input.snapshot;
+  const snapshot = input.includeTagContext
+    ? snapshotWithoutWorkContext
+    : {
+        ...snapshotWithoutWorkContext,
+        chapters: snapshotWithoutWorkContext.chapters.map((chapter) => ({ ...chapter, tagContext: undefined }))
+      };
   return {
     id: globalThis.crypto?.randomUUID?.() ?? `range-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     workId: input.snapshot.workId,
     snapshot,
     ...(input.includeTagContext && availableTagContext ? { tagContext: structuredClone(availableTagContext) } : {}),
+    ...(input.includeTagContext && (
+      availableTagContext
+      || selection.chapters.some((chapter) => chapter.tagContext)
+    ) ? { includeTagContext: true } : {}),
     startChapterId: input.startChapterId,
     endChapterId: input.endChapterId,
     instruction: input.instruction,
