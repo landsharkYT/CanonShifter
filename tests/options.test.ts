@@ -174,6 +174,7 @@ describe('settings security controls', () => {
 
     const confirmation = wrapper.get<HTMLInputElement>('[data-testid="show-ai-charge-confirmations"]');
     expect(confirmation.element.checked).toBe(false);
+    expect(confirmation.element.closest('label')?.classList.contains('checkbox-label')).toBe(true);
     await confirmation.setValue(true);
     await flushPromises();
 
