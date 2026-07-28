@@ -15,9 +15,9 @@
     },
     {
       "code": "UNSAFE_VAR_ASSIGNMENT",
-      "filePattern": "^content-scripts/(?:ao3|fanfiction-net(?:-mobile)?)\\.js$",
-      "count": 3,
-      "review": "These source content bundles share the reviewed ReadingRenderer path. Provider output crosses sanitizeTransformedHtml, is parsed in an inert DOM, and is inserted with replaceChildren; the reported innerHTML operation reads a detached clone for normalized state capture."
+      "filePattern": "^content-scripts/(?:ao3|fanfiction-net(?:-mobile)?|literotica)\\.js$",
+      "count": 4,
+      "review": "These source content bundles include Vue's compiled insertStaticContent runtime helper. CanonShifter does not pass story or provider markup to that helper: content-script controls are constructed with Vue render functions from application-owned strings. Provider output instead crosses sanitizeTransformedHtml, is parsed in an inert DOM, and is inserted with replaceChildren."
     }
   ]
 }
