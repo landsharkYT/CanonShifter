@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../entrypoints/range/App.vue';
+import { DEFAULT_TRANSFORMATION_GUARDRAILS } from '../src/transformation/service';
 
 const browserMock = vi.hoisted(() => ({
   tabs: { sendMessage: vi.fn() },
@@ -67,6 +68,104 @@ describe('Range workspace', () => {
       verifyAdherence: true, contextBasis: 'current-reading', includeTagContext: true
     }));
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'prepare-range-snapshot' });
+  });
+
+  it('improves the range instruction with optional complete selected-chapter context in a separate draft', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: [], versions: [], selections: [],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'get-preferences') return { aiChargeConfirmationSuppressed: true };
+      if (message.type === 'start-instruction-improvement') return {
+        ok: true,
+        improvement: {
+          workId: '12345',
+          scopeId: 'range',
+          status: 'active',
+          snapshot: {
+            instruction: 'Sharpen the dialogue.',
+            guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+            targetContext: { targets: [{ chapterId: '2', baseFingerprint: `source:${chapters[1]!.fingerprint}` }] }
+          },
+          startedAt: 1,
+          updatedAt: 1
+        }
+      };
+      return undefined;
+    });
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get('textarea').setValue('Sharpen the dialogue.');
+    const context = wrapper.get<HTMLInputElement>('[data-testid="range-improvement-target-context"]');
+    expect(context.element.checked).toBe(false);
+    await context.setValue(true);
+    await wrapper.get('[data-testid="range-improve-instruction"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      scopeId: 'range',
+      instruction: 'Sharpen the dialogue.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      targetContext: {
+        targets: [{
+          chapterId: '2',
+          ordinal: 2,
+          title: 'Two',
+          baseText: 'Two.',
+          baseFingerprint: `source:${chapters[1]!.fingerprint}`
+        }]
+      },
+      replaceExisting: false
+    });
+    expect(context.element.checked).toBe(false);
+  });
+
+  it('previews and applies a retained Range proposal without changing its guardrails', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: [], versions: [], selections: [],
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'get-instruction-improvement') return {
+        workId: '12345',
+        scopeId: 'range',
+        status: 'completed',
+        snapshot: { instruction: '', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS },
+        proposedInstruction: 'Make every exchange concise and distinct.',
+        startedAt: 1,
+        updatedAt: 2
+      };
+      if (message.type === 'apply-instruction-improvement') return { ok: true };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.get<HTMLTextAreaElement>('[data-testid="range-improved-instruction"]').element.value)
+      .toBe('Make every exchange concise and distinct.');
+    await wrapper.get('[data-testid="range-apply-improved-instruction"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.findAll<HTMLTextAreaElement>('textarea')[0]!.element.value)
+      .toBe('Make every exchange concise and distinct.');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'apply-instruction-improvement',
+      workId: '12345',
+      scopeId: 'range',
+      proposedInstruction: 'Make every exchange concise and distinct.',
+      expectedProposalUpdatedAt: 2,
+      expectedCurrentInstruction: '',
+      expectedCurrentGuardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      expectedCurrentTargetContext: undefined,
+      staleConfirmed: false
+    });
   });
 
   it('deletes a retained chapter explicitly without deleting sibling results', async () => {

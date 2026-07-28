@@ -102,21 +102,21 @@ describe('reader popup', () => {
         return {
           ok: true,
           improvement: {
-            workId: '12345', status: 'active', snapshot: {
+            workId: '12345', scopeId: 'quick:7', status: 'active', snapshot: {
               instruction: 'Make the dialogue sharper.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
             }, startedAt: 1, updatedAt: 1
           }
         };
       }
       if (message.type === 'get-instruction-improvement' && improvementStarted) return {
-        workId: '12345', status: 'completed', snapshot: {
+        workId: '12345', scopeId: 'quick:7', status: 'completed', snapshot: {
           instruction: 'Make the dialogue sharper.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
         },
         proposedInstruction: 'Sharpen the dialogue while preserving each exchange’s meaning.',
         startedAt: 1, updatedAt: 2
       };
       if (message.type === 'update-instruction-improvement') return {
-        workId: '12345', status: 'completed', snapshot: {
+        workId: '12345', scopeId: 'quick:7', status: 'completed', snapshot: {
           instruction: 'Make the dialogue sharper.', guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
         },
         proposedInstruction: message.proposedInstruction,
@@ -140,6 +140,7 @@ describe('reader popup', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'start-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       instruction: 'Make the dialogue sharper.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
       replaceExisting: false
@@ -155,6 +156,7 @@ describe('reader popup', () => {
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'update-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       proposedInstruction: 'Sharpen every exchange without changing its meaning.',
       expectedUpdatedAt: 2
     });
@@ -166,12 +168,72 @@ describe('reader popup', () => {
       type: 'apply-instruction-improvement',
       tabId: 7,
       workId: '12345',
+      scopeId: 'quick:7',
       proposedInstruction: 'Sharpen every exchange without changing its meaning.',
       expectedProposalUpdatedAt: 3,
       expectedCurrentInstruction: 'Make the dialogue sharper.',
       expectedCurrentGuardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      expectedCurrentTargetContext: undefined,
       staleConfirmed: false
     });
+  });
+
+  it('optionally sends the complete current transformation base as Target context and resets the choice', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') {
+        return { paused: false, notesHidden: false, aiChargeConfirmationSuppressed: true };
+      }
+      if (message.type === 'get-instruction-draft') return { instruction: 'Make the dialogue sharper.' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'refresh-provider-model') return {
+        available: true,
+        pricingKnown: false,
+        provider: { baseUrl: 'https://provider.example/v1', model: 'model', contextLimit: 8000, maxOutputTokens: 4096 }
+      };
+      if (message.type === 'start-instruction-improvement') return {
+        ok: true,
+        improvement: {
+          workId: '12345', scopeId: 'quick:7', status: 'active',
+          snapshot: {
+            instruction: 'Make the dialogue sharper.',
+            guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+            targetContext: { targets: [{ chapterId: 'work-12345', baseFingerprint: `source:${'a'.repeat(64)}` }] }
+          },
+          startedAt: 1,
+          updatedAt: 1
+        }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    const context = wrapper.get<HTMLInputElement>('[data-testid="improvement-target-context"]');
+    expect(context.element.checked).toBe(false);
+    await context.setValue(true);
+    await wrapper.get('[data-testid="improve-instruction"]').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      scopeId: 'quick:7',
+      instruction: 'Make the dialogue sharper.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      targetContext: {
+        targets: [{
+          chapterId: 'work-12345',
+          ordinal: 1,
+          title: 'Chapter 1',
+          baseText: 'Story text.',
+          baseFingerprint: `source:${'a'.repeat(64)}`
+        }]
+      },
+      replaceExisting: false
+    });
+    expect(context.element.checked).toBe(false);
   });
 
   it('disables Instruction improvement while another provider operation is active', async () => {

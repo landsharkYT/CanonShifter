@@ -97,11 +97,31 @@ export type RuntimeMessage =
   | { type: 'get-generation-session'; tabId: number; workId: string }
   | { type: 'get-instruction-draft'; tabId: number; workId: string }
   | { type: 'save-instruction-draft'; tabId: number; workId: string; instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }
-  | { type: 'get-instruction-improvement'; workId: string }
-  | { type: 'start-instruction-improvement'; workId: string; instruction: string; guardrails: TransformationGuardrails; replaceExisting?: boolean; expectedExistingUpdatedAt?: number }
-  | { type: 'update-instruction-improvement'; workId: string; proposedInstruction: string; expectedUpdatedAt: number }
-  | { type: 'apply-instruction-improvement'; tabId: number; workId: string; proposedInstruction: string; expectedProposalUpdatedAt: number; expectedCurrentInstruction: string; expectedCurrentGuardrails: TransformationGuardrails; staleConfirmed: boolean }
-  | { type: 'discard-instruction-improvement'; workId: string }
+  | { type: 'get-instruction-improvement'; workId: string; scopeId: string }
+  | {
+      type: 'start-instruction-improvement';
+      workId: string;
+      scopeId: string;
+      instruction: string;
+      guardrails: TransformationGuardrails;
+      targetContext?: InstructionImprovementTargetContext;
+      replaceExisting?: boolean;
+      expectedExistingUpdatedAt?: number;
+    }
+  | { type: 'update-instruction-improvement'; workId: string; scopeId: string; proposedInstruction: string; expectedUpdatedAt: number }
+  | {
+      type: 'apply-instruction-improvement';
+      tabId?: number;
+      workId: string;
+      scopeId: string;
+      proposedInstruction: string;
+      expectedProposalUpdatedAt: number;
+      expectedCurrentInstruction: string;
+      expectedCurrentGuardrails: TransformationGuardrails;
+      expectedCurrentTargetContext?: InstructionImprovementTargetSnapshot;
+      staleConfirmed: boolean;
+    }
+  | { type: 'discard-instruction-improvement'; workId: string; scopeId: string }
   | { type: 'get-provider-operation-status' }
   | { type: 'set-ai-charge-confirmation-suppressed'; suppressed: boolean }
   | { type: 'list-user-presets' }
@@ -136,4 +156,18 @@ export interface PageInfo {
   chapterVersions?: ChapterVersion[];
   readingSelections?: ReadingSelection[];
   chapterResultsEnabled?: boolean;
+}
+
+export interface InstructionImprovementTargetSnapshot {
+  targets: Array<{ chapterId: string; baseFingerprint: string }>;
+}
+
+export interface InstructionImprovementTargetContext extends InstructionImprovementTargetSnapshot {
+  targets: Array<{
+    chapterId: string;
+    ordinal: number;
+    title: string;
+    baseText: string;
+    baseFingerprint: string;
+  }>;
 }

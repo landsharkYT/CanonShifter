@@ -70,10 +70,14 @@ export interface ProviderSettings {
 
 export interface InstructionImprovement {
   workId: string;
+  scopeId: string;
   status: 'active' | 'completed' | 'failed';
   snapshot: {
     instruction: string;
     guardrails: TransformationGuardrails;
+    targetContext?: {
+      targets: Array<{ chapterId: string; baseFingerprint: string }>;
+    };
   };
   proposedInstruction?: string;
   startedAt: number;
@@ -197,9 +201,11 @@ export function createRetentionService(store: KeyValueStore) {
       await serializeStateMutation(async () => {
         const current = await state();
         const transformations = { ...current.transformations };
-        const instructionImprovements = { ...current.instructionImprovements };
+        const instructionImprovements = Object.fromEntries(
+          Object.entries(current.instructionImprovements)
+            .filter(([, improvement]) => improvement.workId !== workId)
+        );
         delete transformations[workId];
-        delete instructionImprovements[workId];
         await persist({ ...current, transformations, instructionImprovements });
       });
     },
@@ -261,8 +267,8 @@ export function createRetentionService(store: KeyValueStore) {
       await serializeStateMutation(async () => persist({ ...(await state()), aiChargeConfirmationSuppressed }));
     },
 
-    async instructionImprovement(workId: string): Promise<InstructionImprovement | undefined> {
-      return (await state()).instructionImprovements[workId];
+    async instructionImprovement(workId: string, scopeId: string): Promise<InstructionImprovement | undefined> {
+      return (await state()).instructionImprovements[instructionImprovementKey(workId, scopeId)];
     },
 
     async saveInstructionImprovement(improvement: InstructionImprovement): Promise<void> {
@@ -270,7 +276,10 @@ export function createRetentionService(store: KeyValueStore) {
         const current = await state();
         await persist({
           ...current,
-          instructionImprovements: { ...current.instructionImprovements, [improvement.workId]: improvement }
+          instructionImprovements: {
+            ...current.instructionImprovements,
+            [instructionImprovementKey(improvement.workId, improvement.scopeId)]: improvement
+          }
         });
       });
     },
@@ -281,7 +290,8 @@ export function createRetentionService(store: KeyValueStore) {
     ): Promise<void> {
       await serializeStateMutation(async () => {
         const current = await state();
-        const existing = current.instructionImprovements[improvement.workId];
+        const key = instructionImprovementKey(improvement.workId, improvement.scopeId);
+        const existing = current.instructionImprovements[key];
         if (existing?.status === 'completed') {
           if (expectedExistingUpdatedAt === undefined) {
             throw new Error('Confirm replacement of the existing unapplied improved instruction first.');
@@ -292,13 +302,14 @@ export function createRetentionService(store: KeyValueStore) {
         }
         await persist({
           ...current,
-          instructionImprovements: { ...current.instructionImprovements, [improvement.workId]: improvement }
+          instructionImprovements: { ...current.instructionImprovements, [key]: improvement }
         });
       });
     },
 
     async updateInstructionImprovementProposal(
       workId: string,
+      scopeId: string,
       expectedUpdatedAt: number,
       proposedInstruction: string
     ): Promise<InstructionImprovement> {
@@ -306,7 +317,8 @@ export function createRetentionService(store: KeyValueStore) {
         const proposal = proposedInstruction.trim();
         if (!proposal || proposal.length > 10_000) throw new Error('The improved instruction must contain 1–10,000 characters.');
         const current = await state();
-        const existing = current.instructionImprovements[workId];
+        const key = instructionImprovementKey(workId, scopeId);
+        const existing = current.instructionImprovements[key];
         if (!existing || existing.status !== 'completed') throw new Error('That Instruction improvement is no longer available.');
         if (existing.updatedAt !== expectedUpdatedAt) throw new Error('That Instruction improvement changed in another popup.');
         const updated = {
@@ -316,17 +328,17 @@ export function createRetentionService(store: KeyValueStore) {
         };
         await persist({
           ...current,
-          instructionImprovements: { ...current.instructionImprovements, [workId]: updated }
+          instructionImprovements: { ...current.instructionImprovements, [key]: updated }
         });
         return updated;
       });
     },
 
-    async removeInstructionImprovement(workId: string): Promise<void> {
+    async removeInstructionImprovement(workId: string, scopeId: string): Promise<void> {
       await serializeStateMutation(async () => {
         const current = await state();
         const instructionImprovements = { ...current.instructionImprovements };
-        delete instructionImprovements[workId];
+        delete instructionImprovements[instructionImprovementKey(workId, scopeId)];
         await persist({ ...current, instructionImprovements });
       });
     },
@@ -691,11 +703,16 @@ function migratePersistedState(stored: PersistedState): PersistedState {
     userPresets,
     aiChargeConfirmationSuppressed: stored.aiChargeConfirmationSuppressed === true,
     instructionImprovements: Object.fromEntries(
-      Object.entries(stored.instructionImprovements ?? {}).filter(([workId, improvement]) =>
-        workId === improvement.workId
+      Object.entries(stored.instructionImprovements ?? {}).filter(([key, improvement]) =>
+        typeof improvement.scopeId === 'string'
+        && improvement.scopeId.length > 0
+        && improvement.scopeId.length <= 200
+        && key === instructionImprovementKey(improvement.workId, improvement.scopeId)
         && improvement.snapshot?.instruction?.trim()
         && improvement.snapshot.instruction.length <= 10_000
         && isTransformationGuardrails(improvement.snapshot.guardrails)
+        && (improvement.snapshot.targetContext === undefined
+          || isInstructionImprovementTargetSnapshot(improvement.snapshot.targetContext))
         && ['active', 'completed', 'failed'].includes(improvement.status)
       )
     ),
@@ -705,6 +722,30 @@ function migratePersistedState(stored: PersistedState): PersistedState {
 
 function normalizeProviderSettings(provider: ProviderSettings): ProviderSettings {
   return { ...provider, contextProfile: normalizeContextProfile(provider.contextProfile), providerName: provider.providerName };
+}
+
+function instructionImprovementKey(workId: string, scopeId: string): string {
+  return JSON.stringify([workId, scopeId]);
+}
+
+function isInstructionImprovementTargetSnapshot(value: unknown): boolean {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['targets']) || !Array.isArray(value.targets) || value.targets.length === 0) {
+    return false;
+  }
+  const chapterIds = new Set<string>();
+  return value.targets.every((target) => {
+    if (!isRecord(target)
+      || !hasOnlyKeys(target, ['chapterId', 'baseFingerprint'])
+      || typeof target.chapterId !== 'string'
+      || !target.chapterId
+      || target.chapterId.length > 1_000
+      || typeof target.baseFingerprint !== 'string'
+      || !target.baseFingerprint
+      || target.baseFingerprint.length > 1_000
+      || chapterIds.has(target.chapterId)) return false;
+    chapterIds.add(target.chapterId);
+    return true;
+  });
 }
 
 function presetValidationError(validation: Exclude<ReturnType<typeof validateUserPresetInput>, { ok: true }>): Error {

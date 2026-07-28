@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { browser } from 'wxt/browser';
-import type { GenerationSession, PageInfo, PresetDraftOrigin } from '../../src/messages';
+import type {
+  GenerationSession,
+  InstructionImprovementTargetContext,
+  InstructionImprovementTargetSnapshot,
+  PageInfo,
+  PresetDraftOrigin
+} from '../../src/messages';
 import type { InstructionImprovement, ProviderSettings, TokenUsage } from '../../src/retention/service';
 import {
   DEFAULT_TRANSFORMATION_GUARDRAILS,
@@ -67,6 +73,7 @@ const startingImprovement = ref(false);
 const providerOperationBusy = ref(false);
 const replacingInstructionImprovement = ref(false);
 const replacingInstructionImprovementUpdatedAt = ref<number>();
+const useImprovementTargetContext = ref(false);
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
 const instructionValidationError = computed(() => instructionIssue.value && instructionIssue.value !== 'required'
   ? transformationInstructionError(instruction.value) : undefined);
@@ -206,27 +213,77 @@ const savedWorkEnabled = computed(() => page.value?.saved?.enabled ?? page.value
 const generating = computed(() => session.value?.status === 'active');
 const rangeJobOpen = computed(() => Boolean(isRangeJob(rangeJob.value) && !['completed', 'cancelled'].includes(rangeJob.value.status)));
 const improvementActive = computed(() => instructionImprovement.value?.status === 'active');
-const improvementStale = computed(() => Boolean(instructionImprovement.value) && (
-  instruction.value.trim() !== instructionImprovement.value?.snapshot.instruction
-  || !sameGuardrails(selectedGuardrails(), instructionImprovement.value.snapshot.guardrails)
+const improvementScopeId = computed(() => tabId.value === undefined ? '' : `quick:${tabId.value}`);
+const improvementTargetContext = computed<InstructionImprovementTargetContext | undefined>(() => {
+  const extraction = extracted.value;
+  if (!extraction) return undefined;
+  const chapter = extraction.chapters?.find(({ chapterId }) => chapterId === extraction.currentChapterId);
+  return {
+    targets: [{
+      chapterId: extraction.currentChapterId,
+      ordinal: chapter?.ordinal ?? 1,
+      title: chapter?.title ?? 'Chapter 1',
+      baseText: transformationBaseText.value,
+      baseFingerprint: selectedChapterVersion.value?.versionId
+        ? `version:${selectedChapterVersion.value.versionId}`
+        : `source:${chapter?.fingerprint ?? extraction.fingerprint}`
+    }]
+  };
+});
+const currentImprovementTargetSnapshot = computed<InstructionImprovementTargetSnapshot | undefined>(() =>
+  instructionImprovement.value?.snapshot.targetContext
+    ? improvementTargetContext.value && {
+        targets: improvementTargetContext.value.targets.map(({ chapterId, baseFingerprint }) => ({
+          chapterId,
+          baseFingerprint
+        }))
+      }
+    : undefined);
+const improvementInstructionStale = computed(() => Boolean(instructionImprovement.value)
+  && instruction.value.trim() !== instructionImprovement.value?.snapshot.instruction);
+const improvementGuardrailsChanged = computed(() => Boolean(instructionImprovement.value)
+  && !sameGuardrails(selectedGuardrails(), instructionImprovement.value!.snapshot.guardrails));
+const improvementTargetChanged = computed(() => Boolean(instructionImprovement.value)
+  && !sameImprovementTargetSnapshot(
+    instructionImprovement.value!.snapshot.targetContext,
+    currentImprovementTargetSnapshot.value
+  ));
+const improvementStale = improvementInstructionStale;
+const improvementInapplicable = computed(() => improvementGuardrailsChanged.value || improvementTargetChanged.value);
+const improvementMessages = computed(() => instructionImprovementMessages(
+  instruction.value.trim(),
+  selectedGuardrails(),
+  useImprovementTargetContext.value && improvementTargetContext.value
+    ? {
+        targets: improvementTargetContext.value.targets.map(({ chapterId, ordinal, title, baseText }) => ({
+          chapterId,
+          ordinal,
+          title,
+          baseText
+        }))
+      }
+    : undefined
 ));
+const improvementInputTokens = computed(() => estimateTokens(JSON.stringify(improvementMessages.value)) + 256);
+const improvementOutputTokens = computed(() => {
+  const provider = providerSummary.value?.provider;
+  return Math.min(
+    INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
+    provider?.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
+  );
+});
+const improvementFits = computed(() => {
+  const provider = providerSummary.value?.provider;
+  if (!provider) return false;
+  return Math.ceil((improvementInputTokens.value + improvementOutputTokens.value) * 1.1)
+    <= effectiveContextCapacity(provider.contextProfile, provider.contextLimit);
+});
 const improvementMaximumCost = computed(() => {
   const provider = providerSummary.value?.provider;
   const pricing = providerSummary.value?.pricingKnown ? provider?.pricing : undefined;
   if (!provider || !pricing) return undefined;
-  const messages = instructionImprovementMessages(instruction.value.trim(), selectedGuardrails());
-  const outputTokens = Math.min(INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS, provider.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS);
-  const requestBody = JSON.stringify({
-    model: provider.model,
-    messages,
-    max_tokens: outputTokens,
-    stream: true,
-    tools: [],
-    response_format: { type: 'json_object' },
-    ...(isNanoGptEndpoint(provider.baseUrl) ? { stream_options: { include_usage: true } } : {})
-  });
-  const inputTokens = new TextEncoder().encode(requestBody).byteLength + 256;
-  return (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000;
+  return (improvementInputTokens.value * pricing.inputPerMillion
+    + improvementOutputTokens.value * pricing.outputPerMillion) / 1_000_000;
 });
 const controlsLocked = computed(() => generating.value || rangeJobOpen.value || startingGeneration.value || Boolean(acquisitionProgress.value) || !draftReady.value);
 const rangeProgress = computed(() => {
@@ -564,7 +621,11 @@ async function initializeEligiblePage(): Promise<void> {
     browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }>,
     browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>,
     browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId }) as Promise<RangeJob | undefined>,
-    browser.runtime.sendMessage({ type: 'get-instruction-improvement', workId: extracted.value.workId }) as Promise<InstructionImprovement | undefined>,
+    browser.runtime.sendMessage({
+      type: 'get-instruction-improvement',
+      workId: extracted.value.workId,
+      scopeId: improvementScopeId.value
+    }) as Promise<InstructionImprovement | undefined>,
     browser.runtime.sendMessage({ type: 'get-provider-operation-status' }) as Promise<{ busy?: boolean } | undefined>
   ]);
   userPresets.value = retainedPresets ?? [];
@@ -599,7 +660,9 @@ function setInstructionImprovement(next: InstructionImprovement | undefined): vo
 async function refreshInstructionImprovement(): Promise<void> {
   if (!extracted.value) return;
   const retained = await browser.runtime.sendMessage({
-    type: 'get-instruction-improvement', workId: extracted.value.workId
+    type: 'get-instruction-improvement',
+    workId: extracted.value.workId,
+    scopeId: improvementScopeId.value
   }) as InstructionImprovement | undefined;
   setInstructionImprovement(retained);
 }
@@ -643,13 +706,16 @@ async function startInstructionImprovement(): Promise<void> {
   if (!extracted.value || startingImprovement.value) return;
   error.value = '';
   startingImprovement.value = true;
+  const targetContext = useImprovementTargetContext.value ? improvementTargetContext.value : undefined;
   try {
     await persistDraft();
     const result = await browser.runtime.sendMessage({
       type: 'start-instruction-improvement',
       workId: extracted.value.workId,
+      scopeId: improvementScopeId.value,
       instruction: instruction.value.trim(),
       guardrails: selectedGuardrails(),
+      ...(targetContext ? { targetContext } : {}),
       replaceExisting: replacingInstructionImprovement.value,
       ...(replacingInstructionImprovement.value
         ? { expectedExistingUpdatedAt: replacingInstructionImprovementUpdatedAt.value }
@@ -663,6 +729,7 @@ async function startInstructionImprovement(): Promise<void> {
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
   } finally {
+    useImprovementTargetContext.value = false;
     startingImprovement.value = false;
     replacingInstructionImprovement.value = false;
     replacingInstructionImprovementUpdatedAt.value = undefined;
@@ -683,6 +750,7 @@ async function persistEditedProposal(): Promise<void> {
     instructionImprovement.value = await browser.runtime.sendMessage({
       type: 'update-instruction-improvement',
       workId: extracted.value.workId,
+      scopeId: improvementScopeId.value,
       proposedInstruction: proposedInstruction.value,
       expectedUpdatedAt: retained.updatedAt
     }) as InstructionImprovement;
@@ -693,9 +761,10 @@ async function persistEditedProposal(): Promise<void> {
 
 async function applyInstructionImprovement(): Promise<void> {
   if (!tabId.value || !extracted.value || !proposedInstruction.value.trim()) return;
+  if (improvementInapplicable.value) return;
   const stale = improvementStale.value;
   if (stale
-    && !globalThis.confirm('The instruction or guardrails changed after this proposal started. Replace the newer instruction with this proposal?')) return;
+    && !globalThis.confirm('The instruction changed after this proposal started. Replace the newer instruction with this proposal?')) return;
   await persistDraft();
   if (proposalTimer) await persistEditedProposal();
   const retained = instructionImprovement.value;
@@ -705,10 +774,12 @@ async function applyInstructionImprovement(): Promise<void> {
     type: 'apply-instruction-improvement',
     tabId: tabId.value,
     workId: extracted.value.workId,
+    scopeId: improvementScopeId.value,
     proposedInstruction: nextInstruction,
     expectedProposalUpdatedAt: retained.updatedAt,
     expectedCurrentInstruction: instruction.value,
     expectedCurrentGuardrails: selectedGuardrails(),
+    expectedCurrentTargetContext: currentImprovementTargetSnapshot.value,
     staleConfirmed: stale
   }) as { ok: boolean; error?: string } | undefined;
   if (!result?.ok) {
@@ -725,9 +796,25 @@ async function discardInstructionImprovement(): Promise<void> {
   if (!extracted.value || improvementActive.value) return;
   if (proposalTimer) clearTimeout(proposalTimer);
   proposalTimer = undefined;
-  await browser.runtime.sendMessage({ type: 'discard-instruction-improvement', workId: extracted.value.workId });
+  await browser.runtime.sendMessage({
+    type: 'discard-instruction-improvement',
+    workId: extracted.value.workId,
+    scopeId: improvementScopeId.value
+  });
   setInstructionImprovement(undefined);
   proposedInstruction.value = '';
+}
+
+function sameImprovementTargetSnapshot(
+  left: InstructionImprovementTargetSnapshot | undefined,
+  right: InstructionImprovementTargetSnapshot | undefined
+): boolean {
+  if (!left || !right) return left === right;
+  return left.targets.length === right.targets.length
+    && left.targets.every((target, index) => {
+      const other = right.targets[index];
+      return target.chapterId === other?.chapterId && target.baseFingerprint === other.baseFingerprint;
+    });
 }
 
 async function persistDraft(): Promise<void> {
@@ -980,9 +1067,14 @@ function usageText(usage: TokenUsage): string {
       <p class="status">Transformation base: {{ selectedChapterVersion ? `V${selectedChapterVersion.versionNumber}` : 'Source' }}</p>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
+      <label class="inline-control" title="Sends the complete current transformation base to the provider for this one prompt-improvement request. This choice resets after the request.">
+        <input v-model="useImprovementTargetContext" data-testid="improvement-target-context" type="checkbox" :disabled="controlsLocked || improvementActive || startingImprovement">
+        Use current chapter as context
+      </label>
+      <p v-if="useImprovementTargetContext && !improvementFits" class="error" role="alert">The complete current chapter does not fit this model’s effective context capacity. Turn off chapter context or choose a larger context profile or model.</p>
       <button
         data-testid="improve-instruction"
-        :disabled="paused || controlsLocked || providerOperationBusy || improvementActive || startingImprovement || Boolean(instructionIssue) || !providerReady || !providerSummary?.provider || providerSummary.available === false"
+        :disabled="paused || controlsLocked || providerOperationBusy || improvementActive || startingImprovement || Boolean(instructionIssue) || !providerReady || !providerSummary?.provider || providerSummary.available === false || !improvementFits"
         @click="requestInstructionImprovement"
       >
         {{ improvementActive || startingImprovement ? 'Improving prompt…' : 'Improve prompt with AI…' }}
@@ -998,7 +1090,9 @@ function usageText(usage: TokenUsage): string {
       </section>
       <section v-else-if="instructionImprovement?.status === 'completed'" class="improvement-panel" aria-labelledby="improvement-preview-heading">
         <h2 id="improvement-preview-heading">Improved instruction preview</h2>
-        <p v-if="improvementStale" class="warning" role="alert">The instruction or guardrails changed after this proposal started. Applying it will replace the newer instruction; guardrails will remain unchanged.</p>
+        <p v-if="improvementGuardrailsChanged" class="error" role="alert">The transformation guardrails changed after this proposal started. Request a new improvement for the current controls.</p>
+        <p v-else-if="improvementTargetChanged" class="error" role="alert">The current chapter or its transformation base changed after this proposal started. Request a new improvement for the current chapter.</p>
+        <p v-else-if="improvementStale" class="warning" role="alert">The instruction changed after this proposal started. Applying it will replace the newer instruction; guardrails will remain unchanged.</p>
         <label>Current instruction
           <textarea :value="instruction" readonly rows="4"></textarea>
         </label>
@@ -1006,7 +1100,7 @@ function usageText(usage: TokenUsage): string {
           <textarea v-model="proposedInstruction" data-testid="improved-instruction" rows="6" maxlength="10000" @input="scheduleProposalPersistence"></textarea>
         </label>
         <div class="dialog-actions">
-          <button class="primary" data-testid="apply-improved-instruction" :disabled="controlsLocked || !proposedInstruction.trim()" @click="applyInstructionImprovement">{{ improvementStale ? 'Replace current instruction' : 'Use improved instruction' }}</button>
+          <button class="primary" data-testid="apply-improved-instruction" :disabled="controlsLocked || improvementInapplicable || !proposedInstruction.trim()" @click="applyInstructionImprovement">{{ improvementStale ? 'Replace current instruction' : 'Use improved instruction' }}</button>
           <button @click="discardInstructionImprovement">Keep current instruction</button>
         </div>
       </section>
@@ -1067,6 +1161,7 @@ function usageText(usage: TokenUsage): string {
         <section data-testid="improvement-charge-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="improvement-charge-heading">
           <h2 id="improvement-charge-heading">Provider charge</h2>
           <p>Improving this prompt makes one request to your configured AI provider and may incur a provider charge.</p>
+          <p>This request sends your instruction and the current structured guardrails<span v-if="useImprovementTargetContext">, plus the complete current transformation base</span>. It does not change the guardrails or send other chapters.</p>
           <p v-if="improvementMaximumCost !== undefined">The maximum estimated charge is {{ formatUsd(improvementMaximumCost) }}. This is an estimate; final billing may differ.</p>
           <p v-else>Provider charge amount unavailable. Check your provider’s pricing before continuing.</p>
           <label><input v-model="suppressImprovementCharge" data-testid="suppress-improvement-charge" type="checkbox"> Don’t show me again</label>
@@ -1095,6 +1190,7 @@ main { display: grid; gap: .7rem; padding: 1rem; }
 .improvement-panel, .modal { display: grid; gap: .55rem; padding: .7rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
 .improvement-panel h2, .modal h2 { margin: 0; font-size: 1rem; }
 .improvement-panel label { display: grid; gap: .25rem; }
+.inline-control { display: flex; align-items: center; gap: .4rem; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .45rem; }
 .warning { margin: 0; color: #8a5200; }
 .modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(36 29 24 / .45); z-index: 10; }

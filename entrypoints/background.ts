@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
-import type { GenerationSession, RuntimeMessage } from '../src/messages';
+import type { GenerationSession, InstructionImprovementTargetSnapshot, RuntimeMessage } from '../src/messages';
 import type { PageFamilyIdentity, SourceIdentity, StorySegment } from '../src/adapters/types';
 import { createGenerationSessionService, type StoredGeneration } from '../src/generation/service';
 import { createBrowserSessionStore, createBrowserStore } from '../src/platform/browser-store';
@@ -58,7 +58,7 @@ let presetMutationInFlight = 0;
 let generationStarting = false;
 let rangeStarting = false;
 let activeRange: { controller: AbortController; job: RangeJob } | undefined;
-let activeInstructionImprovement: { controller: AbortController; workId: string } | undefined;
+let activeInstructionImprovement: { controller: AbortController; workId: string; scopeId: string } | undefined;
 let instructionImprovementStarting = false;
 let instructionImprovementMutationInFlight = false;
 let providerUtilityInFlight = 0;
@@ -468,17 +468,20 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
       if (instructionImprovementMutationInFlight) throw new Error('The Instruction draft is being updated in another popup.');
       await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin, message.includeTagContext);
       return { ok: true };
-    case 'get-instruction-improvement': return retention.instructionImprovement(message.workId);
+    case 'get-instruction-improvement': return retention.instructionImprovement(message.workId, message.scopeId);
     case 'start-instruction-improvement': return startInstructionImprovement(message);
     case 'update-instruction-improvement':
       if (instructionImprovementMutationInFlight) throw new Error('The Instruction improvement is being applied in another popup.');
-      return retention.updateInstructionImprovementProposal(message.workId, message.expectedUpdatedAt, message.proposedInstruction);
+      return retention.updateInstructionImprovementProposal(message.workId, message.scopeId, message.expectedUpdatedAt, message.proposedInstruction);
     case 'apply-instruction-improvement': return applyInstructionImprovement(message);
     case 'discard-instruction-improvement':
-      if (activeInstructionImprovement?.workId === message.workId || instructionImprovementStarting || instructionImprovementMutationInFlight) {
+      if ((activeInstructionImprovement?.workId === message.workId
+        && activeInstructionImprovement.scopeId === message.scopeId)
+        || instructionImprovementStarting
+        || instructionImprovementMutationInFlight) {
         throw new Error('An Instruction improvement is still active.');
       }
-      await retention.removeInstructionImprovement(message.workId);
+      await retention.removeInstructionImprovement(message.workId, message.scopeId);
       return { ok: true };
     case 'focus-generation-tab':
       if (active) await browser.tabs.update(active.generation.session.tabId, { active: true });
@@ -575,26 +578,69 @@ async function startInstructionImprovement(
   try {
     const instructionError = transformationInstructionError(message.instruction);
     if (instructionError) return { ok: false, error: instructionError };
+    if (!message.scopeId.trim() || message.scopeId.length > 200) {
+      return { ok: false, error: 'The Instruction draft identity is invalid.' };
+    }
+    const contextError = instructionImprovementTargetContextError(message.targetContext);
+    if (contextError) return { ok: false, error: contextError };
     const providerSettings = await retention.provider();
     if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
     if (!selectedModelAvailable) return { ok: false, error: 'The selected model is unavailable. Reselect and test a model first.' };
     if (!(await browser.permissions.contains({ origins: [providerOriginPattern(providerSettings.baseUrl)] }))) {
       return { ok: false, error: 'Provider permission was revoked. Test the connection again to grant access.' };
     }
+    const targetContext = message.targetContext
+      ? {
+          targets: message.targetContext.targets.map(({ chapterId, ordinal, title, baseText }) => ({
+            chapterId,
+            ordinal,
+            title,
+            baseText
+          }))
+        }
+      : undefined;
+    const improvementMessages = instructionImprovementMessages(
+      message.instruction.trim(),
+      normalizeTransformationGuardrails(message.guardrails),
+      targetContext
+    );
+    const maximumOutputTokens = Math.min(
+      INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
+      providerSettings.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
+    );
+    const contextCapacity = effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit);
+    const improvementInputTokens = estimateTokens(JSON.stringify(improvementMessages)) + 256;
+    if (Math.ceil((improvementInputTokens + maximumOutputTokens) * 1.1) > contextCapacity) {
+      return {
+        ok: false,
+        error: message.targetContext
+          ? 'The complete Target context does not fit this model’s effective context capacity. Turn off Target context or choose a larger context profile or model.'
+          : 'This Instruction improvement does not fit the configured model’s effective context capacity.'
+      };
+    }
     const snapshot = {
       instruction: message.instruction.trim(),
-      guardrails: normalizeTransformationGuardrails(message.guardrails)
+      guardrails: normalizeTransformationGuardrails(message.guardrails),
+      ...(message.targetContext ? {
+        targetContext: {
+          targets: message.targetContext.targets.map(({ chapterId, baseFingerprint }) => ({
+            chapterId,
+            baseFingerprint
+          }))
+        }
+      } : {})
     };
     const now = Date.now();
     const improvement: import('../src/retention/service').InstructionImprovement = {
       workId: message.workId,
+      scopeId: message.scopeId,
       status: 'active',
       snapshot,
       startedAt: now,
       updatedAt: now
     };
     const controller = new AbortController();
-    activeInstructionImprovement = { controller, workId: message.workId };
+    activeInstructionImprovement = { controller, workId: message.workId, scopeId: message.scopeId };
     try {
       await retention.beginInstructionImprovement(
         improvement,
@@ -612,13 +658,17 @@ async function startInstructionImprovement(
       try {
         const provider = new OpenAiCompatibleProvider(providerSettings);
         const completion = await provider.transform(
-          instructionImprovementMessages(snapshot.instruction, snapshot.guardrails),
-          Math.min(INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS, providerSettings.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS),
+          improvementMessages,
+          maximumOutputTokens,
           controller.signal,
           undefined,
           { responseFormat: 'json_object' }
         );
-        const proposedInstruction = parseInstructionImprovement(completion.html, completion.finishReason);
+        const proposedInstruction = parseInstructionImprovement(
+          completion.html,
+          snapshot.instruction,
+          completion.finishReason
+        );
         await retention.saveInstructionImprovement({
           ...improvement,
           status: 'completed',
@@ -648,6 +698,42 @@ async function startInstructionImprovement(
   }
 }
 
+function instructionImprovementTargetContextError(context: unknown): string | undefined {
+  if (context === undefined) return undefined;
+  if (!context || typeof context !== 'object' || !('targets' in context)
+    || !Array.isArray(context.targets) || context.targets.length === 0) {
+    return 'Target context must contain at least one complete chapter.';
+  }
+  const chapterIds = new Set<string>();
+  for (const target of context.targets) {
+    if (!target
+      || typeof target !== 'object'
+      || !('chapterId' in target)
+      || !('ordinal' in target)
+      || !('title' in target)
+      || !('baseText' in target)
+      || !('baseFingerprint' in target)
+      || typeof target.chapterId !== 'string'
+      || !target.chapterId.trim()
+      || target.chapterId.length > 1_000
+      || !Number.isInteger(target.ordinal)
+      || target.ordinal < 1
+      || target.ordinal > 10_000_000
+      || typeof target.title !== 'string'
+      || target.title.length > 10_000
+      || typeof target.baseText !== 'string'
+      || !target.baseText.trim()
+      || typeof target.baseFingerprint !== 'string'
+      || !target.baseFingerprint.trim()
+      || target.baseFingerprint.length > 1_000
+      || chapterIds.has(target.chapterId)) {
+      return 'Target context contains an invalid or duplicate chapter.';
+    }
+    chapterIds.add(target.chapterId);
+  }
+  return undefined;
+}
+
 async function applyInstructionImprovement(
   message: Extract<RuntimeMessage, { type: 'apply-instruction-improvement' }>
 ): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -659,48 +745,79 @@ async function applyInstructionImprovement(
   }
   instructionImprovementMutationInFlight = true;
   try {
-    const retained = await retention.instructionImprovement(message.workId);
+    const retained = await retention.instructionImprovement(message.workId, message.scopeId);
     if (retained?.status !== 'completed' || retained.updatedAt !== message.expectedProposalUpdatedAt) {
       return { ok: false, error: 'The improved instruction changed in another popup. Review it before applying.' };
     }
-    const draft = await generationSessions.draft(message.tabId, message.workId);
-    const currentGuardrails = normalizeTransformationGuardrails(draft?.guardrails);
-    if ((draft?.instruction ?? '') !== message.expectedCurrentInstruction
-      || !sameGuardrails(currentGuardrails, message.expectedCurrentGuardrails)) {
+    const draft = message.tabId === undefined
+      ? undefined
+      : await generationSessions.draft(message.tabId, message.workId);
+    const currentInstruction = message.tabId === undefined
+      ? message.expectedCurrentInstruction
+      : draft?.instruction ?? '';
+    const currentGuardrails = message.tabId === undefined
+      ? normalizeTransformationGuardrails(message.expectedCurrentGuardrails)
+      : normalizeTransformationGuardrails(draft?.guardrails);
+    if (message.tabId !== undefined && (
+      currentInstruction !== message.expectedCurrentInstruction
+      || !sameGuardrails(currentGuardrails, message.expectedCurrentGuardrails)
+    )) {
       return { ok: false, error: 'The current Instruction draft changed in another popup. Review it before applying.' };
     }
-    const stale = retained.snapshot.instruction !== message.expectedCurrentInstruction.trim()
-      || !sameGuardrails(retained.snapshot.guardrails, currentGuardrails);
+    if (!sameGuardrails(retained.snapshot.guardrails, currentGuardrails)) {
+      return { ok: false, error: 'The transformation guardrails changed. Request a new improved instruction for the current controls.' };
+    }
+    if (!sameTargetContext(retained.snapshot.targetContext, message.expectedCurrentTargetContext)) {
+      return { ok: false, error: 'The Target context changed. Request a new improved instruction for the current chapter selection.' };
+    }
+    const stale = retained.snapshot.instruction !== currentInstruction.trim();
     if (stale && !message.staleConfirmed) {
       return { ok: false, error: 'Confirm replacement of the newer Instruction draft first.' };
     }
     const instructionError = transformationInstructionError(message.proposedInstruction);
     if (instructionError) return { ok: false, error: instructionError };
-    await generationSessions.saveDraft(
-      message.tabId,
-      message.workId,
-      message.proposedInstruction.trim(),
-      currentGuardrails,
-      undefined,
-      draft?.includeTagContext
-    );
-    try {
-      await retention.removeInstructionImprovement(message.workId);
-    } catch (cause) {
+    if (message.tabId !== undefined) {
       await generationSessions.saveDraft(
         message.tabId,
         message.workId,
-        draft?.instruction ?? '',
-        draft?.guardrails,
-        draft?.presetOrigin,
+        message.proposedInstruction.trim(),
+        currentGuardrails,
+        undefined,
         draft?.includeTagContext
       );
+    }
+    try {
+      await retention.removeInstructionImprovement(message.workId, message.scopeId);
+    } catch (cause) {
+      if (message.tabId !== undefined) {
+        await generationSessions.saveDraft(
+          message.tabId,
+          message.workId,
+          draft?.instruction ?? '',
+          draft?.guardrails,
+          draft?.presetOrigin,
+          draft?.includeTagContext
+        );
+      }
       throw cause;
     }
     return { ok: true };
   } finally {
     instructionImprovementMutationInFlight = false;
   }
+}
+
+function sameTargetContext(
+  left: InstructionImprovementTargetSnapshot | undefined,
+  right: InstructionImprovementTargetSnapshot | undefined
+): boolean {
+  if (!left || !right) return left === right;
+  return left.targets.length === right.targets.length
+    && left.targets.every((target, index) => {
+      const other = right.targets[index];
+      return target.chapterId === other?.chapterId
+        && target.baseFingerprint === other.baseFingerprint;
+    });
 }
 
 async function startTransformation(message: Extract<RuntimeMessage, { type: 'transform' }>): Promise<{ ok: true; session: GenerationSession } | { ok: false; error: string; active?: GenerationSession }> {

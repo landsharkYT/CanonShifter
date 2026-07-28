@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue';
 import { browser } from 'wxt/browser';
-import type { RuntimeMessage } from '../../src/messages';
+import type {
+  InstructionImprovementTargetContext,
+  InstructionImprovementTargetSnapshot,
+  RuntimeMessage
+} from '../../src/messages';
 import { estimateRangeCharge } from '../../src/range/cost';
 import { chapterPlanningTokens, continuityPlanningInputBudget, partitionContinuityChapters, type ChapteredWorkSnapshot, type RangeJob } from '../../src/range/service';
-import type { ProviderSettings } from '../../src/retention/service';
+import type { InstructionImprovement, ProviderSettings } from '../../src/retention/service';
 import { effectiveContextCapacity } from '../../src/provider/context-profile';
 import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../../src/range/sectioning';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../../src/storage/story-data';
@@ -19,8 +23,12 @@ import {
   type DialogueGuardrail,
   type TransformationGuardrails
 } from '../../src/transformation/service';
-import { TRANSFORMATION_PRESETS, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
+import { TRANSFORMATION_PRESETS, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import { chapterWordCountComparison, wordCountDifferenceLabel } from '../../src/word-count';
+import {
+  INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
+  instructionImprovementMessages
+} from '../../src/instruction-improvement';
 
 interface WorkspaceState {
   snapshot: ChapteredWorkSnapshot;
@@ -56,11 +64,21 @@ const spendingCapUsd = ref<number>();
 const unknownPricingAcknowledged = ref(false);
 const providerReplanRequired = ref(false);
 const now = ref(Date.now());
+const instructionImprovement = shallowRef<InstructionImprovement>();
+const proposedInstruction = ref('');
+const useImprovementTargetContext = ref(false);
+const startingImprovement = ref(false);
+const chargeConfirmationOpen = ref(false);
+const suppressImprovementCharge = ref(false);
+const aiChargeConfirmationSuppressed = ref(false);
+const replacingInstructionImprovement = ref(false);
+const replacingInstructionImprovementUpdatedAt = ref<number>();
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
 const instructionValidationError = computed(() => instructionIssue.value
   ? transformationInstructionError(instruction.value)
   : undefined);
 let clock: ReturnType<typeof setInterval> | undefined;
+let proposalTimer: ReturnType<typeof setTimeout> | undefined;
 
 const chapters = computed(() => workspace.value?.snapshot.chapters ?? []);
 const workLabel = computed(() => {
@@ -100,6 +118,15 @@ const historyAvailable = computed(() => {
 function transformationBase(chapter: typeof chapters.value[number]): string {
   return workspace.value?.results.find((result) => result.chapterId === chapter.chapterId && result.sourceFingerprint === chapter.fingerprint)?.transformedHtml ?? chapter.modelText;
 }
+function transformationBaseFingerprint(chapter: typeof chapters.value[number]): string {
+  const result = workspace.value?.results.find((candidate) =>
+    candidate.chapterId === chapter.chapterId && candidate.sourceFingerprint === chapter.fingerprint
+  );
+  if (!result) return `source:${chapter.fingerprint}`;
+  return 'versionId' in result
+    ? `version:${result.versionId}`
+    : `result:${result.rangeJobId}:${result.createdAt}`;
+}
 const existingCount = computed(() => {
   const ids = new Set(selected.value.map(({ chapterId }) => chapterId));
   return workspace.value?.results.filter(({ chapterId }) => ids.has(chapterId)).length ?? 0;
@@ -136,9 +163,65 @@ const guardrails = computed<TransformationGuardrails>(() => ({
   strict: strict.value,
   styleFidelity: styleFidelity.value
 }));
+const improvementTargetContext = computed<InstructionImprovementTargetContext>(() => ({
+  targets: selected.value.map((chapter) => ({
+    chapterId: chapter.chapterId,
+    ordinal: chapter.ordinal,
+    title: chapter.title,
+    baseText: transformationBase(chapter),
+    baseFingerprint: transformationBaseFingerprint(chapter)
+  }))
+}));
+const currentImprovementTargetSnapshot = computed<InstructionImprovementTargetSnapshot | undefined>(() =>
+  instructionImprovement.value?.snapshot.targetContext
+    ? {
+        targets: improvementTargetContext.value.targets.map(({ chapterId, baseFingerprint }) => ({
+          chapterId,
+          baseFingerprint
+        }))
+      }
+    : undefined);
+const improvementActive = computed(() => instructionImprovement.value?.status === 'active');
+const improvementInstructionStale = computed(() => Boolean(instructionImprovement.value)
+  && instruction.value.trim() !== instructionImprovement.value!.snapshot.instruction);
+const improvementGuardrailsChanged = computed(() => Boolean(instructionImprovement.value)
+  && !sameGuardrails(guardrails.value, instructionImprovement.value!.snapshot.guardrails));
+const improvementTargetChanged = computed(() => Boolean(instructionImprovement.value)
+  && !sameImprovementTargetSnapshot(
+    instructionImprovement.value!.snapshot.targetContext,
+    currentImprovementTargetSnapshot.value
+  ));
+const improvementInapplicable = computed(() => improvementGuardrailsChanged.value || improvementTargetChanged.value);
+const improvementMessages = computed(() => instructionImprovementMessages(
+  instruction.value.trim(),
+  guardrails.value,
+  useImprovementTargetContext.value
+    ? {
+        targets: improvementTargetContext.value.targets.map(({ chapterId, ordinal, title, baseText }) => ({
+          chapterId,
+          ordinal,
+          title,
+          baseText
+        }))
+      }
+    : undefined
+));
 const contextCapacity = computed(() => workspace.value?.provider
   ? effectiveContextCapacity(workspace.value.provider.contextProfile, workspace.value.provider.contextLimit)
   : 0);
+const improvementInputTokens = computed(() => estimateTokens(JSON.stringify(improvementMessages.value)) + 256);
+const improvementOutputTokens = computed(() => Math.min(
+  INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
+  workspace.value?.provider?.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
+));
+const improvementFits = computed(() => Boolean(workspace.value?.provider)
+  && Math.ceil((improvementInputTokens.value + improvementOutputTokens.value) * 1.1) <= contextCapacity.value);
+const improvementMaximumCost = computed(() => {
+  const pricing = workspace.value?.provider?.pricing;
+  if (!pricing) return undefined;
+  return (improvementInputTokens.value * pricing.inputPerMillion
+    + improvementOutputTokens.value * pricing.outputPerMillion) / 1_000_000;
+});
 const budgets = computed(() => {
   const provider = workspace.value?.provider;
   if (!provider) return [];
@@ -314,14 +397,16 @@ const progress = computed(() => {
 });
 
 onMounted(async () => {
-  const [state, presets] = await Promise.all([
+  const [state, presets, preferences] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-range-workspace-state' }) as Promise<WorkspaceState | undefined>,
-    browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>
+    browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>,
+    browser.runtime.sendMessage({ type: 'get-preferences' }) as Promise<{ aiChargeConfirmationSuppressed?: boolean } | undefined>
   ]);
   if (!state) { error.value = 'No multi-chapter range is prepared. Open this workspace from a supported story.'; return; }
   workspace.value = state;
   job.value = state.job;
   userPresets.value = presets ?? [];
+  aiChargeConfirmationSuppressed.value = preferences?.aiChargeConfirmationSuppressed === true;
   const current = Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.currentChapterId));
   startIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.startChapterId)) : current;
   endIndex.value = state.job ? Math.max(0, state.snapshot.chapters.findIndex(({ chapterId }) => chapterId === state.job?.endChapterId)) : current;
@@ -335,11 +420,19 @@ onMounted(async () => {
     dialogue.value = retained.dialogue; strict.value = retained.strict; styleFidelity.value = retained.styleFidelity !== false;
     spendingCapUsd.value = state.job.spendingCapUsd;
   } else if (state.provider?.pricing) spendingCapUsd.value = maximumCharge.value === undefined ? 0 : maximumCharge.value * 1.05;
+  await refreshInstructionImprovement();
   browser.runtime.onMessage.addListener(onMessage);
-  clock = setInterval(() => { now.value = Date.now(); }, 1_000);
+  clock = setInterval(() => {
+    now.value = Date.now();
+    void refreshInstructionImprovement();
+  }, 1_000);
 });
 
-onUnmounted(() => { browser.runtime.onMessage.removeListener(onMessage); if (clock) clearInterval(clock); });
+onUnmounted(() => {
+  browser.runtime.onMessage.removeListener(onMessage);
+  if (clock) clearInterval(clock);
+  if (proposalTimer) clearTimeout(proposalTimer);
+});
 
 async function onMessage(message: RuntimeMessage): Promise<void> {
   if (message.type !== 'range-job-updated' || message.job.workId !== workspace.value?.snapshot.workId) return;
@@ -378,6 +471,174 @@ function applyPreset(event: Event): void {
   dialogue.value = preset.guardrails.dialogue;
   strict.value = preset.guardrails.strict;
   styleFidelity.value = preset.guardrails.styleFidelity !== false;
+}
+
+function setInstructionImprovement(next: InstructionImprovement | undefined): void {
+  const changed = next?.updatedAt !== instructionImprovement.value?.updatedAt
+    || next?.status !== instructionImprovement.value?.status;
+  instructionImprovement.value = next;
+  if (changed && next?.status === 'completed') proposedInstruction.value = next.proposedInstruction ?? '';
+}
+
+async function refreshInstructionImprovement(): Promise<void> {
+  const workId = workspace.value?.snapshot.workId;
+  if (!workId) return;
+  const retained = await browser.runtime.sendMessage({
+    type: 'get-instruction-improvement',
+    workId,
+    scopeId: 'range'
+  }) as InstructionImprovement | undefined;
+  setInstructionImprovement(retained);
+}
+
+async function requestInstructionImprovement(): Promise<void> {
+  if (!instruction.value.trim() || improvementActive.value || startingImprovement.value || !improvementFits.value) return;
+  replacingInstructionImprovement.value = instructionImprovement.value?.status === 'completed';
+  replacingInstructionImprovementUpdatedAt.value = replacingInstructionImprovement.value
+    ? instructionImprovement.value?.updatedAt
+    : undefined;
+  if (replacingInstructionImprovement.value
+    && !globalThis.confirm('Replace the existing unapplied Range improved instruction with a new charged request?')) {
+    replacingInstructionImprovement.value = false;
+    replacingInstructionImprovementUpdatedAt.value = undefined;
+    return;
+  }
+  if (aiChargeConfirmationSuppressed.value) {
+    await startInstructionImprovement();
+    return;
+  }
+  suppressImprovementCharge.value = false;
+  chargeConfirmationOpen.value = true;
+}
+
+async function confirmInstructionImprovement(): Promise<void> {
+  if (suppressImprovementCharge.value) {
+    await browser.runtime.sendMessage({ type: 'set-ai-charge-confirmation-suppressed', suppressed: true });
+    aiChargeConfirmationSuppressed.value = true;
+  }
+  chargeConfirmationOpen.value = false;
+  await startInstructionImprovement();
+}
+
+function cancelInstructionImprovementConfirmation(): void {
+  chargeConfirmationOpen.value = false;
+  replacingInstructionImprovement.value = false;
+  replacingInstructionImprovementUpdatedAt.value = undefined;
+}
+
+async function startInstructionImprovement(): Promise<void> {
+  const workId = workspace.value?.snapshot.workId;
+  if (!workId || startingImprovement.value) return;
+  error.value = '';
+  startingImprovement.value = true;
+  const targetContext = useImprovementTargetContext.value ? improvementTargetContext.value : undefined;
+  try {
+    const result = await browser.runtime.sendMessage({
+      type: 'start-instruction-improvement',
+      workId,
+      scopeId: 'range',
+      instruction: instruction.value.trim(),
+      guardrails: guardrails.value,
+      ...(targetContext ? { targetContext } : {}),
+      replaceExisting: replacingInstructionImprovement.value,
+      ...(replacingInstructionImprovement.value
+        ? { expectedExistingUpdatedAt: replacingInstructionImprovementUpdatedAt.value }
+        : {})
+    }) as { ok: boolean; error?: string; improvement?: InstructionImprovement } | undefined;
+    if (!result?.ok || !result.improvement) {
+      error.value = result?.error ?? 'Instruction improvement could not start.';
+      return;
+    }
+    setInstructionImprovement(result.improvement);
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
+  } finally {
+    useImprovementTargetContext.value = false;
+    startingImprovement.value = false;
+    replacingInstructionImprovement.value = false;
+    replacingInstructionImprovementUpdatedAt.value = undefined;
+  }
+}
+
+function scheduleProposalPersistence(): void {
+  if (proposalTimer) clearTimeout(proposalTimer);
+  proposalTimer = setTimeout(() => { void persistEditedProposal(); }, 300);
+}
+
+async function persistEditedProposal(): Promise<void> {
+  if (proposalTimer) clearTimeout(proposalTimer);
+  proposalTimer = undefined;
+  const retained = instructionImprovement.value;
+  const workId = workspace.value?.snapshot.workId;
+  if (!workId || retained?.status !== 'completed' || !proposedInstruction.value.trim()) return;
+  try {
+    instructionImprovement.value = await browser.runtime.sendMessage({
+      type: 'update-instruction-improvement',
+      workId,
+      scopeId: 'range',
+      proposedInstruction: proposedInstruction.value,
+      expectedUpdatedAt: retained.updatedAt
+    }) as InstructionImprovement;
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'The edited improved instruction could not be retained.';
+  }
+}
+
+async function applyInstructionImprovement(): Promise<void> {
+  const workId = workspace.value?.snapshot.workId;
+  if (!workId || improvementInapplicable.value || !proposedInstruction.value.trim()) return;
+  const stale = improvementInstructionStale.value;
+  if (stale && !globalThis.confirm(
+    'The Range instruction changed after this proposal started. Replace the newer instruction with this proposal?'
+  )) return;
+  if (proposalTimer) await persistEditedProposal();
+  const retained = instructionImprovement.value;
+  if (retained?.status !== 'completed') return;
+  const nextInstruction = proposedInstruction.value.trim();
+  const result = await browser.runtime.sendMessage({
+    type: 'apply-instruction-improvement',
+    workId,
+    scopeId: 'range',
+    proposedInstruction: nextInstruction,
+    expectedProposalUpdatedAt: retained.updatedAt,
+    expectedCurrentInstruction: instruction.value,
+    expectedCurrentGuardrails: guardrails.value,
+    expectedCurrentTargetContext: currentImprovementTargetSnapshot.value,
+    staleConfirmed: stale
+  }) as { ok: boolean; error?: string } | undefined;
+  if (!result?.ok) {
+    error.value = result?.error ?? 'The improved instruction could not be applied.';
+    return;
+  }
+  instruction.value = nextInstruction;
+  setInstructionImprovement(undefined);
+  proposedInstruction.value = '';
+}
+
+async function discardInstructionImprovement(): Promise<void> {
+  const workId = workspace.value?.snapshot.workId;
+  if (!workId || improvementActive.value) return;
+  if (proposalTimer) clearTimeout(proposalTimer);
+  proposalTimer = undefined;
+  await browser.runtime.sendMessage({
+    type: 'discard-instruction-improvement',
+    workId,
+    scopeId: 'range'
+  });
+  setInstructionImprovement(undefined);
+  proposedInstruction.value = '';
+}
+
+function sameImprovementTargetSnapshot(
+  left: InstructionImprovementTargetSnapshot | undefined,
+  right: InstructionImprovementTargetSnapshot | undefined
+): boolean {
+  if (!left || !right) return left === right;
+  return left.targets.length === right.targets.length
+    && left.targets.every((target, index) => {
+      const other = right.targets[index];
+      return target.chapterId === other?.chapterId && target.baseFingerprint === other.baseFingerprint;
+    });
 }
 
 async function start(): Promise<void> {
@@ -529,6 +790,36 @@ function formatChapterStatus(value: string): string {
         <label>Preset<select :disabled="frozen" @change="applyPreset"><option value="">Choose a preset…</option><optgroup label="Built-in"><option v-for="preset in TRANSFORMATION_PRESETS" :key="preset.id" :value="`builtin:${preset.id}`">{{ preset.label }}</option></optgroup><optgroup v-if="userPresets.length" label="Yours"><option v-for="preset in userPresets" :key="preset.id" :value="`user:${preset.id}`">{{ preset.name }}</option></optgroup></select></label>
         <label>Instruction<textarea v-model="instruction" rows="7" :disabled="frozen" placeholder="Describe the change you want"></textarea></label>
         <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
+        <label class="inline-control" title="Sends the complete transformation base for every selected chapter to the provider for this one prompt-improvement request. This choice resets after the request.">
+          <input v-model="useImprovementTargetContext" data-testid="range-improvement-target-context" type="checkbox" :disabled="frozen || improvementActive || startingImprovement">
+          Use selected chapters as context
+        </label>
+        <p v-if="useImprovementTargetContext && !improvementFits" class="error" role="alert">The complete selected chapters do not fit this model’s effective context capacity. Turn off Target context, select fewer chapters, or choose a larger context profile or model.</p>
+        <button
+          data-testid="range-improve-instruction"
+          :disabled="frozen || busy || improvementActive || startingImprovement || Boolean(selectionGap) || Boolean(instructionIssue) || !workspace.provider || !improvementFits"
+          @click="requestInstructionImprovement"
+        >
+          {{ improvementActive || startingImprovement ? 'Improving prompt…' : 'Improve prompt with AI…' }}
+        </button>
+        <p v-if="improvementActive" role="status" aria-live="polite">Improving instruction…</p>
+        <section v-else-if="instructionImprovement?.status === 'failed'" class="improvement-panel" aria-labelledby="range-improvement-failed-heading">
+          <h3 id="range-improvement-failed-heading">Instruction improvement failed</h3>
+          <p class="error">{{ instructionImprovement.error }}</p>
+          <div class="dialog-actions"><button @click="requestInstructionImprovement">Try again…</button><button @click="discardInstructionImprovement">Dismiss</button></div>
+        </section>
+        <section v-else-if="instructionImprovement?.status === 'completed'" class="improvement-panel" aria-labelledby="range-improvement-preview-heading">
+          <h3 id="range-improvement-preview-heading">Improved Range instruction preview</h3>
+          <p v-if="improvementGuardrailsChanged" class="error" role="alert">The transformation guardrails changed after this proposal started. Request a new improvement for the current controls.</p>
+          <p v-else-if="improvementTargetChanged" class="error" role="alert">The selected chapters or one of their transformation bases changed after this proposal started. Request a new improvement for the current selection.</p>
+          <p v-else-if="improvementInstructionStale" class="warning" role="alert">The Range instruction changed after this proposal started. Applying it will replace the newer instruction.</p>
+          <label>Current instruction<textarea :value="instruction" readonly rows="4"></textarea></label>
+          <label>Improved instruction<textarea v-model="proposedInstruction" data-testid="range-improved-instruction" rows="7" maxlength="10000" @input="scheduleProposalPersistence"></textarea></label>
+          <div class="dialog-actions">
+            <button class="primary" data-testid="range-apply-improved-instruction" :disabled="frozen || improvementInapplicable || !proposedInstruction.trim()" @click="applyInstructionImprovement">{{ improvementInstructionStale ? 'Replace current instruction' : 'Use improved instruction' }}</button>
+            <button @click="discardInstructionImprovement">Keep current instruction</button>
+          </div>
+        </section>
         <fieldset :disabled="frozen">
           <legend>Guardrails</legend>
           <label><input v-model="aiChoice" type="checkbox"> AI’s choice for length</label>
@@ -547,6 +838,20 @@ function formatChapterStatus(value: string): string {
       <section v-if="needsReview" aria-labelledby="review-heading"><h2 id="review-heading">Chapter {{ needsReview.chapter.ordinal }} needs review</h2><p v-if="needsReview.state.retryFromSection">Issue location: section or seam {{ needsReview.state.retryFromSection }}.</p><ul><li v-for="violation in needsReview.state.violations" :key="violation">{{ violation }}</li></ul><details><summary>Preview candidate at issue location</summary><iframe class="preview" sandbox="" :title="`Candidate chapter preview near section ${needsReview.state.retryFromSection ?? 1}`" :srcdoc="reviewPreviewHtml"></iframe></details><p>{{ reviewRetryDisclosure }}</p><div class="review-actions"><button @click="resolveReview('accept')">Accept chapter anyway</button><button @click="resolveReview('retry')">{{ reviewRetryLabel }}</button><button @click="resolveReview('skip')">Keep source and skip</button><button class="danger" @click="resolveReview('cancel')">Cancel remaining</button></div></section>
       <p v-if="smallerSectionDisclosure">{{ smallerSectionDisclosure }}</p>
       <div class="actions"><button v-if="active" class="danger" @click="cancel">Cancel remaining</button><button v-else-if="job && ['paused', 'interrupted', 'failed'].includes(job.status)" class="primary" :disabled="busy || planningOversized || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="resume">{{ busy ? 'Resuming…' : providerReplanRequired ? 'Replan remaining sections' : outputLimitFailure ? 'Retry with smaller sections' : 'Resume range job' }}</button><button v-else-if="!needsReview" class="primary" :disabled="busy || Boolean(selectionGap) || blocked || planningOversized || storageBlocked || Boolean(instructionIssue) || !workspace.provider || (maximumCharge === undefined && !unknownPricingAcknowledged) || (maximumCharge !== undefined && spendingCapUsd === undefined)" @click="start">{{ busy ? 'Starting…' : 'Start range job' }}</button></div>
+      <div v-if="chargeConfirmationOpen" class="modal-backdrop">
+        <section data-testid="range-improvement-charge-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="range-improvement-charge-heading">
+          <h2 id="range-improvement-charge-heading">Provider charge</h2>
+          <p>Improving this prompt makes one request to your configured AI provider and may incur a provider charge.</p>
+          <p>This request sends your Range instruction and the current structured guardrails<span v-if="useImprovementTargetContext">, plus the complete transformation bases for {{ selected.length }} selected chapter{{ selected.length === 1 ? '' : 's' }}</span>. It does not change the guardrails or send chapters outside the selected range.</p>
+          <p v-if="improvementMaximumCost !== undefined">The maximum estimated charge is {{ formatUsd(improvementMaximumCost) }}. This is an estimate; final billing may differ.</p>
+          <p v-else>Provider charge amount unavailable. Check your provider’s pricing before continuing.</p>
+          <label class="inline-control"><input v-model="suppressImprovementCharge" data-testid="range-suppress-improvement-charge" type="checkbox"> Don’t show me again</label>
+          <div class="dialog-actions">
+            <button class="primary" data-testid="range-confirm-improvement" @click="confirmInstructionImprovement">Improve prompt</button>
+            <button @click="cancelInstructionImprovementConfirmation">Cancel</button>
+          </div>
+        </section>
+      </div>
       <section aria-labelledby="chapter-word-counts-heading">
         <h2 id="chapter-word-counts-heading">Chapter word counts</h2>
         <table class="chapter-word-counts">
@@ -568,5 +873,5 @@ function formatChapterStatus(value: string): string {
 </template>
 
 <style>
-:global(body) { margin: 0; font: 16px/1.45 system-ui; color: #281f1a; background: #fffaf3; } main { max-width: 860px; margin: auto; padding: 1.5rem; display: grid; gap: 1rem; } header, .actions { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } h1, h2, h3, p { margin: 0; } h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-bottom: .65rem; } section { border: 1px solid #c9bdb2; border-radius: .45rem; padding: 1rem; display: grid; gap: .7rem; background: #fff; } label { display: grid; gap: .25rem; } textarea, select, button, input { font: inherit; } textarea, select { box-sizing: border-box; width: 100%; } fieldset { display: grid; gap: .65rem; margin: 0; } fieldset > label:has(input[type=checkbox]) { display: flex; align-items: center; gap: .45rem; } .selects { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .sliders { display: grid; gap: .25rem; } .sliders input { width: 100%; } .muted { opacity: .45; } .primary, .danger { border: 0; border-radius: .35rem; color: white; padding: .65rem 1rem; cursor: pointer; } .primary { background: #7a263a; margin-left: auto; } .danger { background: #571a28; } button:disabled { opacity: .55; cursor: not-allowed; } .error { color: #9b2415; } pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; } .preview { box-sizing: border-box; border: 1px solid #ddd; width: 100%; min-height: 24rem; } .review-actions { display: flex; flex-wrap: wrap; gap: .5rem; } .chapter-word-counts { width: 100%; border-collapse: collapse; } .chapter-word-counts th, .chapter-word-counts td { padding: .55rem .6rem; border-bottom: 1px solid #ddd; text-align: left; } .chapter-word-counts thead th { border-bottom-color: #9f9185; } .chapter-word-counts td:nth-child(2), .chapter-word-counts td:nth-child(3), .chapter-word-counts td:nth-child(4) { text-align: right; white-space: nowrap; } .chapter-word-counts tbody tr:last-child > * { border-bottom: 0; } .chapter-word-counts [data-direction="larger"] { color: #245f91; } .chapter-word-counts [data-direction="smaller"] { color: #8a5200; } .chapter-word-counts [data-direction="same"] { color: #63584e; } @media (max-width: 620px) { .selects { grid-template-columns: 1fr; } .chapter-word-counts thead { display: none; } .chapter-word-counts, .chapter-word-counts tbody, .chapter-word-counts tr, .chapter-word-counts th, .chapter-word-counts td { display: block; width: auto; } .chapter-word-counts tr { display: grid; grid-template-columns: minmax(7rem, 1fr) 2fr; padding: .6rem 0; border-bottom: 1px solid #ddd; } .chapter-word-counts tr:last-child { border-bottom: 0; } .chapter-word-counts th, .chapter-word-counts td, .chapter-word-counts td:nth-child(2), .chapter-word-counts td:nth-child(3), .chapter-word-counts td:nth-child(4) { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; padding: .2rem 0; border: 0; text-align: left; white-space: normal; } .chapter-word-counts th::before, .chapter-word-counts td::before { content: attr(data-label); font-weight: 600; } }
+:global(body) { margin: 0; font: 16px/1.45 system-ui; color: #281f1a; background: #fffaf3; } main { max-width: 860px; margin: auto; padding: 1.5rem; display: grid; gap: 1rem; } header, .actions { display: flex; justify-content: space-between; align-items: center; gap: 1rem; } h1, h2, h3, p { margin: 0; } h1 { font-size: 1.6rem; } h2 { font-size: 1.15rem; margin-bottom: .65rem; } section { border: 1px solid #c9bdb2; border-radius: .45rem; padding: 1rem; display: grid; gap: .7rem; background: #fff; } label { display: grid; gap: .25rem; } textarea, select, button, input { font: inherit; } textarea, select { box-sizing: border-box; width: 100%; } fieldset { display: grid; gap: .65rem; margin: 0; } fieldset > label:has(input[type=checkbox]), .inline-control { display: flex; align-items: center; gap: .45rem; } .selects { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; } .sliders { display: grid; gap: .25rem; } .sliders input { width: 100%; } .muted { opacity: .45; } .primary, .danger { border: 0; border-radius: .35rem; color: white; padding: .65rem 1rem; cursor: pointer; } .primary { background: #7a263a; margin-left: auto; } .danger { background: #571a28; } button:disabled { opacity: .55; cursor: not-allowed; } .error { color: #9b2415; } .warning { color: #8a5200; } .improvement-panel { background: #fffaf3; } .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .45rem; } .modal-backdrop { position: fixed; inset: 0; display: grid; place-items: center; padding: 1rem; background: rgb(36 29 24 / .45); z-index: 10; } .modal { width: min(32rem, calc(100vw - 2rem)); box-sizing: border-box; box-shadow: 0 .5rem 2rem rgb(36 29 24 / .25); } pre { white-space: pre-wrap; max-height: 16rem; overflow: auto; } .preview { box-sizing: border-box; border: 1px solid #ddd; width: 100%; min-height: 24rem; } .review-actions { display: flex; flex-wrap: wrap; gap: .5rem; } .chapter-word-counts { width: 100%; border-collapse: collapse; } .chapter-word-counts th, .chapter-word-counts td { padding: .55rem .6rem; border-bottom: 1px solid #ddd; text-align: left; } .chapter-word-counts thead th { border-bottom-color: #9f9185; } .chapter-word-counts td:nth-child(2), .chapter-word-counts td:nth-child(3), .chapter-word-counts td:nth-child(4) { text-align: right; white-space: nowrap; } .chapter-word-counts tbody tr:last-child > * { border-bottom: 0; } .chapter-word-counts [data-direction="larger"] { color: #245f91; } .chapter-word-counts [data-direction="smaller"] { color: #8a5200; } .chapter-word-counts [data-direction="same"] { color: #63584e; } @media (max-width: 620px) { .selects { grid-template-columns: 1fr; } .chapter-word-counts thead { display: none; } .chapter-word-counts, .chapter-word-counts tbody, .chapter-word-counts tr, .chapter-word-counts th, .chapter-word-counts td { display: block; width: auto; } .chapter-word-counts tr { display: grid; grid-template-columns: minmax(7rem, 1fr) 2fr; padding: .6rem 0; border-bottom: 1px solid #ddd; } .chapter-word-counts tr:last-child { border-bottom: 0; } .chapter-word-counts th, .chapter-word-counts td, .chapter-word-counts td:nth-child(2), .chapter-word-counts td:nth-child(3), .chapter-word-counts td:nth-child(4) { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; padding: .2rem 0; border: 0; text-align: left; white-space: normal; } .chapter-word-counts th::before, .chapter-word-counts td::before { content: attr(data-label); font-weight: 600; } }
 </style>

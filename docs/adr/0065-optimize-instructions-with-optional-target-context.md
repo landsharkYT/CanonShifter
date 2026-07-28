@@ -1,0 +1,11 @@
+---
+status: accepted
+---
+
+# Optimize instructions with optional Target context
+
+CanonShifter will make Instruction improvement a substantive prompt-optimization operation for every instruction editor, producing a materially more actionable transformation specification for the configured rewrite model rather than conservatively copy-editing the reader’s wording. The instruction and authoritative guardrails are always supplied, but the optimizer never changes or redundantly restates length, dialogue, strict-change, or style-fidelity controls; it may organize the proposal around an objective, application guidance, preservation boundaries, and success criteria when useful, while preserving the reader’s creative intent and never inventing goals, events, or unresolved choices.
+
+Target context is a separate, default-off, per-request disclosure. When enabled, Quick supplies the current chapter’s complete transformation base and Range supplies the complete bases of only the selected target chapters; unselected chapters, prior continuity context, Author’s Notes, Source-provided story details, retained history, and credentials remain excluded. CanonShifter neither samples nor truncates Target context: a request that does not fit the configured model’s effective context capacity is blocked before provider use. The charge confirmation enumerates the actual inputs and includes their estimated cost; suppressing that warning never enables Target context, and the context control resets after each request and popup reopening.
+
+The configured provider, model, and context profile perform one bounded call and return only the editable optimized instruction. Punctuation-only and normalized-equivalent proposals are rejected as no material improvement, without an automatic paid retry. Each proposal belongs to the specific Quick or Range Instruction draft that requested it and retains its instruction, guardrail, target-selection, and source-fingerprint snapshot: changed Target context or guardrails require a new request, while an edited instruction may still be replaced after side-by-side confirmation. This supersedes ADR-0061’s deliberate context-free boundary because that design could not tailor prompts to a story and overconstrained the model into superficial copy-editing.

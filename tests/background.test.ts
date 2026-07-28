@@ -113,7 +113,7 @@ describe('background provider access', () => {
     expect(stored.provider).toBeUndefined();
   });
 
-  it('improves an instruction without disclosing story content and retains the proposal by work', async () => {
+  it('improves an instruction with explicit Target context while retaining only its draft-scoped fingerprint', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;
     await listener?.({ type: 'acknowledge-onboarding' });
@@ -134,12 +134,22 @@ describe('background provider access', () => {
     await expect(listener?.({
       type: 'start-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       instruction: 'Fix the dialogue.',
-      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      targetContext: {
+        targets: [{
+          chapterId: '2',
+          ordinal: 2,
+          title: 'Second',
+          baseText: 'Story text.',
+          baseFingerprint: 'version:2'
+        }]
+      }
     })).resolves.toMatchObject({ ok: true, improvement: { status: 'active', workId: '12345' } });
 
     await vi.waitFor(async () => expect(listener?.({
-      type: 'get-instruction-improvement', workId: '12345'
+      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
     })).resolves.toMatchObject({
       status: 'completed',
       proposedInstruction: 'Make the dialogue more concise while preserving its meaning.'
@@ -153,12 +163,20 @@ describe('background provider access', () => {
     const disclosed = body.messages.map(({ content }) => content).join('\n');
     expect(disclosed).toContain('Fix the dialogue.');
     expect(disclosed).toContain('"dialogue":"preserve-meaning"');
-    expect(disclosed).not.toContain('Story text.');
+    expect(disclosed).toContain('Story text.');
     expect(body.max_tokens).toBe(2048);
+    const retained = await listener?.({
+      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
+    }) as { snapshot: { targetContext?: unknown } };
+    expect(retained.snapshot.targetContext).toEqual({
+      targets: [{ chapterId: '2', baseFingerprint: 'version:2' }]
+    });
+    expect(JSON.stringify(retained)).not.toContain('Story text.');
 
     await expect(listener?.({
       type: 'start-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       instruction: 'Try again.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     })).resolves.toEqual({
@@ -166,11 +184,12 @@ describe('background provider access', () => {
       error: 'Confirm replacement of the existing unapplied improved instruction first.'
     });
     const completed = await listener?.({
-      type: 'get-instruction-improvement', workId: '12345'
+      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
     }) as { updatedAt: number };
     await expect(listener?.({
       type: 'start-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       instruction: 'Try again.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
       replaceExisting: true,
@@ -187,14 +206,70 @@ describe('background provider access', () => {
       instruction: 'Fix the dialogue.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     });
+    const changedGuardrails = {
+      ...DEFAULT_TRANSFORMATION_GUARDRAILS,
+      dialogue: 'verbatim' as const
+    };
+    await listener?.({
+      type: 'save-instruction-draft',
+      tabId: 7,
+      workId: '12345',
+      instruction: 'Fix the dialogue.',
+      guardrails: changedGuardrails
+    });
     await expect(listener?.({
       type: 'apply-instruction-improvement',
       tabId: 7,
       workId: '12345',
+      scopeId: 'quick:7',
+      proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
+      expectedProposalUpdatedAt: completed.updatedAt,
+      expectedCurrentInstruction: 'Fix the dialogue.',
+      expectedCurrentGuardrails: changedGuardrails,
+      expectedCurrentTargetContext: {
+        targets: [{ chapterId: '2', baseFingerprint: 'version:2' }]
+      },
+      staleConfirmed: false
+    })).resolves.toEqual({
+      ok: false,
+      error: 'The transformation guardrails changed. Request a new improved instruction for the current controls.'
+    });
+    await listener?.({
+      type: 'save-instruction-draft',
+      tabId: 7,
+      workId: '12345',
+      instruction: 'Fix the dialogue.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
+    await expect(listener?.({
+      type: 'apply-instruction-improvement',
+      tabId: 7,
+      workId: '12345',
+      scopeId: 'quick:7',
       proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
       expectedProposalUpdatedAt: completed.updatedAt,
       expectedCurrentInstruction: 'Fix the dialogue.',
       expectedCurrentGuardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      expectedCurrentTargetContext: {
+        targets: [{ chapterId: '2', baseFingerprint: 'source:changed' }]
+      },
+      staleConfirmed: false
+    })).resolves.toEqual({
+      ok: false,
+      error: 'The Target context changed. Request a new improved instruction for the current chapter selection.'
+    });
+    await expect(listener?.({
+      type: 'apply-instruction-improvement',
+      tabId: 7,
+      workId: '12345',
+      scopeId: 'quick:7',
+      proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
+      expectedProposalUpdatedAt: completed.updatedAt,
+      expectedCurrentInstruction: 'Fix the dialogue.',
+      expectedCurrentGuardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      expectedCurrentTargetContext: {
+        targets: [{ chapterId: '2', baseFingerprint: 'version:2' }]
+      },
       staleConfirmed: false
     })).resolves.toEqual({ ok: true });
     await expect(listener?.({
@@ -203,6 +278,68 @@ describe('background provider access', () => {
       instruction: 'Make the dialogue more concise while preserving its meaning.',
       presetOrigin: undefined
     });
+  });
+
+  it('blocks an oversized Target-context improvement before making a provider request', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1',
+        apiKey: 'secret',
+        model: 'model',
+        contextLimit: 512,
+        maxOutputTokens: 256
+      }
+    });
+    vi.mocked(globalThis.fetch).mockClear();
+
+    await expect(listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      scopeId: 'quick:7',
+      instruction: 'Strengthen the emotion.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      targetContext: {
+        targets: [{
+          chapterId: '1',
+          ordinal: 1,
+          title: 'One',
+          baseText: 'word '.repeat(4_000),
+          baseFingerprint: 'source:a'
+        }]
+      }
+    })).resolves.toEqual({
+      ok: false,
+      error: 'The complete Target context does not fit this model’s effective context capacity. Turn off Target context or choose a larger context profile or model.'
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed Target context before contacting the provider', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8000 }
+    });
+    vi.mocked(globalThis.fetch).mockClear();
+
+    await expect(listener?.({
+      type: 'start-instruction-improvement',
+      workId: '12345',
+      scopeId: 'range',
+      instruction: 'Improve this.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
+      targetContext: { targets: [] }
+    })).resolves.toEqual({
+      ok: false,
+      error: 'Target context must contain at least one complete chapter.'
+    });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it('does not start an Instruction improvement while a connection test is active', async () => {
@@ -226,6 +363,7 @@ describe('background provider access', () => {
     await expect(listener?.({
       type: 'start-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       instruction: 'Improve this.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     })).resolves.toEqual({ ok: false, error: 'Another provider operation is already active.' });
@@ -249,13 +387,14 @@ describe('background provider access', () => {
     await listener?.({
       type: 'start-instruction-improvement',
       workId: '12345',
+      scopeId: 'quick:7',
       instruction: 'Improve this.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     });
     await listener?.({ type: 'set-paused', paused: true });
 
     await vi.waitFor(async () => expect(listener?.({
-      type: 'get-instruction-improvement', workId: '12345'
+      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
     })).resolves.toMatchObject({
       status: 'failed',
       error: 'Transformation stopped because CanonShifter was paused.'
