@@ -6,6 +6,10 @@ describe('chapter word-count comparison', () => {
     expect(countStoryWords('<p>One well-known word.</p> [[IMAGE:0]] <em>Two more.</em>')).toBe(5);
   });
 
+  it('counts words separated by rendered HTML whitespace entities', () => {
+    expect(countStoryWords('<p>One&nbsp;two&#32;three&#160;four</p>')).toBe(4);
+  });
+
   it('describes larger, smaller, unchanged, and Source-only readings', () => {
     const larger = chapterWordCountComparison('one two three four', 'one two three four five');
     expect(larger).toEqual({

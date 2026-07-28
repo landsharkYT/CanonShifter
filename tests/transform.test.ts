@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { buildTransformationRequest, estimateTransformationBudget, sanitizeTransformedHtml, validatePartialTransformation, validateTransformation } from '../src/transformation/service';
+import {
+  DEFAULT_TRANSFORMATION_GUARDRAILS,
+  buildTransformationRequest,
+  estimateTransformationBudget,
+  sanitizeTransformedHtml,
+  validateGuardedTransformation,
+  validatePartialTransformation,
+  validateTransformation
+} from '../src/transformation/service';
 
 describe('transformation service', () => {
   it('keeps only supported formatting and strips executable model output', () => {
@@ -42,6 +50,18 @@ describe('transformation service', () => {
     )).toEqual({ ok: false, reason: 'unchanged-output' });
   });
 
+  it('rejects a grossly incomplete fragment even when AI chooses the final length', () => {
+    const source = Array.from({ length: 400 }, (_, index) => `source${index}`).join(' ');
+    const fragment = `<p>${Array.from({ length: 50 }, (_, index) => `result${index}`).join(' ')}</p>`;
+
+    expect(validateGuardedTransformation(
+      fragment,
+      0,
+      source,
+      DEFAULT_TRANSFORMATION_GUARDRAILS
+    )).toEqual({ ok: false, reason: 'implausibly-incomplete-output' });
+  });
+
   it.each([
     ['missing', '<p>Only [[IMAGE:0]]</p>'],
     ['duplicate', '<p>[[IMAGE:0]][[IMAGE:0]][[IMAGE:1]]</p>'],
@@ -76,6 +96,7 @@ describe('transformation service', () => {
     expect(request.messages[0].content).toContain('Preserve every [[IMAGE:n]] placeholder');
     expect(request.messages[0].content).toContain('Apply only the requested transformation');
     expect(request.messages[0].content).toContain('Do not summarize unless');
+    expect(request.messages[0].content).toContain('complete transformed story from beginning to end');
     expect(request.messages[0].content).toContain('imitate the observable style');
     expect(request.messages[0].content).toContain('paragraphing, deliberate line breaks, scene-break conventions');
     expect(request.messages[0].content).toContain('emphasis and strong emphasis');

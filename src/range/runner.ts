@@ -246,6 +246,9 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
           }
         });
         await partialDelivery;
+        if (reachedProviderOutputLimit(generated, request.maxOutputTokens)) {
+          throw new Error('Provider output reached its limit before the complete chapter was returned.');
+        }
         let candidate = requireValidChapter(generated.text, chapter, job.guardrails, baseText);
         let adherence: SavedChapterResult['adherence'] = 'not-checked';
 

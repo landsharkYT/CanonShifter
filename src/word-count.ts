@@ -11,13 +11,35 @@ export interface ComparedWordCount extends SourceWordCount {
 export type ChapterWordCountComparison = SourceWordCount | ComparedWordCount;
 
 export function countStoryWords(text: string): number {
-  return text
+  const withoutMarkup = text
     .replace(/<[^>]*>/gu, ' ')
-    .replace(/\[\[IMAGE:\d+\]\]/gu, ' ')
+    .replace(/\[\[IMAGE:\d+\]\]/gu, ' ');
+  const renderedText = typeof DOMParser === 'undefined'
+    ? decodeCommonHtmlEntities(withoutMarkup)
+    : new DOMParser().parseFromString(withoutMarkup, 'text/html').body.textContent ?? '';
+  return renderedText
     .trim()
     .split(/\s+/u)
     .filter(Boolean)
     .length;
+}
+
+function decodeCommonHtmlEntities(value: string): string {
+  return value
+    .replace(/&#(\d+);/gu, (entity, codePoint: string) => decodeNumericEntity(entity, codePoint, 10))
+    .replace(/&#x([\da-f]+);/giu, (entity, codePoint: string) => decodeNumericEntity(entity, codePoint, 16))
+    .replace(/&(?:nbsp|ensp|emsp|thinsp);/giu, ' ')
+    .replace(/&amp;/giu, '&')
+    .replace(/&lt;/giu, '<')
+    .replace(/&gt;/giu, '>')
+    .replace(/&quot;/giu, '"')
+    .replace(/&apos;/giu, "'");
+}
+
+function decodeNumericEntity(entity: string, value: string, radix: number): string {
+  const codePoint = Number.parseInt(value, radix);
+  if (!Number.isSafeInteger(codePoint) || codePoint < 0 || codePoint > 0x10FFFF) return entity;
+  return String.fromCodePoint(codePoint);
 }
 
 export function chapterWordCountComparison(sourceText: string, readingText?: string): ChapterWordCountComparison {

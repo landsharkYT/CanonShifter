@@ -327,6 +327,46 @@ describe('range runner', () => {
     expect(calls).toBe(2);
   });
 
+  it('does not save an ordinary chapter when the provider reports an output limit', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const oneChapter = { ...snapshot, chapters: [snapshot.chapters[0]!] };
+    const job = createRangeJob({
+      snapshot: oneChapter,
+      startChapterId: '1',
+      endChapterId: '1',
+      instruction: 'Add a scene.',
+      providerOrigin: 'https://nano-gpt.com',
+      model: 'mimo',
+      verifyAdherence: false
+    });
+
+    const finished = await runRangeJob(job, {
+      provider: {
+        async complete() {
+          return {
+            text: '<p>Only the beginning of the transformed chapter.</p>',
+            finishReason: 'length',
+            usage: { promptTokens: 100, completionTokens: 20, totalTokens: 120 }
+          };
+        }
+      },
+      repository,
+      contextLimit: 1_000_000,
+      maximumOutputTokens: 20_000
+    });
+
+    expect(finished).toMatchObject({
+      status: 'paused',
+      chapterStates: {
+        1: {
+          status: 'failed',
+          error: 'Provider output reached its limit before the complete chapter was returned.'
+        }
+      }
+    });
+    await expect(repository.resultsForWork(snapshot.workId)).resolves.toHaveLength(0);
+  });
+
   it('rejects a candidate outside configured length bounds before checkpointing it', async () => {
     const repository = createMemoryStoryDataRepository();
     const source = Array.from({ length: 100 }, (_, index) => `word${index}`).join(' ');
