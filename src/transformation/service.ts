@@ -183,9 +183,17 @@ export function estimateTransformationBudget(input: {
   return { inputTokens, reservedOutputTokens, safetyTokens, fits, reason: fits ? undefined : 'context-limit' };
 }
 
+type TransformationValidationReason = 'empty-output' | 'unsafe-or-empty-output' | 'invalid-image-placeholders';
+
 export function validateTransformation(rawHtml: string, expectedImageCount?: number):
   | { ok: true; html: string }
-  | { ok: false; reason: 'empty-output' | 'unsafe-or-empty-output' | 'invalid-image-placeholders' } {
+  | { ok: false; reason: TransformationValidationReason };
+export function validateTransformation(rawHtml: string, expectedImageCount: number | undefined, sourceHtml: string):
+  | { ok: true; html: string }
+  | { ok: false; reason: TransformationValidationReason | 'unchanged-output' };
+export function validateTransformation(rawHtml: string, expectedImageCount?: number, sourceHtml?: string):
+  | { ok: true; html: string }
+  | { ok: false; reason: TransformationValidationReason | 'unchanged-output' } {
   if (!rawHtml.trim()) return { ok: false, reason: 'empty-output' };
   const html = sanitizeTransformedHtml(rawHtml);
   if (!html.trim()) return { ok: false, reason: 'unsafe-or-empty-output' };
@@ -196,6 +204,9 @@ export function validateTransformation(rawHtml: string, expectedImageCount?: num
       return { ok: false, reason: 'invalid-image-placeholders' };
     }
   }
+  if (sourceHtml !== undefined && comparableSafeHtml(html) === comparableSafeHtml(sourceHtml)) {
+    return { ok: false, reason: 'unchanged-output' };
+  }
   return { ok: true, html };
 }
 
@@ -204,8 +215,8 @@ export function validateGuardedTransformation(
   expectedImageCount: number,
   sourceText: string,
   guardrails?: TransformationGuardrails
-): { ok: true; html: string } | { ok: false; reason: 'empty-output' | 'unsafe-or-empty-output' | 'invalid-image-placeholders' | 'length-out-of-bounds' } {
-  const validated = validateTransformation(rawHtml, expectedImageCount);
+): { ok: true; html: string } | { ok: false; reason: 'empty-output' | 'unsafe-or-empty-output' | 'invalid-image-placeholders' | 'unchanged-output' | 'length-out-of-bounds' } {
+  const validated = validateTransformation(rawHtml, expectedImageCount, sourceText);
   if (!validated.ok) return validated;
   const length = normalizeTransformationGuardrails(guardrails).length;
   if (!length.aiChoice) {
@@ -218,9 +229,13 @@ export function validateGuardedTransformation(
   return validated;
 }
 
+function comparableSafeHtml(value: string): string {
+  return sanitizeTransformedHtml(value).replace(/>\s+</gu, '><').trim();
+}
+
 export function validatePartialTransformation(rawHtml: string, expectedImageCount: number):
   | { ok: true; html: string }
-  | { ok: false; reason: 'empty-output' | 'unsafe-or-empty-output' | 'invalid-image-placeholders' } {
+  | { ok: false; reason: TransformationValidationReason } {
   const validated = validateTransformation(rawHtml);
   if (!validated.ok) return validated;
   const actual = [...validated.html.matchAll(/\[\[IMAGE:(\d+)\]\]/gu)].map((match) => Number(match[1]));

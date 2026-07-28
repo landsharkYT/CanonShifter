@@ -34,6 +34,14 @@ describe('transformation service', () => {
     expect(validateTransformation('   ')).toEqual({ ok: false, reason: 'empty-output' });
   });
 
+  it('rejects a provider response that is canonically unchanged from the transformation base', () => {
+    expect(validateTransformation(
+      '<p>First paragraph.</p><p>Second paragraph.</p>',
+      0,
+      '<p>First paragraph.</p>\n<p>Second paragraph.</p>'
+    )).toEqual({ ok: false, reason: 'unchanged-output' });
+  });
+
   it.each([
     ['missing', '<p>Only [[IMAGE:0]]</p>'],
     ['duplicate', '<p>[[IMAGE:0]][[IMAGE:0]][[IMAGE:1]]</p>'],

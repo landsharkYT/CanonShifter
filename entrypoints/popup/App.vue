@@ -392,8 +392,14 @@ onMounted(async () => {
 async function activeReaderTab() {
   const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
   const popupDocument = activeTab?.url?.startsWith('moz-extension://') && activeTab.url.endsWith('/popup.html');
-  if (!popupDocument) return activeTab;
-  const tabs = await browser.tabs.query({ currentWindow: true });
+  if (activeTab && !popupDocument) return activeTab;
+  const currentWindowTabs = await browser.tabs.query({ currentWindow: true });
+  const currentReader = mostRecentReaderTab(currentWindowTabs);
+  if (currentReader) return currentReader;
+  return mostRecentReaderTab(await browser.tabs.query({}));
+}
+
+function mostRecentReaderTab<T extends { url?: string; lastAccessed?: number }>(tabs: T[]): T | undefined {
   return tabs
     .filter((tab) => tab.url?.startsWith('https://archiveofourown.org/works/')
       || tab.url?.startsWith('https://www.fanfiction.net/s/')
@@ -1020,7 +1026,7 @@ function usageText(usage: TokenUsage): string {
 </script>
 
 <template>
-  <main>
+  <main style="box-sizing: border-box; width: 720px; max-width: 100vw;">
     <header><h1>CanonShifter</h1><button @click="togglePaused">{{ paused ? 'Resume' : 'Pause' }}</button></header>
     <p v-if="connectingToReader" class="progress" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Reading the complete Literotica submission…</p>
     <template v-if="error">
@@ -1178,7 +1184,7 @@ function usageText(usage: TokenUsage): string {
 </template>
 
 <style>
-:global(body) { margin: 0; min-width: 320px; font: 14px system-ui; color: #241d18; background: #fffaf3; }
+:global(body) { box-sizing: border-box; width: 720px; max-width: 100vw; margin: 0; font: 14px system-ui; color: #241d18; background: #fffaf3; }
 main { display: grid; gap: .7rem; padding: 1rem; }
 .popup-footer { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: .5rem 1rem; }
 .word-count-summary { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem .4rem; margin: 0; color: #63584e; font-size: .85rem; }

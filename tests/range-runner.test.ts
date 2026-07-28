@@ -52,7 +52,7 @@ describe('range runner', () => {
       provider: {
         async complete(messages) {
           transformationPayload = messages[1]?.content ?? '';
-          return { text: '<p>First line<br>Second line with <strong>bold words</strong>.</p>' };
+          return { text: '<p>First line<br>Second line with <strong>bold words</strong>!</p>' };
         }
       }
     });
@@ -60,6 +60,49 @@ describe('range runner', () => {
     expect(finished.status).toBe('completed');
     expect(transformationPayload).toContain('<p>First line<br>Second line with <strong>bold words</strong>.</p>');
     expect(transformationPayload).not.toContain('"story":"First lineSecond line with bold words."');
+  });
+  it('does not report success or save a result when the provider echoes the formatted source unchanged', async () => {
+    const unchangedSnapshot: ChapteredWorkSnapshot = {
+      workId: 'literotica:story:7001',
+      acquiredAt: '2026-07-27T12:00:00.000Z',
+      chapters: [{
+        chapterId: '1',
+        ordinal: 1,
+        title: 'One',
+        sourceText: 'First paragraph.Second paragraph.',
+        modelText: 'First paragraph.Second paragraph.',
+        fingerprint: 'f'.repeat(64),
+        imageCount: 0,
+        segments: [{ kind: 'html', html: '<p>First paragraph.</p><p>Second paragraph.</p>' }]
+      }]
+    };
+    const repository = createMemoryStoryDataRepository();
+    const job = createRangeJob({
+      snapshot: unchangedSnapshot,
+      startChapterId: '1',
+      endChapterId: '1',
+      instruction: 'Make a material change.',
+      providerOrigin: 'https://provider.example',
+      model: 'model',
+      verifyAdherence: false
+    });
+
+    const finished = await runRangeJob(job, {
+      repository,
+      contextLimit: 1_000_000,
+      maximumOutputTokens: 20_000,
+      provider: {
+        async complete() {
+          return { text: '<p>First paragraph.</p>\n<p>Second paragraph.</p>' };
+        }
+      }
+    });
+
+    expect(finished).toMatchObject({
+      status: 'paused',
+      chapterStates: { 1: { status: 'failed', error: 'Provider output rejected: unchanged-output' } }
+    });
+    await expect(repository.resultsForWork(unchangedSnapshot.workId)).resolves.toEqual([]);
   });
   it('sends only each Literotica submission’s own story details to that chapter', async () => {
     const detailedSnapshot: ChapteredWorkSnapshot = {
@@ -651,10 +694,10 @@ describe('range runner', () => {
         }
         if (system.includes('Repair this chapter section')) {
           repaired += 1;
-          return { text: JSON.stringify({ passed: true, violations: [], continuityLedger: '', html: '<p>Stable opening 2 with several middle words and a stable closing 2.</p>' }) };
+          return { text: JSON.stringify({ passed: true, violations: [], continuityLedger: '', html: '<p>Stable opening 2 with several polished middle words and a stable closing 2.</p>' }) };
         }
         generated += 1;
-        return { text: `<p>Stable opening ${generated} with several middle words and a stable closing ${generated}.</p>` };
+        return { text: `<p>Stable opening ${generated} with several polished middle words and a stable closing ${generated}.</p>` };
       } }
     });
 

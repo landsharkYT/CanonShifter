@@ -621,6 +621,21 @@ function seriesFrom(document: Document, pageUrl: URL): LiteroticaReaderIdentity[
 
 function paginationFrom(document: Document, currentPage: number): { currentPage: number; pageCount: number } | undefined {
   const candidates = [currentPage];
+  for (const element of document.querySelectorAll<HTMLElement>('[data-pages-count], [data-page-count], [data-total-pages]')) {
+    for (const value of [element.dataset.pagesCount, element.dataset.pageCount, element.dataset.totalPages]) {
+      const page = Number(value);
+      if (Number.isSafeInteger(page) && page >= 1 && page <= 100_000) candidates.push(page);
+    }
+  }
+  for (const script of document.scripts) {
+    const source = script.textContent ?? '';
+    for (const match of source.matchAll(
+      /["']?(?:pages_count|pagesCount|page_count|pageCount|total_pages|totalPages)["']?\s*:\s*(\d{1,6})/gu
+    )) {
+      const page = Number(match[1]);
+      if (Number.isSafeInteger(page) && page >= 1 && page <= 100_000) candidates.push(page);
+    }
+  }
   for (const anchor of document.querySelectorAll<HTMLAnchorElement>('nav[class*="_pagination_"] a[href], nav[aria-label*="page" i] a[href], .b-pager a[href]')) {
     try {
       const value = Number(new URL(anchor.href, document.baseURI).searchParams.get('page'));

@@ -54,7 +54,11 @@ describe('reader popup', () => {
     browserMock.tabs.sendMessage
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(eligiblePage);
-    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => (
+      message.type === 'get-source-access'
+        ? { granted: true }
+        : { paused: false, notesHidden: false }
+    ));
 
     const wrapper = mount(App);
     await vi.advanceTimersByTimeAsync(1_000);
@@ -62,6 +66,48 @@ describe('reader popup', () => {
 
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledTimes(2);
     expect(wrapper.text()).toContain('Transformation instruction');
+  });
+
+  it('recovers the most recent supported reader when popup.html is opened in a separate window', async () => {
+    browserMock.tabs.query.mockImplementation(async (query) => {
+      if (query.active) return [{ id: 99, url: 'moz-extension://fixture/popup.html' }];
+      if (query.currentWindow) return [{ id: 99, url: 'moz-extension://fixture/popup.html' }];
+      return [
+        { id: 19, url: 'https://www.literotica.com/s/synthetic-story', lastAccessed: 20 },
+        { id: 7, url: 'https://archiveofourown.org/works/12345', lastAccessed: 10 }
+      ];
+    });
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      extraction: {
+        ...eligiblePage.extraction,
+        sourceId: 'literotica',
+        pageFamilyId: 'literotica-current',
+        workId: 'literotica:story:7001'
+      }
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => (
+      message.type === 'get-source-access'
+        ? { granted: true }
+        : { paused: false, notesHidden: false }
+    ));
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Transformation instruction');
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(19, { type: 'page-info' });
+  });
+
+  it('uses one stable popup width even when provider configuration is unavailable', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    browserMock.runtime.sendMessage.mockResolvedValue({ paused: false, notesHidden: false });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(getComputedStyle(wrapper.element).width).toBe('720px');
   });
 
   it('opens the export workspace for every eligible work', async () => {

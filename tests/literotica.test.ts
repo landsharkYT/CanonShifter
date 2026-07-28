@@ -145,6 +145,23 @@ describe('Literotica Page adapter', () => {
     expect(complete.exportSnapshot.chapters[0]?.source.filter(({ type }) => type === 'paragraph')).toHaveLength(3);
   });
 
+  it('uses embedded story metadata when the rendered pagination omits numbered links', async () => {
+    const html = currentStoryPage({ prose: 'First page.' })
+      .replace(
+        'workData: { id: 7001, url: "synthetic-story" }',
+        'workData: { id: 7001, url: "synthetic-story" }, meta: { pages_count: 3 }'
+      );
+    const first = await extractLiteroticaPage(
+      new DOMParser().parseFromString(html, 'text/html'),
+      'https://www.literotica.com/s/synthetic-story'
+    );
+
+    expect(first).toMatchObject({
+      status: 'eligible',
+      reader: { currentPage: 1, pageCount: 3, complete: false }
+    });
+  });
+
   it('acquires an explicit Series in declared order with submission-scoped story details', async () => {
     const current = await extractLiteroticaPage(
       new DOMParser().parseFromString(currentStoryPage({
