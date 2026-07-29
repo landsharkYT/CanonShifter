@@ -5,6 +5,8 @@ import {
   acquireLiteroticaSubmission,
   acquireLiteroticaWork,
   extractLiteroticaPage,
+  projectLiteroticaInlinePage,
+  literoticaStoryControlBoundaries,
   type LiteroticaExtraction
 } from '../src/literotica/extract';
 import type { RuntimeMessage, WorkAcquisitionProgress } from '../src/messages';
@@ -123,7 +125,7 @@ export default defineContentScript({
         const visiblePage = extraction.reader.currentPage;
         const imageOffset = pages.slice(0, visiblePage - 1)
           .reduce((total, value) => total + [...value.matchAll(/\[\[IMAGE:\d+\]\]/gu)].length, 0);
-        return { pages, visiblePage, imageOffset };
+        return { pages, visiblePage, imageOffset, projectLivePage: projectLiteroticaInlinePage };
       },
       setTransformedPaginationActive: (active) => setNativeLiteroticaPaginationHidden(document, active),
       setNotesHidden(hidden) {
@@ -217,5 +219,27 @@ function literoticaStoryBody(document: Document): HTMLElement | null {
   const container = current ?? classic;
   if (!container) return null;
   const onlyElement = [...container.children].length === 1 ? container.firstElementChild : undefined;
-  return onlyElement instanceof HTMLElement && onlyElement.tagName === 'DIV' ? onlyElement : container;
+  const story = onlyElement instanceof HTMLElement && onlyElement.tagName === 'DIV' ? onlyElement : container;
+  return isolateLiteroticaStoryControls(story);
+}
+
+function isolateLiteroticaStoryControls(story: HTMLElement): HTMLElement {
+  const boundaries = literoticaStoryControlBoundaries(story);
+  if (!boundaries.length) return story;
+
+  for (const boundary of boundaries.filter((candidate) => candidate.parentElement !== story)) story.after(boundary);
+  const directBoundaries = new Set(boundaries.filter((candidate) => candidate.parentElement === story));
+  const contentNodes = [...story.childNodes].filter((node) => !directBoundaries.has(node as HTMLElement));
+  const meaningful = contentNodes.filter((node) => node.nodeType !== Node.TEXT_NODE || Boolean(node.textContent?.trim()));
+  if (meaningful.length === 1 && meaningful[0] instanceof HTMLElement && meaningful[0].tagName === 'DIV') {
+    meaningful[0].setAttribute('data-canonshifter-literotica-prose', '');
+    return meaningful[0];
+  }
+
+  const prose = document.createElement('div');
+  prose.setAttribute('data-canonshifter-literotica-prose', '');
+  const firstControl = [...directBoundaries][0];
+  story.insertBefore(prose, firstControl ?? null);
+  prose.append(...contentNodes);
+  return prose;
 }

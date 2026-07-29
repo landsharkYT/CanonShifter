@@ -45,7 +45,7 @@ export function literoticaTransformedPage(html: string, currentPage: number, pag
 }
 
 export function literoticaPages(value: string): string[] {
-  return value.split(/\[\[CANONSHIFTER_LITEROTICA_PAGE_BREAK:\d+\]\]/gu);
+  return value.split(/\n?\[\[CANONSHIFTER_LITEROTICA_PAGE_BREAK:\d+\]\]\n?/gu);
 }
 
 export function literoticaReadingPages(value: string): string[] {

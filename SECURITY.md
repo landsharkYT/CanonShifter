@@ -17,6 +17,6 @@ CanonShifter aims to:
 - Publish a fix within 72 hours for critical reachable issues and within seven days for high-risk issues.
 - Publish a concise advisory after an update is available.
 
-These are good-faith targets for a maintainer-run project, not guaranteed service levels.
+These are response targets for this maintainer-run project.
 
-CanonShifter does not collect telemetry. Security diagnostics stay local and are deliberately redacted; reports must be submitted explicitly by the reader.
+CanonShifter has no telemetry. Security diagnostics stay in the reader's Firefox profile and omit story text, provider responses, and credentials. The reader chooses when to copy and submit them.

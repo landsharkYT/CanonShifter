@@ -23,7 +23,8 @@ import { hasExactLiteroticaPageBreaks, literoticaPageBreak, literoticaPageBreaks
 import { countStoryWords } from '../word-count';
 import { observedProviderOutputLimit } from '../provider/output-limit';
 import { MAX_PROVIDER_ATTEMPTS } from '../provider/retry-policy';
-import { applyInlineReplacement, canonicalInlineBaseHtml, inlineContext, inlineTargetIsConsistent } from '../inline-editing';
+import { applyInlineReplacement, canonicalInlineBaseHtml, completedInlineReplacement, inlineTargetIsConsistent, partialInlineReplacement } from '../inline-editing';
+import { planInlineTransformation } from '../inline-plan';
 
 export interface RangeProvider {
   complete(messages: ChatMessage[], maxOutputTokens: number, signal?: AbortSignal, onText?: (text: string) => void, options?: { responseFormat?: 'json_object' }): Promise<{ text: string; usage?: TokenUsage; providerReportedChargeUsd?: number; finishReason?: string }>;
@@ -207,20 +208,21 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
           if (target.chapterId !== chapter.chapterId || target.sourceFingerprint !== chapter.fingerprint || target.baseHtml !== canonicalInlineBaseHtml(baseText) || !inlineTargetIsConsistent(target)) {
             throw new Error('The inline edit target changed. Reselect the passage and try again.');
           }
-          const context = inlineContext(target);
-          if (!context) throw new Error('The inline edit target can no longer be mapped safely.');
-          const boundedContext = boundedInlineContext(context);
-          const budget = estimateTransformationBudget({
+          const inlinePlan = planInlineTransformation({
+            target,
             instruction: job.instruction,
-            sourceText: target.selectedHtml,
             model: job.model,
             contextLimit: options.contextLimit,
             maximumOutputTokens: options.maximumOutputTokens,
             guardrails: job.guardrails,
             sourceId: job.snapshot.sourceId
           });
+          const budget = inlinePlan.initial;
           let assembled: ReturnType<typeof applyInlineReplacement> | undefined;
           let generated: Awaited<ReturnType<typeof complete>> | undefined;
+          let requestedOutputTokens = budget.reservedOutputTokens;
+          let outputLimitFailure = false;
+          let contractRepair = false;
           if (!budget.fits && options.sectionedGeneration && options.maximumOutputTokens !== undefined) {
             const selectedChapter: ChapterSnapshot = {
               ...chapter,
@@ -237,7 +239,7 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
                 if (candidate.ok) queuePartial(chapterId, candidate.html, partialJob);
               },
               flushPartial,
-              { before: boundedContext.readOnlyContextBefore, after: boundedContext.readOnlyContextAfter }
+              { before: inlinePlan.referenceData.readOnlyContextBefore, after: inlinePlan.referenceData.readOnlyContextAfter }
             );
             job = sectioned.job;
             chapterReceipt = sectioned.receipt;
@@ -253,24 +255,41 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
             const request = buildTransformationRequest({
               instruction: job.instruction,
               sourceText: target.selectedHtml,
-              maxOutputTokens: budget.reservedOutputTokens,
+              maxOutputTokens: requestedOutputTokens,
               guardrails: job.guardrails,
-              referenceData: { ...boundedContext, contextMode: boundedContext.bounded ? 'bounded-nearby' : 'complete-chapter' },
+              referenceData: inlinePlan.referenceData,
               sourceId: job.snapshot.sourceId,
-              scope: { kind: 'inline-replacement', ...(attempt ? { correction: 'contract-violation' as const } : {}) }
+              scope: { kind: 'inline-replacement', ...(contractRepair ? { correction: 'contract-violation' as const } : {}) }
             });
             generated = await complete(request.messages, request.maxOutputTokens, (raw) => {
-              job = updateJob(job, { receivedCharacters: raw.length });
-              const partial = applyInlineReplacement(target, raw);
+              const replacement = partialInlineReplacement(raw);
+              job = updateJob(job, { receivedCharacters: replacement.length });
+              const partial = applyInlineReplacement(target, replacement);
               if (partial.ok) queuePartial(chapter.chapterId, partial.html, job);
             });
             await flushPartial();
-            assembled = applyInlineReplacement(target, generated.text);
-            if (assembled.ok && inlineLengthAccepted(job, target, assembled.replacementWords, assembled.deleted)) break;
+            const completedReplacement = completedInlineReplacement(generated.text);
+            assembled = completedReplacement === undefined
+              ? undefined
+              : applyInlineReplacement(target, completedReplacement);
+            const locallyAccepted = assembled?.ok === true
+              && inlineLengthAccepted(job, target, assembled.replacementWords, assembled.deleted);
+            if (reachedProviderOutputLimit(generated, requestedOutputTokens) && completedReplacement === undefined) {
+              assembled = undefined;
+              const retry = inlinePlan.outputLimitRetry;
+              if (attempt === 0 && retry && retry.reservedOutputTokens > requestedOutputTokens) {
+                requestedOutputTokens = retry.reservedOutputTokens;
+                continue;
+              }
+              outputLimitFailure = true;
+              break;
+            }
+            if (locallyAccepted) break;
             assembled = undefined;
+            contractRepair = true;
           }
+          if (outputLimitFailure) throw new Error('Provider output reached its limit before the inline replacement was complete.');
           if (!assembled?.ok) throw new Error('Provider inline output rejected after one automatic contract repair.');
-          if (generated && reachedProviderOutputLimit(generated, budget.reservedOutputTokens)) throw new Error('Provider output reached its limit before the inline replacement was complete.');
           let candidate = assembled.html;
           if (job.snapshot.sourceId === 'literotica') candidate = paginateLiteroticaReadingHtml(candidate, chapter.modelText);
           job = updateJob(job, { phase: 'saving' });
@@ -476,21 +495,6 @@ export async function runRangeJob(initial: RangeJob, options: RangeRunnerOptions
     await persistJob(job, options);
     return job;
   }
-}
-
-function boundedInlineContext(context: { beforeHtml: string; afterHtml: string }): {
-  readOnlyContextBefore: string;
-  readOnlyContextAfter: string;
-  bounded: boolean;
-} {
-  const maximumCharactersEachSide = 24_000;
-  const before = new DOMParser().parseFromString(context.beforeHtml, 'text/html').body.textContent ?? '';
-  const after = new DOMParser().parseFromString(context.afterHtml, 'text/html').body.textContent ?? '';
-  return {
-    readOnlyContextBefore: before.slice(-maximumCharactersEachSide),
-    readOnlyContextAfter: after.slice(0, maximumCharactersEachSide),
-    bounded: before.length > maximumCharactersEachSide || after.length > maximumCharactersEachSide
-  };
 }
 
 function inlineLengthAccepted(

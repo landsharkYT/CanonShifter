@@ -718,7 +718,9 @@ function storyBody(document: Document, pageFamilyId: LiteroticaPageFamilyId): HT
     ? document.querySelector<HTMLElement>('[data-story-body], div[class^="_article__content_"]')
     : document.querySelector<HTMLElement>('[data-story-body], div.aa_ht, div.b-story-body-x');
   if (!container) return undefined;
-  const onlyElement = [...container.children].length === 1 ? container.firstElementChild : undefined;
+  const controls = new Set(literoticaStoryControlBoundaries(container));
+  const contentChildren = [...container.children].filter((child) => !controls.has(child as HTMLElement));
+  const onlyElement = contentChildren.length === 1 ? contentChildren[0] : undefined;
   return onlyElement instanceof HTMLElement && onlyElement.tagName === 'DIV' ? onlyElement : container;
 }
 
@@ -788,6 +790,7 @@ function storyText(story: HTMLElement, imagePlaceholders: boolean): string {
 
 function storyWithoutAuthorNote(story: HTMLElement): HTMLElement {
   const clone = story.cloneNode(true) as HTMLElement;
+  for (const control of literoticaStoryControlBoundaries(clone)) control.remove();
   clone.querySelectorAll('[data-author-note], .author-note, [class*="_author_note_"], [class*="_author-note_"]')
     .forEach((note) => note.remove());
   for (const container of clone.querySelectorAll<HTMLElement>('section, aside, div')) {
@@ -797,10 +800,43 @@ function storyWithoutAuthorNote(story: HTMLElement): HTMLElement {
   return clone;
 }
 
+export function literoticaStoryControlBoundaries(story: HTMLElement): HTMLElement[] {
+  const boundaries = [...story.querySelectorAll<HTMLElement>('a, button, [role="button"]')]
+    .filter((element) => {
+      const label = (element.getAttribute('aria-label') ?? element.getAttribute('title') ?? element.textContent ?? '')
+        .replace(/\s+/gu, ' ')
+        .trim();
+      const href = element instanceof HTMLAnchorElement ? element.getAttribute('href') ?? '' : '';
+      return /^report$/iu.test(label) || /(?:report|problem)/iu.test(href);
+    })
+    .map((control) => compactControlBoundary(control, story));
+  return boundaries.filter((boundary, index) => boundaries.indexOf(boundary) === index);
+}
+
+function compactControlBoundary(control: HTMLElement, story: HTMLElement): HTMLElement {
+  let boundary = control;
+  while (boundary.parentElement && boundary.parentElement !== story) {
+    const parent = boundary.parentElement;
+    const otherContent = [...parent.childNodes].some((node) => node !== boundary && (
+      node.nodeType !== Node.TEXT_NODE || Boolean(node.textContent?.trim())
+    ));
+    if (otherContent) break;
+    boundary = parent;
+  }
+  return boundary;
+}
+
 function sourceSegments(story: HTMLElement): StorySegment[] {
   const segments: StorySegment[] = [];
   for (const child of [...story.childNodes]) appendSegment(child, segments);
   return segments;
+}
+
+export function projectLiteroticaInlinePage(story: HTMLElement): string {
+  return sourceSegments(storyWithoutAuthorNote(story))
+    .map((segment) => segment.kind === 'html' ? segment.html : '')
+    .filter(Boolean)
+    .join('\n');
 }
 
 function appendSegment(node: Node, segments: StorySegment[]): void {

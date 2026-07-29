@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RuntimeMessage } from '../src/messages';
+import { inlineTargetIsConsistent, type InlineTargetStatus } from '../src/inline-editing';
 
 const extraction = vi.hoisted(() => ({
   status: 'eligible' as const,
@@ -52,7 +53,8 @@ const acquisitionMock = vi.hoisted(() => {
   };
 });
 
-vi.mock('../src/literotica/extract', () => ({
+vi.mock('../src/literotica/extract', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/literotica/extract')>(),
   extractLiteroticaPage: vi.fn().mockResolvedValue(extraction),
   acquireLiteroticaSubmission: acquisitionMock.acquire,
   acquireLiteroticaWork: vi.fn()
@@ -159,6 +161,134 @@ describe('Literotica content acquisition lifecycle', () => {
       extraction.reader.currentPage = 1;
       extraction.reader.pageCount = 4;
       extraction.reader.complete = false;
+    }
+  });
+
+  it('keeps the native Report control outside transformed story rendering', async () => {
+    extraction.reader.complete = true;
+    extraction.reader.pageCount = 1;
+    document.body.innerHTML = '<article><div data-story-body><div><p>First page.</p><button type="button" aria-label="Report"><svg></svg><span>REPORT</span></button></div></div></article>';
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { enabled: true };
+      if (message.type === 'restore') return {
+        preferences: { paused: false, notesHidden: false },
+        result: { status: 'none' },
+        presentation: 'Transformed',
+        chapterResultsEnabled: true,
+        chapterResults: [{
+          workId: extraction.workId,
+          chapterId: '7001',
+          sourceFingerprint: extraction.fingerprint,
+          transformedHtml: '<p>Changed ending.</p>',
+          instruction: 'Change the ending.',
+          guardrails: { length: { aiChoice: true, minPercent: 90, maxPercent: 110 }, dialogue: 'preserve-meaning', strict: true },
+          provider: 'Test',
+          model: 'test',
+          createdAt: '2026-07-29T00:00:00.000Z',
+          adherence: 'not-checked'
+        }]
+      };
+      return undefined;
+    });
+
+    try {
+      await contentScript.main?.(contentContext as never);
+      expect(document.querySelector('[data-story-body]')?.textContent).toContain('Changed ending.');
+      expect(document.querySelector<HTMLButtonElement>('[data-story-body] button[aria-label="Report"]')).not.toBeNull();
+      expect(document.querySelector('[data-story-body]')?.textContent?.match(/REPORT/gu)).toHaveLength(1);
+    } finally {
+      extraction.reader.complete = false;
+      extraction.reader.pageCount = 4;
+    }
+  });
+
+  it('maps highlighted legacy formatting through the canonical Literotica source', async () => {
+    const originalChapter = structuredClone(extraction.chapters[0]!);
+    const originalModelText = extraction.modelText;
+    const originalSourceText = extraction.sourceText;
+    const originalSegments = structuredClone(extraction.segments);
+    extraction.reader.complete = true;
+    extraction.sourceText = 'Before chosen words after.';
+    extraction.modelText = 'Before chosen words after.';
+    extraction.segments = [{ kind: 'html', html: '<p>Before <b><i>chosen words</i></b> after.</p>' }];
+    extraction.chapters[0] = {
+      ...extraction.chapters[0]!,
+      sourceText: extraction.sourceText,
+      modelText: extraction.modelText,
+      segments: structuredClone(extraction.segments)
+    };
+    document.querySelector('[data-story-body]')!.innerHTML = '<p>Before <b><i>chosen words</i></b> after.</p>';
+
+    try {
+      await contentScript.main?.(contentContext as never);
+      const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+        ((message: RuntimeMessage) => unknown) | undefined;
+      const text = document.querySelector('[data-story-body] i')!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 12);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      await expect(listener?.({ type: 'get-inline-selection' })).resolves.toMatchObject({
+        status: 'eligible',
+        target: {
+          chapterId: '7001',
+          selectedText: 'chosen words',
+          baseHtml: '<p>Before <strong><em>chosen words</em></strong> after.</p>'
+        }
+      });
+    } finally {
+      extraction.reader.complete = false;
+      extraction.sourceText = originalSourceText;
+      extraction.modelText = originalModelText;
+      extraction.segments = originalSegments;
+      extraction.chapters[0] = originalChapter;
+    }
+  });
+
+  it('maps a Current reader page-two selection through acquired native boundaries and site block wrappers', async () => {
+    const originalExtraction = structuredClone(extraction);
+    extraction.reader.currentPage = 2;
+    extraction.reader.pageCount = 2;
+    extraction.reader.complete = true;
+    extraction.sourceText = 'First native page.\nSecond native page chosen words.';
+    extraction.modelText = 'First native page.\n[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]\nSecond native page chosen words.';
+    extraction.segments = [
+      { kind: 'html', html: '<p>First native page.</p>' },
+      { kind: 'html', html: '[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]' },
+      { kind: 'html', html: '<p>Second native page chosen words.</p>' }
+    ];
+    extraction.chapters[0] = {
+      ...extraction.chapters[0]!,
+      sourceText: extraction.sourceText,
+      modelText: extraction.modelText,
+      segments: structuredClone(extraction.segments)
+    };
+    document.querySelector('[data-story-body]')!.innerHTML = '<div><div>Second native page <span class="site-emphasis">chosen words</span>.</div></div>';
+
+    try {
+      await contentScript.main?.(contentContext as never);
+      const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+        ((message: RuntimeMessage) => unknown) | undefined;
+      const text = document.querySelector('[data-story-body] .site-emphasis')!.firstChild as Text;
+      const range = document.createRange();
+      range.setStart(text, 0);
+      range.setEnd(text, 12);
+      const selection = document.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      const result = await listener?.({ type: 'get-inline-selection' }) as InlineTargetStatus | undefined;
+      expect(result, JSON.stringify(result)).toMatchObject({
+        status: 'eligible',
+        target: { selectedText: 'chosen words', baseKind: 'source' }
+      });
+      if (!result || result.status !== 'eligible') return;
+      expect(inlineTargetIsConsistent(result.target)).toBe(true);
+    } finally {
+      Object.assign(extraction, originalExtraction);
     }
   });
 });

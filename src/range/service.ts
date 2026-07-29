@@ -340,7 +340,7 @@ export function recordChapterFailure(
 ): RangeJob {
   return {
     ...job,
-    status: 'paused',
+    status: 'failed',
     phase: 'transforming',
     chapterStates: {
       ...job.chapterStates,

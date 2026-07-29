@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  INLINE_COMPLETE_RESULT,
   INLINE_DELETE_RESULT,
   applyInlineReplacement,
   captureInlineSelection,
+  completedInlineReplacement,
   inlineTargetIsConsistent,
+  partialInlineReplacement,
   type InlineSelectionSurface
 } from '../src/inline-editing';
+import { literoticaPageBreak, literoticaPages } from '../src/literotica/pagination';
+import { transformationSourceText } from '../src/range/sectioning';
 
 function selectText(root: HTMLElement, node: Text, start: number, end: number): Selection {
   const range = document.createRange();
@@ -29,6 +34,15 @@ function surface(root: HTMLElement, baseHtml = root.innerHTML, otherPages: strin
 }
 
 describe('Inline editing', () => {
+  it('requires and removes a final completion marker while keeping protocol text out of partial output', () => {
+    expect(completedInlineReplacement(`<p>Complete scene.</p>${INLINE_COMPLETE_RESULT}`)).toBe('<p>Complete scene.</p>');
+    expect(completedInlineReplacement('<p>Unfinished scene.</p>')).toBeUndefined();
+    expect(completedInlineReplacement(`${INLINE_COMPLETE_RESULT}<p>Trailing output.</p>`)).toBeUndefined();
+    expect(completedInlineReplacement(`${INLINE_COMPLETE_RESULT}${INLINE_COMPLETE_RESULT}`)).toBeUndefined();
+    expect(completedInlineReplacement(INLINE_DELETE_RESULT)).toBe(INLINE_DELETE_RESULT);
+    expect(partialInlineReplacement(`<p>Streaming.</p>${INLINE_COMPLETE_RESULT}`)).toBe('<p>Streaming.</p>');
+    expect(partialInlineReplacement('<p>Streaming.</p>[[CANONSHIFTER_INLI')).toBe('<p>Streaming.</p>');
+  });
   it('maps the selected occurrence rather than searching repeated prose', () => {
     document.body.innerHTML = '<article><p>same words first</p><p>same words second</p></article>';
     const root = document.querySelector('article')!;
@@ -143,6 +157,51 @@ describe('Inline editing', () => {
     }
   });
 
+  it.each([
+    ['FanFiction.net desktop', '<p>Before <b>chosen words</b> after.</p>', '<p>Before <strong>chosen words</strong> after.</p>'],
+    ['FanFiction.net mobile', '<div>Before <i>chosen words</i> after.</div>', '<div>Before <em>chosen words</em> after.</div>'],
+    ['Literotica Classic', '<p>Before <b><i>chosen words</i></b> after.</p>', '<p>Before <strong><em>chosen words</em></strong> after.</p>']
+  ])('maps supported %s legacy formatting to the canonical provider source', (_site, liveHtml, canonicalBase) => {
+    document.body.innerHTML = `<article>${liveHtml}</article>`;
+    const root = document.querySelector('article')!;
+    const text = [...root.querySelectorAll('*')].flatMap((element) => [...element.childNodes])
+      .find((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.includes('chosen words')) as Text;
+
+    const captured = captureInlineSelection(selectText(root, text, 0, 12), [surface(root, canonicalBase)]);
+
+    expect(captured.status).toBe('eligible');
+    if (captured.status !== 'eligible') return;
+    expect(inlineTargetIsConsistent(captured.target)).toBe(true);
+    expect(applyInlineReplacement(captured.target, '<em>replacement</em>')).toMatchObject({
+      ok: true,
+      html: expect.stringContaining('<em>replacement</em>')
+    });
+  });
+
+  it('ignores site attributes and non-story script nodes removed by source extraction', () => {
+    document.body.innerHTML = '<article><p class="current-page" data-page="2">Before <span style="color:red">chosen words</span> after.</p><script>window.dynamicStoryUi = true</script></article>';
+    const root = document.querySelector('article')!;
+    const text = root.querySelector('span')!.firstChild as Text;
+
+    const captured = captureInlineSelection(
+      selectText(root, text, 0, 12),
+      [surface(root, '<p>Before <span>chosen words</span> after.</p>')]
+    );
+
+    expect(captured.status).toBe('eligible');
+  });
+
+  it('still rejects a real visible story mutation after extraction', () => {
+    document.body.innerHTML = '<article><p>Before changed words after.</p></article>';
+    const root = document.querySelector('article')!;
+    const text = root.querySelector('p')!.firstChild as Text;
+
+    expect(captureInlineSelection(selectText(root, text, 7, 20), [surface(root, '<p>Before original words after.</p>')])).toEqual({
+      status: 'ineligible',
+      reason: 'The visible story structure changed. Reselect the text and try again.'
+    });
+  });
+
   it('maps a Literotica page-two selection into the complete submission', () => {
     document.body.innerHTML = '<article><p>Second page chosen words.</p></article>';
     const root = document.querySelector('article')!;
@@ -155,5 +214,23 @@ describe('Inline editing', () => {
       status: 'eligible',
       target: { baseHtml: '<p>First page.</p><p>Second page chosen words.</p>', selectedText: 'chosen words' }
     });
+  });
+
+  it('keeps a paginated Literotica target canonical across source-marker separators', () => {
+    document.body.innerHTML = '<article><p>First page selected words.</p></article>';
+    const root = document.querySelector('article')!;
+    const text = root.querySelector('p')!.firstChild as Text;
+    const pages = literoticaPages(transformationSourceText('', [
+      { kind: 'html', html: '<p>First page selected words.</p>' },
+      { kind: 'html', html: literoticaPageBreak(2) },
+      { kind: 'html', html: '<p>Second page.</p>' }
+    ]));
+
+    const captured = captureInlineSelection(selectText(root, text, 11, 25), [surface(root, root.innerHTML, pages, 1)]);
+
+    expect(captured.status).toBe('eligible');
+    if (captured.status !== 'eligible') return;
+    expect(captured.target.selectedText).toBe('selected words');
+    expect(inlineTargetIsConsistent(captured.target)).toBe(true);
   });
 });

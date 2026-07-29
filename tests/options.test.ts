@@ -31,7 +31,7 @@ describe('settings security controls', () => {
     const wrapper = mount(App);
     await flushPromises();
 
-    expect(wrapper.text()).toContain('selected chapters and causal prior chapters');
+    expect(wrapper.text()).toContain('earlier chapters for context');
     expect(wrapper.text()).toContain('1.50 KiB');
     expect(wrapper.text()).toContain('Work 12345');
     await wrapper.get('[data-testid="delete-story-work-12345"]').trigger('click');
@@ -113,7 +113,7 @@ describe('settings security controls', () => {
     await wrapper.get('[data-testid="disable-fanfiction-net-mobile"]').trigger('click');
     await flushPromises();
 
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('active m.fanfiction.net request'));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('This stops its current request'));
     expect(browserMock.runtime.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({
       type: 'revoke-source-access',
       pageFamilyId: 'fanfiction-net-mobile'
@@ -236,7 +236,7 @@ describe('settings security controls', () => {
 
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({ type: 'clear-provider-credential' });
     expect(wrapper.get<HTMLInputElement>('input[type="password"]').element.value).toBe('');
-    expect(wrapper.text()).toContain('Provider credential cleared');
+    expect(wrapper.text()).toContain('API key cleared.');
   });
 
   it('saves provider settings without testing the connection', async () => {
@@ -358,7 +358,7 @@ describe('settings security controls', () => {
       type: 'save-provider',
       provider: expect.objectContaining({ pricing: expect.objectContaining({ inputPerMillion: 1, outputPerMillion: 2 }) })
     }));
-    expect(wrapper.text()).toContain('Provider settings saved locally. No connection test was made.');
+    expect(wrapper.text()).toContain('Saved.');
   });
 
   it('previews a validated older backup and warns before replacing User presets', async () => {

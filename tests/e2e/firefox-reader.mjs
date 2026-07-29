@@ -13,8 +13,19 @@ const extensionArchive = resolve(process.env.CANONSHIFTER_EXTENSION_ARCHIVE ?? '
 const axeSource = await readFile('node_modules/axe-core/axe.min.js', 'utf8');
 let multiWorkRemoved = false;
 
+class Ao3InlineOnlyComplete extends Error {}
+
 console.log('Firefox reader E2E: starting local fixture');
 const server = createServer((request, response) => {
+  if (request.url?.startsWith('/works/24680')) {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(`<!doctype html><html lang="en"><head><title>Official-template fixture</title></head><body><main><h1>Official-template fixture</h1><div id="workskin"><div id="chapters"><div class="chapter"><div class="chapter preface group"><h2 class="title">Chapter One</h2></div><div class="userstuff module" role="article">
+      <h3 class="landmark heading" id="work">Chapter Text</h3>
+      <p>Morning light filled the room, and Jessica looked away.</p>
+      <p>Nothing had changed, though everything felt different.</p>
+    </div></div></div></div></main></body></html>`);
+    return;
+  }
   if (request.url?.startsWith('/works/54321')) {
     if (request.url.includes('removed=1')) multiWorkRemoved = true;
     response.writeHead(200, { 'content-type': 'text/html' });
@@ -68,7 +79,9 @@ const server = createServer((request, response) => {
       }
       if (messages.includes('Return only the replacement')) {
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: '<strong>Inline revised sentence.</strong>' } }] })}\n\ndata: [DONE]\n\n`);
+        const finishReason = messages.includes('INLINE_LENGTH_COMPLETE') ? 'length' : 'stop';
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '<strong>Inline revised sentence.</strong>[[CANONSHIFTER_INLINE_COMPLETE]]' } }] })}\n\n`);
+        setTimeout(() => response.end(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`), finishReason === 'length' ? 8_000 : 0);
         return;
       }
       const content = parsed.max_tokens === 1
@@ -135,9 +148,9 @@ try {
   await baseUrlInput.sendKeys(providerUrl);
   await driver.findElement(By.css('input[list="models"]')).sendKeys('fixture-model');
   await driver.findElement(By.css('[data-testid="save-provider"]')).click();
-  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Provider settings saved locally'), 10_000);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Saved.'), 10_000);
   await driver.findElement(By.css('[data-testid="test-provider"]')).click();
-  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Connection successful'), 10_000);
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Connection works.'), 10_000);
   await assertAccessible(driver, 'options page');
 
   const presetInput = {
@@ -171,6 +184,71 @@ try {
   assert.equal(await driver.findElement(By.css('[data-testid="preset-name"]')).getAttribute('value'), 'E2E copied preset');
   assert.equal(await driver.findElement(By.css('[data-testid="preset-instruction"]')).getAttribute('value'), presetInput.instruction);
   await assertAccessible(driver, 'Preset library');
+  await driver.close();
+  await driver.switchTo().window(optionsHandle);
+
+  await driver.switchTo().newWindow('tab');
+  const officialTemplateHandle = await driver.getWindowHandle();
+  const officialTemplateUrl = `http://127.0.0.1:${port}/works/24680`;
+  await driver.get(officialTemplateUrl);
+  await driver.wait(until.elementLocated(By.css('#canonshifter-indicator')), 10_000);
+  await driver.executeScript(() => {
+    const paragraphs = document.querySelectorAll('#chapters [role="article"] p');
+    const first = paragraphs[0]?.firstChild;
+    const second = paragraphs[1]?.firstChild;
+    if (!first || !second) throw new Error('AO3 official-template Inline fixture text is missing.');
+    const range = document.createRange();
+    range.setStart(first, first.textContent.indexOf('Jessica'));
+    range.setEnd(second, second.textContent.indexOf('different') + 'different'.length);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await driver.switchTo().window(optionsHandle);
+  stage = 'AO3 official-template multi-block Source Inline selection';
+  const officialTemplateTabId = await tabIdForUrl(driver, officialTemplateUrl);
+  const sourceInline = await contentMessage(driver, officialTemplateTabId, { type: 'get-inline-selection' });
+  assert.equal(sourceInline.status, 'eligible', JSON.stringify(sourceInline));
+  assert.equal(sourceInline.target.selectedText.replace(/\s+/gu, ' ').trim(), 'Jessica looked away. Nothing had changed, though everything felt different');
+  if (process.env.CANONSHIFTER_AO3_INLINE_ONLY === '1') {
+    await driver.switchTo().window(officialTemplateHandle);
+    await driver.executeScript(() => {
+      const node = document.querySelector('#chapters [role="article"] p')?.firstChild;
+      if (!node) throw new Error('AO3 Inline output-limit fixture text is missing.');
+      const selected = 'Jessica looked away.';
+      const start = node.textContent.indexOf(selected);
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + selected.length);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    });
+    await driver.switchTo().window(optionsHandle);
+    const lengthTarget = await contentMessage(driver, officialTemplateTabId, { type: 'get-inline-selection' });
+    assert.equal(lengthTarget.status, 'eligible', JSON.stringify(lengthTarget));
+    assert.equal(lengthTarget.target.selectedText, 'Jessica looked away.');
+    const inlinePopup = await openBackgroundPopup(driver, officialTemplateTabId);
+    await driver.switchTo().window(inlinePopup);
+    const inlineInstruction = await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
+    await driver.wait(until.elementIsEnabled(inlineInstruction), 10_000);
+    await inlineInstruction.sendKeys('INLINE_LENGTH_COMPLETE: Rewrite only the selected passage.');
+    await driver.findElement(By.css('[data-testid="inline-editing-mode"]')).click();
+    await driver.wait(until.elementTextContains(driver.findElement(By.css('[data-testid="inline-edit-controls"]')), 'Selected'), 10_000);
+    await driver.findElement(By.css('[data-testid="generate"]')).click();
+
+    await driver.switchTo().window(officialTemplateHandle);
+    stage = 'AO3 complete Inline replacement reported with provider length finish';
+    await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Inline revised sentence.'), 10_000);
+    assert.doesNotMatch(await driver.findElement(By.css('#chapters .userstuff')).getText(), /CANONSHIFTER_INLINE_COMPLETE/u);
+    await driver.wait(async () => (await indicatorText(driver)).includes('Transformed'), 20_000);
+    const retainedText = await driver.findElement(By.css('#chapters .userstuff')).getText();
+    assert.match(retainedText, /Inline revised sentence\./u);
+    assert.doesNotMatch(retainedText, /Jessica looked away/u);
+    assert.doesNotMatch(retainedText, /CANONSHIFTER_INLINE_COMPLETE/u);
+    throw new Ao3InlineOnlyComplete();
+  }
+  await driver.switchTo().window(officialTemplateHandle);
   await driver.close();
   await driver.switchTo().window(optionsHandle);
 
@@ -530,16 +608,20 @@ try {
   assert.match(denied.error, /permission was revoked/u);
   console.log('Firefox reader E2E: passed');
 } catch (error) {
-  console.error(`Firefox reader E2E: failed during ${stage}`, error);
-  if (driver) {
-    console.error('Firefox reader E2E: failure URL', await driver.getCurrentUrl().catch(() => 'unavailable'));
-    const statuses = await driver.findElements(By.css('[role="status"]')).catch(() => []);
-    console.error('Firefox reader E2E: status text', await Promise.all(statuses.map((status) => status.getText())).catch(() => []));
-    console.error('Firefox reader E2E: page text', await driver.findElement(By.css('body')).getText().catch(() => 'unavailable'));
-    const buttons = await driver.findElements(By.css('button')).catch(() => []);
-    console.error('Firefox reader E2E: buttons', await Promise.all(buttons.map(async (button) => ({ text: await button.getText(), disabled: await button.getAttribute('disabled') }))).catch(() => []));
+  if (error instanceof Ao3InlineOnlyComplete) {
+    console.log('Firefox AO3 Inline E2E: passed');
+  } else {
+    console.error(`Firefox reader E2E: failed during ${stage}`, error);
+    if (driver) {
+      console.error('Firefox reader E2E: failure URL', await driver.getCurrentUrl().catch(() => 'unavailable'));
+      const statuses = await driver.findElements(By.css('[role="status"]')).catch(() => []);
+      console.error('Firefox reader E2E: status text', await Promise.all(statuses.map((status) => status.getText())).catch(() => []));
+      console.error('Firefox reader E2E: page text', await driver.findElement(By.css('body')).getText().catch(() => 'unavailable'));
+      const buttons = await driver.findElements(By.css('button')).catch(() => []);
+      console.error('Firefox reader E2E: buttons', await Promise.all(buttons.map(async (button) => ({ text: await button.getText(), disabled: await button.getAttribute('disabled') }))).catch(() => []));
+    }
+    process.exitCode = 1;
   }
-  process.exitCode = 1;
 } finally {
   if (driver) await withTimeout(driver.quit(), 5_000, 'close Firefox').catch((error) => console.error('Firefox reader E2E: cleanup failed', error));
   await close(server);

@@ -33,14 +33,20 @@ const definitions = {
   'fanfiction-net-desktop': {
     sourceId: 'fanfiction-net',
     id: 'canonshifter:fanfiction-net-desktop',
-    matches: ['https://www.fanfiction.net/s/*'],
+    matches: [
+      'https://www.fanfiction.net/s/*',
+      ...(__CANONSHIFTER_E2E__ ? ['http://127.0.0.1/fanfiction-net-desktop/s/*'] : [])
+    ],
     origins: ['https://www.fanfiction.net/*'],
     files: ['content-scripts/fanfiction-net.js']
   },
   'fanfiction-net-mobile': {
     sourceId: 'fanfiction-net',
     id: 'canonshifter:fanfiction-net-mobile',
-    matches: ['https://m.fanfiction.net/s/*'],
+    matches: [
+      'https://m.fanfiction.net/s/*',
+      ...(__CANONSHIFTER_E2E__ ? ['http://127.0.0.1/fanfiction-net-mobile/s/*'] : [])
+    ],
     origins: ['https://m.fanfiction.net/*'],
     files: ['content-scripts/fanfiction-net-mobile.js']
   },

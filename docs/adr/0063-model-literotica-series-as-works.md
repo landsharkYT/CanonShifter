@@ -1,3 +1,40 @@
-# Model Literotica Series as Works
+# Treat a Literotica series as one work
 
-CanonShifter will treat an explicit Literotica Series as one Work and each ordered standard English `/s/` story submission in that Series as a Chapter; a standalone submission is a one-Chapter Work, and a submission's internal reading pages are merged within that Chapter. Quick generation therefore acquires and transforms the complete validated submission rather than the currently displayed reading page, because source pagination may divide scenes and event sequences arbitrarily; Transformed presentation shows the complete submission, while Source restores Literotica's pagination. Word-count comparison likewise uses CanonShifter's computed total across every validated reading page against the complete transformed Chapter, never the current native page or Literotica's displayed statistic, and a dedicated tooltip discloses that scope. Reader controls use concise, dedicated tooltips to explain complete-submission acquisition, generation scope, and likely charge consequence before generation. Series Works and submission Chapters use Literotica's stable internal site identities; titles, URL slugs, and displayed part numbers are mutable presentation, and a page without verifiable stable identity fails closed. Only Literotica's declared Series membership and ordering may combine submissions: shared authorship, multipart-looking titles, descriptions, and prose links never imply a Series. An ordered part that cannot be validated or acquired remains visible and unrenumbered as **Unavailable**: Quick continues on other validated submissions, but Range selection and continuity context cannot cross the gap, and preflight rejects a crossing selection before any provider request. Retained lineage for a now-missing part remains available as history but never substitutes for current Source. Ordinary inline formatting and images inside a validated `/s/` body remain fixed story structure, but image/comic and interactive publication routes are excluded because they require different content and transformation models. When provider context includes story details, they remain submission-scoped: the target submission's category, ordered free-form tags, and explicitly declared language may be supplied, while Series-wide unions and engagement statistics are excluded. A structurally labeled Author's Note is preserved unchanged as that Chapter's beginning note, stays outside provider story input, and remains visible beside transformed presentation and in exports; if either Page family cannot prove the boundary, CanonShifter leaves the text in the Story body rather than removing it heuristically. This supports continuity-aware Range and entire-work workflows across the publication unit readers experience as one long story. When a formerly standalone submission later joins a Series, CanonShifter adopts its existing lineage into the matching Series chapter only when stable submission identity and current source fingerprint match exactly and the destination has no conflicting lineage; otherwise the standalone lineage remains separately retained and the conflict is surfaced rather than guessed through titles or ordering.
+## Context
+
+Literotica publishes a series as separate submissions. A submission may also be split across several reading pages. Those two boundaries serve different purposes and should not both become CanonShifter chapters.
+
+## Decision
+
+- A verified Literotica series is one CanonShifter Work.
+- Each submission in that series is one Chapter.
+- A standalone submission is a one-Chapter Work.
+- Reading pages are presentation boundaries inside a Chapter.
+- Quick generation reads and transforms the complete submission.
+- Source view keeps Literotica's native pagination. Transformed view paginates the completed result locally.
+- Word counts compare the complete source submission with the complete transformed Chapter.
+
+Series and submission identities come from stable Literotica identifiers. Titles, URL slugs, displayed part numbers, shared authorship, and prose links do not establish series membership.
+
+## Missing submissions
+
+An expected submission that cannot be read remains visible as **Unavailable**. Readers may still use Quick generation on other submissions, but a Range selection cannot cross the gap. Saved history for the missing submission remains available and does not replace current Source text.
+
+## Story structure
+
+Ordinary inline formatting and story images remain part of the submission. Image/comic and interactive routes are unsupported because they need different extraction and transformation rules.
+
+A clearly labeled author's note stays outside provider story input and remains visible in transformed reading and exports. If CanonShifter cannot identify the note boundary safely, it leaves the text in the Story body.
+
+Story details are submission-specific. A request may include that submission's category, ordered tags, and declared language. It does not include series-wide tag unions or engagement statistics.
+
+## Existing saved history
+
+When a standalone submission later joins a series, CanonShifter moves its saved history to the matching series Chapter only when the stable submission identity and current source fingerprint match and the destination has no conflicting history. Otherwise, it keeps the standalone history separate and reports the conflict.
+
+## Consequences
+
+- A complete submission is the unit sent for Quick generation.
+- A transformed Chapter may have more or fewer reading pages than Source.
+- Range continuity follows series order and stops at unavailable submissions.
+- Native reading pages never become Chapter identities.

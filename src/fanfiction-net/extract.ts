@@ -7,7 +7,7 @@ import type { TagContext } from '../tag-context';
 export const FANFICTION_NET_SOURCE_ID = 'fanfiction-net' as const;
 export const FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID = 'fanfiction-net-desktop' as const;
 export const FANFICTION_NET_MOBILE_PAGE_FAMILY_ID = 'fanfiction-net-mobile' as const;
-type FanFictionPageFamilyId =
+export type FanFictionPageFamilyId =
   | typeof FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID
   | typeof FANFICTION_NET_MOBILE_PAGE_FAMILY_ID;
 
@@ -182,12 +182,14 @@ export async function acquireFanFictionWork(
   };
 }
 
-export async function extractFanFictionPage(document: Document, pageUrl: string): Promise<FanFictionExtraction> {
-  const identity = identityFromUrl(pageUrl);
+export async function extractFanFictionPage(
+  document: Document,
+  pageUrl: string,
+  loopbackFixturePageFamilyId?: FanFictionPageFamilyId
+): Promise<FanFictionExtraction> {
+  const identity = identityFromUrl(pageUrl, loopbackFixturePageFamilyId);
   if (!identity) return { status: 'ineligible', reason: 'not-fanfiction-story' };
-  const story = identity.pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
-    ? document.querySelector<HTMLElement>('#storytext, #storytextp, #storycontent, .storycontent')
-    : document.querySelector<HTMLElement>('#storytext');
+  const story = fanFictionStoryElement(document, identity.pageFamilyId);
   if (!story || isGatePage(document)) return { status: 'ineligible', reason: 'missing-story-body' };
   const metadata = storyMetadata(document, identity.pageFamilyId, identity.nativeWorkId);
   if (!metadata && identity.pageFamilyId === FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID) {
@@ -254,6 +256,20 @@ export async function extractFanFictionPage(document: Document, pageUrl: string)
     ...(tagContext ? { tagContext } : {}),
     inventory
   };
+}
+
+export function fanFictionStoryElement(
+  root: ParentNode,
+  pageFamilyId: FanFictionPageFamilyId
+): HTMLElement | null {
+  const selectors = pageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+    ? ['#storytext', '#storytextp', '#storycontent', '.storycontent']
+    : ['#storytext'];
+  for (const selector of selectors) {
+    const story = root.querySelector<HTMLElement>(selector);
+    if (story) return story;
+  }
+  return null;
 }
 
 async function fetchChapterResponse(
@@ -346,22 +362,33 @@ function sameInventory(left: FanFictionInventory, right: FanFictionInventory): b
     && left.chapters.every((chapter, index) => chapter.ordinal === right.chapters[index]?.ordinal);
 }
 
-function identityFromUrl(value: string): {
+function identityFromUrl(value: string, loopbackFixturePageFamilyId?: FanFictionPageFamilyId): {
   nativeWorkId: string;
   chapterOrdinal: number;
   pageFamilyId: FanFictionPageFamilyId;
 } | undefined {
   try {
     const url = new URL(value);
-    if (url.protocol !== 'https:' || !['www.fanfiction.net', 'm.fanfiction.net'].includes(url.hostname)) return undefined;
-    const match = /^\/s\/([1-9]\d{0,31})\/([1-9]\d{0,8})(?:\/|$)/u.exec(url.pathname);
+    const realPageFamilyId = url.protocol === 'https:' && url.hostname === 'www.fanfiction.net'
+      ? FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID
+      : url.protocol === 'https:' && url.hostname === 'm.fanfiction.net'
+        ? FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+        : undefined;
+    const fixturePrefix = loopbackFixturePageFamilyId === FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
+      ? '/fanfiction-net-mobile'
+      : '/fanfiction-net-desktop';
+    const isAllowedFixture = Boolean(loopbackFixturePageFamilyId)
+      && url.protocol === 'http:'
+      && url.hostname === '127.0.0.1'
+      && url.pathname.startsWith(`${fixturePrefix}/s/`);
+    if (!realPageFamilyId && !isAllowedFixture) return undefined;
+    const storyPath = isAllowedFixture ? url.pathname.slice(fixturePrefix.length) : url.pathname;
+    const match = /^\/s\/([1-9]\d{0,31})\/([1-9]\d{0,8})(?:\/|$)/u.exec(storyPath);
     if (!match) return undefined;
     return {
       nativeWorkId: match[1]!,
       chapterOrdinal: Number(match[2]),
-      pageFamilyId: url.hostname === 'm.fanfiction.net'
-        ? FANFICTION_NET_MOBILE_PAGE_FAMILY_ID
-        : FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID
+      pageFamilyId: realPageFamilyId ?? loopbackFixturePageFamilyId!
     };
   } catch {
     return undefined;

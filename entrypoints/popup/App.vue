@@ -35,6 +35,7 @@ import {
 } from '../../src/instruction-improvement';
 import { literoticaPageBreaks, withoutLiteroticaPageBreaks } from '../../src/literotica/pagination';
 import { inlineContext, type InlineEditTarget, type InlineInsertionLength, type InlineTargetStatus } from '../../src/inline-editing';
+import { estimateInlineTransformationCharge, planInlineTransformation } from '../../src/inline-plan';
 
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
@@ -174,7 +175,25 @@ const providerOutputLimitDisclosure = computed(() => {
   if (!provider || maximum === undefined || provider.maxOutputTokens === undefined || maximum >= provider.maxOutputTokens) return undefined;
   return `Effective route limit: ${maximum.toLocaleString()} output tokens (provider catalog: ${provider.maxOutputTokens.toLocaleString()}). Longer chapters use sectioned generation.`;
 });
-const budget = computed(() => extracted.value && providerSummary.value?.provider
+const inlinePlan = computed(() => {
+  const extraction = extracted.value;
+  const provider = providerSummary.value?.provider;
+  const target = inlineTargetStatus.value?.status === 'eligible' ? inlineTargetStatus.value.target : undefined;
+  if (!inlineMode.value || !extraction || !provider || !target) return undefined;
+  try {
+    return planInlineTransformation({
+      target,
+      instruction: instruction.value,
+      model: provider.model,
+      includeUsage: isNanoGptEndpoint(provider.baseUrl),
+      contextLimit: effectiveContextCapacity(provider.contextProfile, provider.contextLimit),
+      maximumOutputTokens: providerMaximumOutputTokens.value,
+      guardrails: selectedGuardrails(),
+      sourceId: extraction.sourceId
+    });
+  } catch { return undefined; }
+});
+const budget = computed(() => inlinePlan.value?.initial ?? (extracted.value && providerSummary.value?.provider
   ? estimateTransformationBudget({
       instruction: instruction.value,
       sourceText: generationBaseText.value,
@@ -186,7 +205,7 @@ const budget = computed(() => extracted.value && providerSummary.value?.provider
       tagContext: includeTagContext.value ? extracted.value.tagContext : undefined,
       sourceId: extracted.value.sourceId
     })
-  : undefined);
+  : undefined));
 const sectionPlan = computed(() => {
   const extraction = extracted.value;
   const provider = providerSummary.value?.provider;
@@ -217,6 +236,7 @@ const estimate = computed(() => budget.value?.inputTokens ?? (extracted.value ? 
 const maximumCost = computed(() => {
   const pricing = providerSummary.value?.pricingKnown ? providerSummary.value.provider?.pricing : undefined;
   if (!pricing || !budget.value) return undefined;
+  if (inlinePlan.value) return estimateInlineTransformationCharge(inlinePlan.value, pricing).maximum * 1.05;
   const plan = sectionPlan.value;
   const maximumOutput = providerMaximumOutputTokens.value;
   const outputReserve = plan && maximumOutput !== undefined
@@ -406,7 +426,7 @@ onMounted(async () => {
       }).catch(() => ({ granted: false })) as { granted: boolean };
       canEnableLiterotica.value = !access.granted;
       error.value = access.granted
-        ? 'CanonShifter is not connected to this Literotica story. Reopen the page and try again.'
+        ? 'CanonShifter lost its connection to this Literotica story. Reopen the page and try again.'
         : 'Enable Literotica to let CanonShifter read complete English submissions in the Current and Classic readers.';
       return;
     }
@@ -427,13 +447,13 @@ onMounted(async () => {
       }).catch(() => ({ granted: false })) as { granted: boolean };
       canEnableFanFictionNet.value = !access.granted;
       error.value = access.granted
-        ? `CanonShifter is not connected to this ${fanFictionPageFamily.value.hostname} tab. Reopen the page and try again.`
+        ? `CanonShifter lost its connection to this ${fanFictionPageFamily.value.hostname} tab. Reopen the page and try again.`
         : `Enable ${fanFictionPageFamily.value.hostname} to let CanonShifter read and transform stories on this site.`;
       return;
     }
     canReloadAo3.value = Boolean(tab.url?.startsWith('https://archiveofourown.org/works/'));
     error.value = canReloadAo3.value
-      ? 'CanonShifter is not connected to this tab. Reload the AO3 page to activate it.'
+      ? 'CanonShifter lost its connection to this tab. Reload the AO3 page to reconnect it.'
       : 'Open a publicly accessible, single-chapter AO3 work to use CanonShifter.';
   }
 });
@@ -547,7 +567,7 @@ async function reloadAo3Page(): Promise<void> {
     error.value = '';
   } catch {
     canReloadAo3.value = true;
-    error.value = 'CanonShifter still could not connect after reloading. Reload the extension from about:debugging, then try again.';
+    error.value = 'CanonShifter is still disconnected. Reload the extension from about:debugging, then try again.';
   }
 }
 
@@ -586,7 +606,7 @@ async function enableFanFictionNet(): Promise<void> {
     await refreshProviderSummary();
     error.value = '';
   } catch {
-    error.value = `${family.hostname} access was granted, but CanonShifter could not read this page. Reopen the page and try again.`;
+    error.value = `Access is enabled, but CanonShifter cannot read this ${family.hostname} page. Reopen it and try again.`;
   }
 }
 
@@ -628,7 +648,7 @@ async function enableLiterotica(): Promise<void> {
     error.value = '';
   } catch {
     connectingToReader.value = false;
-    error.value = 'Literotica access was granted, but CanonShifter could not read this story. Reopen the story and try again.';
+    error.value = 'Access is enabled, but CanonShifter cannot read this Literotica story. Reopen it and try again.';
   }
 }
 
@@ -664,19 +684,19 @@ async function generate(): Promise<void> {
       baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
       baselineHtml: page.value.displayHtml
     }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession } | undefined;
-    if (!result) throw new Error('CanonShifter received no response from the background process. Reopen the popup and try again.');
+    if (!result) throw new Error('CanonShifter lost its background connection. Reopen the popup and try again.');
     if (!result.ok) {
       error.value = result.error ?? 'Transformation failed.';
       otherActive.value = result.active;
     } else if (!result.session) {
-      error.value = 'CanonShifter could not start a generation session. Reopen the popup and try again.';
+      error.value = 'Generation did not start. Reopen the popup and try again.';
     } else {
       session.value = result.session;
       includeTagContext.value = result.session.includeTagContext === true;
       if (inlineMode.value) inlineTargetStatus.value = { status: 'missing', reason: 'This selection is frozen for generation. Highlight another passage after it finishes.' };
     }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter lost its background connection. Reopen the popup and try again.';
   } finally {
     startingGeneration.value = false;
   }
@@ -826,7 +846,7 @@ async function startInstructionImprovement(): Promise<void> {
     }
     setInstructionImprovement(result.improvement);
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
+    error.value = cause instanceof Error ? cause.message : 'CanonShifter lost its background connection. Reopen the popup and try again.';
   } finally {
     useImprovementTargetContext.value = false;
     startingImprovement.value = false;
@@ -1204,7 +1224,7 @@ function usageText(usage: TokenUsage): string {
       <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
       <fieldset class="inline-edit-controls" data-testid="inline-edit-controls">
         <legend title="Restrict this transformation to one exact selection in the visible story while saving the result as a complete chapter version.">Inline editing</legend>
-        <label class="inline-control" title="Generation is allowed only after one continuous passage—or whitespace insertion anchor—is highlighted inside a single visible story chapter.">
+        <label class="inline-control" title="Highlight one continuous passage in the visible story. Highlight a space to insert text at that position.">
           <input v-model="inlineMode" data-testid="inline-editing-mode" type="checkbox" :disabled="controlsLocked" @change="toggleInlineMode">
           Inline editing mode
         </label>
@@ -1213,22 +1233,22 @@ function usageText(usage: TokenUsage): string {
             Selected {{ inlineTargetStatus.target.selectedWords.toLocaleString() }} {{ inlineTargetStatus.target.selectedWords === 1 ? 'word' : 'words' }} from {{ inlineTargetStatus.target.baseKind === 'version' ? 'the visible transformed version' : 'Source' }}: “{{ inlineTargetStatus.target.preview }}”
           </p>
           <p v-else class="error" role="alert">{{ inlineTargetStatus?.reason || 'Highlight one continuous passage inside the visible story.' }}</p>
-          <div v-if="inlineTargetStatus?.status === 'eligible' && inlineTargetStatus.target.insertion" class="inline-insertion-length" title="A whitespace selection is an insertion anchor, so percentage length cannot be measured against it. Set absolute bounds for the new passage instead.">
+          <div v-if="inlineTargetStatus?.status === 'eligible' && inlineTargetStatus.target.insertion" class="inline-insertion-length" title="You highlighted a space, so set the word limits for the text you want to add.">
             <label>Minimum new words <input v-model.number="inlineMinimumWords" type="number" min="0" :max="inlineMaximumWords"></label>
             <label>Maximum new words <input v-model.number="inlineMaximumWords" type="number" :min="inlineMinimumWords" max="100000"></label>
           </div>
           <button type="button" :disabled="controlsLocked" title="Capture the selection currently highlighted in the story." @click="refreshInlineTarget">Refresh selection</button>
-          <p class="inline-help">Only the highlighted region may change. CanonShifter sends read-only context before and after it, then saves a normal complete chapter version. Selecting whitespace creates an insertion point.</p>
+          <p class="inline-help">The AI can change only the highlighted text. It sees the surrounding passage for context. Highlight a space to insert new text there.</p>
         </template>
       </fieldset>
       <fieldset data-testid="prompt-improvement-controls" class="prompt-improvement-controls">
         <legend title="These controls configure a separate AI request that improves the instruction before story generation.">AI prompt improvement</legend>
-        <label class="inline-control" :title="inlineMode ? 'When selected, prompt improvement receives the selected passage plus read-only context before and after it. This choice resets after the request.' : 'When selected, the prompt-improvement request also sends the complete current transformation base. This choice resets after the request.'">
+        <label class="inline-control" :title="inlineMode ? 'Include the selected passage and nearby context in this prompt-improvement request.' : 'Include the current chapter in this prompt-improvement request.'">
           <input v-model="useImprovementTargetContext" data-testid="improvement-target-context" type="checkbox" :disabled="controlsLocked || improvementActive || startingImprovement">
           {{ inlineMode ? 'Use inline selection and nearby context' : 'Use current chapter as context' }}
         </label>
-        <p v-if="useImprovementTargetContext && !improvementFits" class="error" role="alert">The complete current chapter does not fit this model’s effective context capacity. Turn off chapter context or choose a larger context profile or model.</p>
-        <span class="improve-button-tooltip" title="Ask the configured AI provider to make this instruction clearer and more specific. The chapter is included only when the context checkbox above is selected. This request may incur a provider charge.">
+        <p v-if="useImprovementTargetContext && !improvementFits" class="error" role="alert">This chapter is too large for the selected model. Choose a larger context profile or leave chapter context off.</p>
+        <span class="improve-button-tooltip" title="Ask your AI provider to make this instruction clearer. Story context is sent only when the box above is checked. Your provider may charge for this request.">
           <button
             data-testid="improve-instruction"
             :disabled="paused || controlsLocked || providerOperationBusy || improvementActive || startingImprovement || Boolean(instructionIssue) || !providerReady || !providerSummary?.provider || providerSummary.available === false || !improvementFits"
@@ -1295,7 +1315,7 @@ function usageText(usage: TokenUsage): string {
         <p>{{ providerOrigin }} · {{ providerSummary?.provider?.model || 'No model' }}</p>
         <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p><p v-if="sectionPlan">Sectioned generation · {{ sectionPlan.sections.length }} sections.</p>
         <p v-if="providerOutputLimitDisclosure" data-testid="provider-output-limit">{{ providerOutputLimitDisclosure }}</p>
-        <p v-if="maximumCost !== undefined">Maximum estimated charge: {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown—check your provider.</p>
+        <p v-if="maximumCost !== undefined">Estimated cost: up to {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown. Check your provider.</p>
         <p v-if="thinkingRouteSelected">Thinking route selected. It may take longer than the standard MiMo route for routine transformations.</p>
         <p v-if="longContextPricingRisk">Long-context pricing may apply above the provider’s model-specific threshold; verify the current NanoGPT rate before generating.</p>
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
@@ -1320,14 +1340,13 @@ function usageText(usage: TokenUsage): string {
       </div>
       <div v-if="chargeConfirmationOpen" class="modal-backdrop">
         <section data-testid="improvement-charge-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="improvement-charge-heading">
-          <h2 id="improvement-charge-heading">Provider charge</h2>
-          <p>Improving this prompt makes one request to your configured AI provider and may incur a provider charge.</p>
-          <p>This request sends your instruction and the current structured guardrails<span v-if="useImprovementTargetContext">, plus {{ inlineMode ? 'the selected passage and its read-only context' : 'the complete current transformation base' }}</span>. It does not change the guardrails or send other chapters.</p>
-          <p v-if="improvementMaximumCost !== undefined">The maximum estimated charge is {{ formatUsd(improvementMaximumCost) }}. This is an estimate; final billing may differ.</p>
-          <p v-else>Provider charge amount unavailable. Check your provider’s pricing before continuing.</p>
+          <h2 id="improvement-charge-heading">Improve this prompt with AI?</h2>
+          <p>This sends your instruction and guardrails<span v-if="useImprovementTargetContext">, plus {{ inlineMode ? 'the selected passage and nearby context' : 'the current chapter' }}</span>, to your AI provider.</p>
+          <p v-if="improvementMaximumCost !== undefined">Estimated cost: up to {{ formatUsd(improvementMaximumCost) }}.</p>
+          <p v-else>Cost unknown. Check your provider before continuing.</p>
           <label><input v-model="suppressImprovementCharge" data-testid="suppress-improvement-charge" type="checkbox"> Don’t show me again</label>
           <div class="dialog-actions">
-            <button class="primary" data-testid="confirm-improvement" @click="confirmInstructionImprovement">Improve prompt</button>
+            <button class="primary" data-testid="confirm-improvement" @click="confirmInstructionImprovement">Continue</button>
             <button @click="cancelInstructionImprovementConfirmation">Cancel</button>
           </div>
         </section>
@@ -1335,7 +1354,7 @@ function usageText(usage: TokenUsage): string {
     </template>
     <section v-else-if="rangeJobOpen && readerDetached" class="range-summary" role="status" aria-live="polite">
       <p>Multi-chapter job · {{ rangeProgress }}</p>
-      <p>The reader tab is detached. The background job and completed checkpoints are retained.</p>
+      <p>The story tab was closed, but the job is still saved.</p>
       <button data-testid="open-detached-range" @click="openRangeWorkspace">Open job</button>
     </section>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>

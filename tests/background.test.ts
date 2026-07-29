@@ -781,6 +781,56 @@ describe('background provider access', () => {
     expect(section).toBeGreaterThan(1);
   });
 
+  it('accepts a complete small inline edit despite a hidden-token output-limit finish', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 131_072, maxOutputTokens: 8_192,
+        pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: .43, outputPerMillion: .87, retrievedAt: '2026-07-29T00:00:00.000Z' }
+      }
+    });
+    const baseHtml = `<p>${'Before '.repeat(4_000)}teh${' after'.repeat(4_000)}</p>`;
+    const startHtmlOffset = baseHtml.indexOf('teh');
+    const fingerprint = '7'.repeat(64);
+    let providerCalls = 0;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      providerCalls += 1;
+      const request = JSON.parse(String(init?.body)) as { max_tokens: number };
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: 'the[[CANONSHIFTER_INLINE_COMPLETE]]' }, finish_reason: providerCalls === 1 ? 'length' : 'stop' }],
+        usage: {
+          prompt_tokens: 12_500,
+          completion_tokens: providerCalls === 1 ? request.max_tokens : 1,
+          total_tokens: 12_500 + (providerCalls === 1 ? request.max_tokens : 1)
+        }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+
+    await listener?.({
+      type: 'transform', tabId: 7,
+      extraction: {
+        status: 'eligible', workId: 'inline-long-context', chapters: [], currentChapterId: 'work-inline-long-context', entireWork: false,
+        sourceText: baseHtml.replace(/<[^>]+>/gu, ''), modelText: baseHtml, fingerprint, notes: [],
+        segments: [{ kind: 'html', html: baseHtml }]
+      },
+      instruction: 'Correct the typo.', baselineState: 'Source',
+      inlineTarget: {
+        chapterId: 'work-inline-long-context', baseKind: 'source', sourceFingerprint: fingerprint,
+        baseHtml, startHtmlOffset, endHtmlOffset: startHtmlOffset + 3,
+        selectedHtml: 'teh', selectedText: 'teh', selectedCharacters: 3, selectedWords: 1,
+        insertion: false, preview: 'teh'
+      }
+    });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-generation-session', tabId: 7, workId: 'inline-long-context'
+    })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    expect(providerCalls).toBe(1);
+  });
+
   it('reports a Quick sectioned result that needs review without calling it a spending-cap failure', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
       ((message: RuntimeMessage) => Promise<unknown>) | undefined;

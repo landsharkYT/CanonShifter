@@ -1,6 +1,8 @@
-# CanonShifter Requirements
+# CanonShifter engineering record
 
-Status: V1, AO3 multi-chapter, AO3 hardening, and multi-site architecture preparation requirements accepted
+This file preserves requirements from several completed product passes. Earlier sections describe the product as it existed at that time and may be superseded later in the file. Use [README.md](README.md) for current reader-facing behavior, [CONTEXT.md](CONTEXT.md) for domain terms, and the ADRs for current architectural decisions.
+
+New work should go into a focused requirement document instead of extending this cumulative record.
 
 ## Product intent
 

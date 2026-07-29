@@ -17,6 +17,7 @@ const snapshot: ChapteredWorkSnapshot = {
     { chapterId: '2', ordinal: 2, title: 'Two', sourceText: 'Two.', modelText: 'Two.', fingerprint: 'b'.repeat(64), imageCount: 0 }
   ]
 };
+const INLINE_COMPLETION_MARKER = '[[CANONSHIFTER_INLINE_COMPLETE]]';
 
 describe('range runner', () => {
   it('assembles an inline replacement into a complete saved chapter without exposing surrounding prose for editing', async () => {
@@ -49,7 +50,7 @@ describe('range runner', () => {
       repository, contextLimit: 1_000_000, maximumOutputTokens: 20_000,
       provider: { async complete(messages) {
         request = messages.map(({ content }) => content).join('\n');
-        return { text: '<strong>a vivid arrival</strong>' };
+        return { text: `<strong>a vivid arrival</strong>${INLINE_COMPLETION_MARKER}` };
       } }
     });
 
@@ -58,9 +59,121 @@ describe('range runner', () => {
     expect(request).toContain('Before ');
     expect(request).toContain(' after.');
     expect(request).toContain('Return only the replacement');
+    expect(request).toContain(INLINE_COMPLETION_MARKER);
     const [saved] = await repository.resultsForWork(snapshot.workId);
     expect(saved?.transformedHtml).toBe('<p>Before <strong>a vivid arrival</strong> after.</p>');
     expect(saved?.inlineEdit).toEqual({ selectedCharacters: 11, selectedWords: 2, replacementCharacters: 15, replacementWords: 3, deleted: false });
+  });
+  it('retries a visibly capacity-saturating thinking-route inline edit with larger output headroom', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const baseHtml = '<p>Before teh after.</p>';
+    const startHtmlOffset = baseHtml.indexOf('teh');
+    const oneChapter = {
+      ...snapshot,
+      chapters: [{ ...snapshot.chapters[0]!, sourceText: 'Before teh after.', modelText: baseHtml }]
+    };
+    const job = createRangeJob({
+      snapshot: oneChapter,
+      startChapterId: '1', endChapterId: '1', instruction: 'Correct the typo.',
+      providerOrigin: 'https://nano-gpt.com', model: 'xiaomi/mimo-v2.5-pro-crof:thinking', verifyAdherence: false,
+      inlineTarget: {
+        chapterId: '1', baseKind: 'source', sourceFingerprint: oneChapter.chapters[0].fingerprint,
+        baseHtml, startHtmlOffset, endHtmlOffset: startHtmlOffset + 3,
+        selectedHtml: 'teh', selectedText: 'teh', selectedCharacters: 3, selectedWords: 1,
+        insertion: false, preview: 'teh'
+      }
+    });
+    const requestedOutputTokens: number[] = [];
+
+    const finished = await runRangeJob(job, {
+      repository, contextLimit: 131_072, maximumOutputTokens: 8_192,
+      provider: { async complete(_messages, outputTokens) {
+        requestedOutputTokens.push(outputTokens);
+        return requestedOutputTokens.length === 1
+          ? { text: `the ${'unfinished '.repeat(1_500)}`, finishReason: 'length', usage: { promptTokens: 525, completionTokens: outputTokens } }
+          : { text: `the${INLINE_COMPLETION_MARKER}`, finishReason: 'stop', usage: { promptTokens: 525, completionTokens: 4 } };
+      } }
+    });
+
+    expect(requestedOutputTokens).toEqual([2_048, 4_096]);
+    expect(finished.status).toBe('completed');
+    await expect(repository.chapterResult(oneChapter.workId, '1')).resolves.toMatchObject({
+      transformedHtml: '<p>Before the after.</p>',
+      receipt: { calls: [{ phase: 'chapter-generation' }, { phase: 'chapter-generation' }] }
+    });
+  });
+  it('accepts a locally valid Inline replacement when hidden tokens alone produce a length finish', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const baseHtml = '<p>Before teh after.</p>';
+    const startHtmlOffset = baseHtml.indexOf('teh');
+    const oneChapter = {
+      ...snapshot,
+      chapters: [{ ...snapshot.chapters[0]!, sourceText: 'Before teh after.', modelText: baseHtml }]
+    };
+    const job = createRangeJob({
+      snapshot: oneChapter,
+      startChapterId: '1', endChapterId: '1', instruction: 'Correct the typo.',
+      providerOrigin: 'https://provider.example', model: 'model', verifyAdherence: false,
+      inlineTarget: {
+        chapterId: '1', baseKind: 'source', sourceFingerprint: oneChapter.chapters[0].fingerprint,
+        baseHtml, startHtmlOffset, endHtmlOffset: startHtmlOffset + 3,
+        selectedHtml: 'teh', selectedText: 'teh', selectedCharacters: 3, selectedWords: 1,
+        insertion: false, preview: 'teh'
+      }
+    });
+    const requestedOutputTokens: number[] = [];
+
+    const finished = await runRangeJob(job, {
+      repository, contextLimit: 131_072, maximumOutputTokens: 8_192,
+      provider: { async complete(_messages, outputTokens) {
+        requestedOutputTokens.push(outputTokens);
+        return { text: `the${INLINE_COMPLETION_MARKER}`, finishReason: 'length', usage: { promptTokens: 525, completionTokens: outputTokens } };
+      } }
+    });
+
+    expect(requestedOutputTokens).toEqual([512]);
+    expect(finished.status).toBe('completed');
+    await expect(repository.chapterResult(oneChapter.workId, '1')).resolves.toMatchObject({
+      transformedHtml: '<p>Before the after.</p>'
+    });
+  });
+  it('does not accept a short unfinished Inline expansion merely because its visible output has headroom', async () => {
+    const repository = createMemoryStoryDataRepository();
+    const selectedText = Array.from({ length: 200 }, (_, index) => `source${index}`).join(' ');
+    const baseHtml = `<p>${selectedText}</p>`;
+    const oneChapter = {
+      ...snapshot,
+      chapters: [{ ...snapshot.chapters[0]!, sourceText: selectedText, modelText: baseHtml }]
+    };
+    const job = createRangeJob({
+      snapshot: oneChapter,
+      startChapterId: '1', endChapterId: '1',
+      instruction: 'Expand this passage into a complete scene with dialogue, action, and a resolved ending.',
+      providerOrigin: 'https://provider.example', model: 'thinking-model', verifyAdherence: false,
+      inlineTarget: {
+        chapterId: '1', baseKind: 'source', sourceFingerprint: oneChapter.chapters[0].fingerprint,
+        baseHtml, startHtmlOffset: 0, endHtmlOffset: baseHtml.length,
+        selectedHtml: baseHtml, selectedText, selectedCharacters: selectedText.length, selectedWords: 200,
+        insertion: false, preview: selectedText.slice(0, 80)
+      }
+    });
+    let calls = 0;
+
+    const finished = await runRangeJob(job, {
+      repository, contextLimit: 131_072, maximumOutputTokens: 8_192,
+      provider: { async complete() {
+        calls += 1;
+        return {
+          text: '<p>The scene began, but stopped before the requested dialogue, action, or ending.</p>',
+          finishReason: 'length',
+          usage: { promptTokens: 2_000, completionTokens: 2_048 }
+        };
+      } }
+    });
+
+    expect(calls).toBe(2);
+    expect(finished.status).toBe('failed');
+    await expect(repository.resultsForWork(oneChapter.workId)).resolves.toEqual([]);
   });
   it('caps oversized chapter-planning calls at the smallest selectable Context profile', () => {
     expect(MAX_SECTIONED_PLANNING_CONTEXT).toBe(131_072);
@@ -251,7 +364,7 @@ describe('range runner', () => {
     });
 
     expect(finished).toMatchObject({
-      status: 'paused',
+      status: 'failed',
       chapterStates: { 1: { status: 'failed', error: 'Provider output rejected: unchanged-output' } }
     });
     await expect(repository.resultsForWork(unchangedSnapshot.workId)).resolves.toEqual([]);
@@ -480,7 +593,7 @@ describe('range runner', () => {
     for (const request of requests.filter(({ phase }) => phase !== 'planning')) expect(request.body).toContain('Found Family');
   });
 
-  it('keeps the first checkpoint and a resumable paused job when the second chapter fails', async () => {
+  it('keeps the first checkpoint and a resumable failed job when the second chapter fails', async () => {
     let transformations = 0;
     const provider: RangeProvider = {
       async complete(messages) {
@@ -493,11 +606,11 @@ describe('range runner', () => {
     };
     const repository = createMemoryStoryDataRepository();
     const job = createRangeJob({ snapshot, startChapterId: '1', endChapterId: '2', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo' });
-    const paused = await runRangeJob(job, { provider, repository, contextLimit: 1_000_000, maximumOutputTokens: 20_000 });
+    const failed = await runRangeJob(job, { provider, repository, contextLimit: 1_000_000, maximumOutputTokens: 20_000 });
 
-    expect(paused.status).toBe('paused');
+    expect(failed.status).toBe('failed');
     await expect(repository.resultsForWork('12345')).resolves.toHaveLength(1);
-    await expect(repository.rangeJob(job.id)).resolves.toMatchObject({ value: { status: 'paused' } });
+    await expect(repository.rangeJob(job.id)).resolves.toMatchObject({ value: { status: 'failed' } });
   });
 
   it('retries a rate limit at most before any output is received', async () => {
@@ -546,7 +659,7 @@ describe('range runner', () => {
     });
 
     expect(finished).toMatchObject({
-      status: 'paused',
+      status: 'failed',
       chapterStates: {
         1: {
           status: 'failed',
@@ -597,7 +710,7 @@ describe('range runner', () => {
       onObservedOutputLimit: observed
     });
 
-    expect(finished.status).toBe('paused');
+    expect(finished.status).toBe('failed');
     expect(calls).toBe(1);
     expect(observed).toHaveBeenCalledOnce();
     expect(observed).toHaveBeenCalledWith(8_192);
@@ -613,12 +726,12 @@ describe('range runner', () => {
       providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false,
       guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, length: { aiChoice: false, minPercent: 90, maxPercent: 110 } }
     });
-    const paused = await runRangeJob(job, {
+    const failed = await runRangeJob(job, {
       provider: { async complete() { return { text: '<p>Far too short.</p>', usage: { promptTokens: 100, completionTokens: 4, totalTokens: 104 } }; } },
       repository, contextLimit: 1_000_000, maximumOutputTokens: 20_000
     });
-    expect(paused.status).toBe('paused');
-    expect(paused.chapterStates['1']).toMatchObject({
+    expect(failed.status).toBe('failed');
+    expect(failed.chapterStates['1']).toMatchObject({
       status: 'failed',
       receipt: { usage: { promptTokens: 100, completionTokens: 4, totalTokens: 104 } }
     });
@@ -1082,7 +1195,7 @@ describe('range runner', () => {
     };
     const created = createRangeJob({ snapshot: largeChapter, startChapterId: 'one', endChapterId: 'one', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo', verifyAdherence: false });
     let generationCall = 0;
-    const paused = await runRangeJob(created, {
+    const failed = await runRangeJob(created, {
       repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         const system = messages[0]?.content ?? '';
@@ -1093,13 +1206,13 @@ describe('range runner', () => {
         return { text: `<p>Polished scene ${generationCall}.</p>`, usage: { promptTokens: 10, completionTokens: 2 } };
       } }
     });
-    expect(paused.status).toBe('paused');
-    expect(paused.sectionedChapters?.one?.checkpoints).toHaveLength(1);
-    expect(paused.sectionedChapters?.one?.receipt?.calls?.map(({ phase }) => phase)).toEqual(['chapter-planning', 'section-generation']);
+    expect(failed.status).toBe('failed');
+    expect(failed.sectionedChapters?.one?.checkpoints).toHaveLength(1);
+    expect(failed.sectionedChapters?.one?.receipt?.calls?.map(({ phase }) => phase)).toEqual(['chapter-planning', 'section-generation']);
 
     const resumedRecord = await repository.rangeJob(created.id);
     let resumedGenerations = 0;
-    const resumed = await runRangeJob(resumedRecord!.value as typeof paused, {
+    const resumed = await runRangeJob(resumedRecord!.value as typeof failed, {
       repository, contextLimit: 100_000, maximumOutputTokens: 160, sectionedGeneration: true,
       provider: { async complete(messages) {
         if (messages[0]?.content.includes('seam reviewer')) return { text: JSON.stringify({ passed: true, violations: [] }), usage: { promptTokens: 10, completionTokens: 2 } };
@@ -1224,7 +1337,7 @@ describe('range runner', () => {
     let generation = 0;
     const partials: string[] = [];
 
-    const paused = await runRangeJob(created, {
+    const failed = await runRangeJob(created, {
       repository, contextLimit: 100_000, maximumOutputTokens: 320, sectionedGeneration: true,
       onPartial: (_chapterId, html) => { partials.push(html); },
       provider: { async complete(messages) {
@@ -1234,13 +1347,13 @@ describe('range runner', () => {
       } }
     });
 
-    expect(paused.status).toBe('paused');
-    expect(paused.chapterStates.one).toMatchObject({
+    expect(failed.status).toBe('failed');
+    expect(failed.chapterStates.one).toMatchObject({
       status: 'failed',
       failureKind: 'provider-output-limit',
       error: 'Section exceeded the provider output limit after automatic smaller-section retries.'
     });
-    expect(paused.sectionedChapters?.one?.outputLimitRetries).toBe(2);
+    expect(failed.sectionedChapters?.one?.outputLimitRetries).toBe(2);
     expect(generation).toBe(3);
     expect(partials.at(-1)).toBe('');
   });

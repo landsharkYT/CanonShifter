@@ -558,7 +558,7 @@ function mobileStoryPage(currentOrdinal: number, prose: string): string {
         <option value="2"${currentOrdinal === 2 ? ' selected' : ''}>2. Chapter 2</option>
         <option value="3"${currentOrdinal === 3 ? ' selected' : ''}>3. Departure</option>
       </select>
-      <div id="storytextp"><p>${prose}</p></div>
+      <div id="storytextp" class="storytextp"><div id="storytext" class="storytext xcontrast_txt nocopy"><p>${prose}</p></div></div>
     </main>
   </body></html>`;
 }

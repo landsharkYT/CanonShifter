@@ -1,6 +1,6 @@
 # CanonShifter
 
-CanonShifter is a Firefox extension for creating private, reader-directed variations of online fiction. It displays transformed chapter versions locally without changing the published story.
+CanonShifter lets you rewrite online stories for your own reading in Firefox. It shows the rewrite on the story page and leaves the published work unchanged.
 
 CanonShifter supports:
 
@@ -49,9 +49,13 @@ Create the distributable archive with:
 npm run zip
 ```
 
-The Firefox archive is written to `.output/canonshifter-<version>-firefox.zip`. Release and Beta editions of Firefox require extensions to be signed by Mozilla before they can be installed permanently. Upload the archive to Mozilla Add-ons as an unlisted extension, download the signed `.xpi`, then use **Add-ons and themes → Settings → Install Add-on From File**.
+The Firefox archive is written to `.output/canonshifter-<version>-firefox.zip`.
 
-Mozilla documents this process in its [signing overview](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/) and [self-distributed installation guide](https://extensionworkshop.com/documentation/publish/install-self-distributed/). Never commit Mozilla signing credentials or provider API keys.
+Release and Beta editions of Firefox require Mozilla's signature for permanent installation. Upload the archive to Mozilla Add-ons as an unlisted extension and download the signed `.xpi`. Then open **Add-ons and themes → Settings → Install Add-on From File**.
+
+Mozilla explains the process in its [signing overview](https://extensionworkshop.com/documentation/publish/signing-and-distribution-overview/) and [self-distributed installation guide](https://extensionworkshop.com/documentation/publish/install-self-distributed/).
+
+Never commit Mozilla signing credentials or provider API keys.
 
 ## First-time setup
 
@@ -59,8 +63,8 @@ CanonShifter opens its settings page after installation.
 
 1. Read the privacy disclosure and select **I understand**.
 2. Under **Provider & data**, enter the provider base URL, API key, model, and context settings.
-3. Select **Save** to retain the settings locally. Saving does not test the provider or make a charged model request.
-4. Optionally select **Test connection**. The provider may charge for this test.
+3. Select **Save settings**. Saving does not contact the provider.
+4. Use **Test connection** when you want to send a small test request. Your provider may charge for it.
 5. Under **Sources**, enable the sites you want to use. AO3 starts enabled; FanFiction.net desktop, FanFiction.net mobile, and Literotica request separate permissions.
 6. Open a supported story and select the CanonShifter toolbar button.
 
@@ -82,15 +86,21 @@ For a targeted change, enable **Inline editing mode** after selecting text insid
 
 ## Privacy, credentials, and provider charges
 
-- Story text is sent only to the provider you configure and only after an explicit provider-backed action.
-- Multi-chapter continuity can send selected chapters and relevant prior chapter context.
-- Credentials, settings, transformed versions, and resumable work are stored locally in Firefox extension storage.
-- Provider credentials are not synchronized and are excluded from CanonShifter backups and copied diagnostics.
-- CanonShifter sends no telemetry.
-- Firefox extension storage is not a dedicated secrets vault. Use a restricted provider key when your provider supports one, and clear it from settings when it is no longer needed.
-- Provider pricing, retention, and content policies still apply. Review CanonShifter's cost estimate and spending cap before starting longer jobs.
+### What gets sent?
 
-Do not place real API keys in source files, `.env` files committed to Git, issue reports, screenshots, test fixtures, or shell history.
+CanonShifter sends story text when you start a generation or another AI-backed action. A multi-chapter job may also send earlier chapters for context. Requests go to the provider you configured, whose prices, retention policy, and content rules apply.
+
+### Where is my API key?
+
+Your API key, settings, saved chapters, and unfinished jobs stay in this Firefox profile. API keys are excluded from CanonShifter backups and copied diagnostics. CanonShifter has no telemetry.
+
+Firefox extension storage is not a password manager. Use a restricted provider key when possible and clear it when you no longer need it.
+
+### What may cost money?
+
+Generation, prompt improvement, connection tests, reviews, and repairs can make provider requests. CanonShifter shows an estimate before longer jobs and enforces their spending cap when pricing is known.
+
+Never put a real API key in source code, a committed `.env` file, an issue, a screenshot, a test fixture, or shell history.
 
 ## Development and verification
 

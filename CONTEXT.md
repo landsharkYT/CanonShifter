@@ -1,6 +1,8 @@
 # CanonShifter
 
-CanonShifter presents reader-requested variations of online stories while preserving a clear boundary between the published source and the reader's local experience.
+This is CanonShifter's engineering glossary. It defines the terms used in requirements, ADRs, storage records, and tests. It is not reader-facing copy.
+
+Definitions should identify a concept in one or two sentences. Put lifecycle rules, validation behavior, and implementation constraints in requirements or ADRs.
 
 ## Language
 

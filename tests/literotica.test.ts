@@ -119,6 +119,26 @@ describe('Literotica Page adapter', () => {
     ]);
   });
 
+  it('excludes the native Current-reader Report control from story Source', async () => {
+    const html = currentStoryPage({ prose: 'I still want to try another adventure one day.' })
+      .replace(
+        '<p>I still want to try another adventure one day.</p>',
+        '<p>I still want to try another adventure one day.</p><button type="button" aria-label="Report"><svg></svg><span>REPORT</span></button>'
+      );
+
+    const extraction = await extractLiteroticaPage(
+      new DOMParser().parseFromString(html, 'text/html'),
+      'https://www.literotica.com/s/synthetic-story'
+    );
+
+    expect(extraction).toMatchObject({
+      status: 'eligible',
+      sourceText: 'I still want to try another adventure one day.',
+      modelText: 'I still want to try another adventure one day.',
+      segments: [{ kind: 'html', html: '<p>I still want to try another adventure one day.</p>' }]
+    });
+  });
+
   it('fails closed for unsupported routes, non-English pages, and unrelated numeric links', async () => {
     const page = currentStoryPage().replace(
       '<script>window.__fixture = { workData: { id: 7001, url: "synthetic-story" } };</script>',

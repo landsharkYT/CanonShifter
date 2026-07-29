@@ -1,4 +1,6 @@
-# CanonShifter V1 Implementation Plan
+# Archived: CanonShifter V1 Implementation Plan
+
+> This plan describes the original AO3-only release and is kept as project history. It is not the current product plan. See [README.md](README.md) for current features and [requirements.md](requirements.md) for the cumulative engineering record.
 
 Status: Ready for one-shot implementation
 

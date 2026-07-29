@@ -152,7 +152,7 @@ describe('reader popup', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('paused');
-    expect(wrapper.text()).toContain('reader tab is detached');
+    expect(wrapper.text()).toContain('story tab was closed');
     expect(wrapper.text()).not.toContain('Open a supported story');
     expect(wrapper.get('[data-testid="open-detached-range"]').text()).toBe('Open job');
   });
@@ -179,7 +179,7 @@ describe('reader popup', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('interrupted');
-    expect(wrapper.text()).toContain('reader tab is detached');
+    expect(wrapper.text()).toContain('story tab was closed');
     await wrapper.get('[data-testid="open-detached-range"]').trigger('click');
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'reopen-range-workspace',
@@ -347,7 +347,7 @@ describe('reader popup', () => {
     const wrapper = mount(App);
     await flushPromises();
     await wrapper.get('[data-testid="improve-instruction"]').trigger('click');
-    expect(wrapper.get('[data-testid="improvement-charge-dialog"]').text()).toContain('maximum estimated charge');
+    expect(wrapper.get('[data-testid="improvement-charge-dialog"]').text()).toContain('Estimated cost: up to');
     await wrapper.get('[data-testid="suppress-improvement-charge"]').setValue(true);
     await wrapper.get('[data-testid="confirm-improvement"]').trigger('click');
     await flushPromises();
@@ -434,8 +434,8 @@ describe('reader popup', () => {
     expect(group.find('[data-testid="improvement-target-context"]').exists()).toBe(true);
     expect(group.find('[data-testid="improve-instruction"]').exists()).toBe(true);
     expect(group.get('legend').attributes('title')).toContain('separate AI request');
-    expect(group.get('[data-testid="improvement-target-context"]').element.closest('label')?.getAttribute('title')).toContain('complete current transformation base');
-    expect(group.get('[data-testid="improve-instruction"]').element.parentElement?.getAttribute('title')).toContain('included only when the context checkbox');
+    expect(group.get('[data-testid="improvement-target-context"]').element.closest('label')?.getAttribute('title')).toContain('current chapter');
+    expect(group.get('[data-testid="improve-instruction"]').element.parentElement?.getAttribute('title')).toContain('only when the box above is checked');
     const context = wrapper.get<HTMLInputElement>('[data-testid="improvement-target-context"]');
     expect(context.element.checked).toBe(false);
     await context.setValue(true);
@@ -1276,6 +1276,7 @@ describe('reader popup', () => {
     await flushPromises();
 
     expect(wrapper.text()).toContain('Selected 1 word');
+    expect(wrapper.text()).toContain('Reserved output: 512 tokens');
     expect(wrapper.get<HTMLButtonElement>('[data-testid="open-range-workspace"]').element.disabled).toBe(true);
     await wrapper.get<HTMLButtonElement>('[data-testid="generate"]').trigger('click');
     await flushPromises();

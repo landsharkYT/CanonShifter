@@ -250,8 +250,10 @@ try {
   for (const page of [1, 2, 3, 4]) {
     assert.match(currentPage.extraction.sourceText, new RegExp(`Current page ${page} source`, 'u'));
   }
+  assert.doesNotMatch(currentPage.extraction.sourceText, /REPORT/u);
   assert.equal(currentPage.extraction.chapters.length, 1);
   await driver.switchTo().window(currentHandle);
+  assert.equal((await driver.findElements(By.css('[data-story-body] button[aria-label="Report"]'))).length, 1);
   const badgeGeometry = await driver.executeScript(() => {
     const chapter = document.querySelector('.canonshifter-chapter-status')?.getBoundingClientRect();
     const pill = document.querySelector('#canonshifter-indicator')?.shadowRoot?.querySelector('.pill')?.getBoundingClientRect();
@@ -338,6 +340,8 @@ try {
   assert.ok(currentGenerationRequests >= 5, 'Current generation did not exercise sectioned page ownership and retry recovery.');
   assert.equal(providerPageMarkerViolations, 0, 'A Literotica page boundary leaked into provider-owned story data.');
   assert.match(await driver.findElement(By.css('[data-author-note]')).getText(), /Fixture note remains visible/u);
+  assert.equal((await driver.findElements(By.css('[data-story-body] button[aria-label="Report"]'))).length, 1);
+  assert.doesNotMatch(await driver.findElement(By.css('[data-canonshifter-literotica-prose]')).getText(), /REPORT/u);
 
   stage = 'Completed popup reconnect and retained prompt';
   await driver.switchTo().window(optionsHandle);
@@ -532,6 +536,22 @@ try {
   assert.doesNotMatch(await (await storyElement(driver)).getText(), /Current page 1 source/u);
   currentPage = await pageInfoFor(driver, optionsHandle, currentHandle, currentTabId);
   assert.equal(currentPage.extraction.reader.currentPage, 2);
+  stage = 'Current page-two Inline selection through site wrappers';
+  await driver.executeScript(() => {
+    const node = document.querySelector('[data-inline-selection-fixture]')?.firstChild;
+    if (!node) throw new Error('Current page-two Inline selection fixture is missing.');
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, node.textContent.length);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await driver.switchTo().window(optionsHandle);
+  const inlinePageTwo = await contentMessage(driver, currentTabId, { type: 'get-inline-selection' });
+  assert.equal(inlinePageTwo.status, 'eligible');
+  assert.equal(inlinePageTwo.target.selectedText, '2 source passage 1');
+  assert.equal(inlinePageTwo.target.baseKind, 'source');
   await driver.switchTo().window(optionsHandle);
   await extensionMessage(driver, {
     type: 'set-page-presentation',
@@ -861,7 +881,7 @@ function currentFixture(page) {
         ${[1, 2, 3, 4].map((number) => `<a data-page="${number}" href="?page=${number}">${number}</a>`).join('')}
       </nav>
       <section data-author-note><h2>Author’s Note</h2><p>Fixture note remains visible.</p></section>
-      <div data-story-body><div>${prose}</div></div>
+      <div data-story-body><div>${prose}</div><button type="button" aria-label="Report"><span>REPORT</span></button></div>
       <script>
         window.__fixture = { workData: { id: 7001 }, meta: { pages_count: 4 } };
         const pages = ${clientPages};
@@ -881,8 +901,9 @@ function currentFixture(page) {
 }
 
 function currentPageProse(page) {
-  return Array.from({ length: 40 }, (_value, index) =>
-    `<p>Current page ${page} source passage ${index + 1} preserves deliberate chronology dialogue formatting and unique pagination evidence.</p>`
+  return Array.from({ length: 40 }, (_value, index) => page === 2 && index === 0
+    ? '<div>Current page <span class="site-emphasis" data-inline-selection-fixture>2 source passage 1</span> preserves deliberate chronology dialogue formatting and unique pagination evidence.</div>'
+    : `<p>Current page ${page} source passage ${index + 1} preserves deliberate chronology dialogue formatting and unique pagination evidence.</p>`
   ).join('');
 }
 

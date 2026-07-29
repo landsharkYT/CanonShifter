@@ -19,6 +19,7 @@ import { readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive'
 import { createV7Backup, readV7Backup } from '../src/backup/v7';
 import { sameGuardrails, transformationInstructionError } from '../src/presets';
 import { canonicalInlineBaseHtml, inlineTargetIsConsistent } from '../src/inline-editing';
+import { estimateInlineTransformationCharge, planInlineTransformation } from '../src/inline-plan';
 import {
   composeReadingExport,
   exportCompositionKey,
@@ -921,13 +922,24 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
       return { ok: false, error: 'The visible inline edit base changed. Reselect the passage and try again.' };
     }
   }
-  const budget = estimateTransformationBudget({
+  const contextLimit = effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit);
+  const inlinePlan = message.inlineTarget ? planInlineTransformation({
+    target: message.inlineTarget,
     instruction: message.instruction,
     guardrails: message.guardrails,
-    sourceText: message.inlineTarget?.selectedHtml ?? (selectedBase?.sourceFingerprint === message.extraction.fingerprint ? selectedBase.transformedHtml : message.extraction.modelText),
     model: providerSettings.model,
     includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
-    contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
+    contextLimit,
+    maximumOutputTokens,
+    sourceId: message.extraction.sourceId
+  }) : undefined;
+  const budget = inlinePlan?.initial ?? estimateTransformationBudget({
+    instruction: message.instruction,
+    guardrails: message.guardrails,
+    sourceText: selectedBase?.sourceFingerprint === message.extraction.fingerprint ? selectedBase.transformedHtml : message.extraction.modelText,
+    model: providerSettings.model,
+    includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
+    contextLimit,
     maximumOutputTokens,
     tagContext: message.includeTagContext ? message.extraction.tagContext : undefined,
     sourceId: message.extraction.sourceId
@@ -1561,14 +1573,28 @@ async function runTransformation(
       transformationBase.modelText,
       transformationBase.modelText === message.extraction.modelText ? snapshot.chapters[0]!.segments : undefined
     );
-    const budget = estimateTransformationBudget({
-      instruction: message.instruction, sourceText: transformationSource,
-      model: providerSettings.model, contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
+    const generationSource = message.inlineTarget?.selectedHtml ?? transformationSource;
+    const contextLimit = effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit);
+    const inlinePlan = message.inlineTarget ? planInlineTransformation({
+      target: message.inlineTarget,
+      instruction: message.instruction,
+      model: providerSettings.model,
+      includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
+      contextLimit,
+      maximumOutputTokens,
+      guardrails,
+      sourceId: message.extraction.sourceId
+    }) : undefined;
+    const budget = inlinePlan?.initial ?? estimateTransformationBudget({
+      instruction: message.instruction, sourceText: generationSource,
+      model: providerSettings.model, contextLimit,
       maximumOutputTokens, guardrails,
       tagContext: message.includeTagContext ? message.extraction.tagContext : undefined,
       sourceId: message.extraction.sourceId
     });
-    const sectionPlan = (!budget.fits || (message.extraction.sourceId === 'literotica' && literoticaPageBreaks(transformationSource).length > 0)) && maximumOutputTokens !== undefined
+    const sectionPlan = !message.inlineTarget
+      && (!budget.fits || (message.extraction.sourceId === 'literotica' && literoticaPageBreaks(transformationSource).length > 0))
+      && maximumOutputTokens !== undefined
       ? planTransformationSections({
           segments: transformationContentSegments(
             transformationSource
@@ -1585,11 +1611,11 @@ async function runTransformation(
       ? sectionPlan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.length, maximumOutputTokens), 0)
       : budget.reservedOutputTokens;
     const spendingCapUsd = providerSettings.pricing
-      ? estimateRangeCharge({
+      ? (inlinePlan ? estimateInlineTransformationCharge(inlinePlan, providerSettings.pricing) : estimateRangeCharge({
           budgets: [budget], sectionPlans: [sectionPlan], chapterOutputReserves: [chapterOutputReserve],
-          sourceTokens: estimateTokens(transformationSource), planningPartitions: 0, verifyAdherence: false,
+          sourceTokens: estimateTokens(generationSource), planningPartitions: 0, verifyAdherence: false,
           maximumOutputTokens, pricing: providerSettings.pricing
-        }).maximum * 1.05
+        })).maximum * 1.05
       : undefined;
     const job = createRangeJob({
       snapshot,
@@ -1637,7 +1663,7 @@ async function runTransformation(
         generation.session.updatedAt = Date.now();
         await generationSessions.saveGeneration(generation);
         await sendGeneration(generation);
-        if (updated.status === 'paused') {
+        if (updated.status === 'paused' || updated.status === 'failed') {
           await setRangeBadge(updated);
           await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: updated })).catch(() => undefined);
           await notifyRegisteredPages({ type: 'range-job-updated', job: updated });
@@ -1661,7 +1687,7 @@ async function runTransformation(
     });
     const completed = finished.status === 'completed';
     if (!completed) {
-      preserveQuickJob = finished.status === 'paused';
+      preserveQuickJob = finished.status === 'paused' || finished.status === 'failed';
       const failed = Object.values(finished.chapterStates).find((state) => state.status === 'failed');
       const needsReview = Object.values(finished.chapterStates).some((state) => state.status === 'needs-review');
       const sectionedReceipt = Object.values(finished.sectionedChapters ?? {}).find((state) => state.receipt)?.receipt;

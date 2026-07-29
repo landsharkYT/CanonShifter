@@ -21,6 +21,8 @@
     "build:e2e": "CANONSHIFTER_E2E=1 CANONSHIFTER_SECTIONED_GENERATION=1 wxt zip -b firefox",
     "build:paid-e2e": "CANONSHIFTER_E2E=1 CANONSHIFTER_PAID_E2E=1 CANONSHIFTER_SECTIONED_GENERATION=1 wxt zip -b firefox",
     "test:e2e": "npm run build:e2e && node tests/e2e/firefox-reader.mjs && node tests/e2e/firefox-sectioned.mjs",
+    "test:e2e:ao3-inline": "npm run build:e2e && CANONSHIFTER_AO3_INLINE_ONLY=1 node tests/e2e/firefox-reader.mjs",
+    "test:e2e:fanfiction-net-inline": "npm run build:e2e && node tests/e2e/firefox-fanfiction-net-inline.mjs",
     "test:e2e:literotica": "npm run build:e2e && node tests/e2e/firefox-literotica.mjs",
     "test:e2e:sectioned": "npm run build:e2e && node tests/e2e/firefox-sectioned.mjs",
     "paid:literotica:fixtures": "node scripts/generate-literotica-paid-fixtures.mjs",
@@ -31,6 +33,8 @@
     "evidence:stories": "node scripts/generate-evidence-stories.mjs",
     "evidence:stories:serve": "node scripts/serve-evidence-stories.mjs",
     "lint:extension": "node scripts/check-extension-lint.mjs",
+    "audit:copy": "node scripts/audit-copy-style.mjs",
+    "audit:copy:all": "node scripts/audit-copy-style.mjs --all",
     "verify": "npm run lint && npm test && npm run typecheck && npm run build && npm run lint:extension",
     "security:check": "npm run verify && npm run zip && node scripts/security-check.mjs",
     "release:check": "npm ci && CANONSHIFTER_REQUIRE_FIREFOX_140_ESR=1 npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"

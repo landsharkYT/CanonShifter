@@ -25,7 +25,12 @@ export interface ContentReaderOptions {
   projectTransformedPages?(html: string): string[];
   initialTransformedPage?: number;
   setTransformedPaginationActive?(active: boolean): void;
-  sourceInlinePages?(chapterId: string): { pages: string[]; visiblePage: number; imageOffset?: number } | undefined;
+  sourceInlinePages?(chapterId: string): {
+    pages: string[];
+    visiblePage: number;
+    imageOffset?: number;
+    projectLivePage?(root: HTMLElement): string;
+  } | undefined;
 }
 
 export async function runContentReader(options: ContentReaderOptions): Promise<void> {

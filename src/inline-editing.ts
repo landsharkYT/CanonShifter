@@ -2,6 +2,7 @@ import { sanitizeTransformedHtml } from './transformation/service';
 import { countStoryWords } from './word-count';
 
 export const INLINE_DELETE_RESULT = '[[CANONSHIFTER_DELETE_SELECTION]]';
+export const INLINE_COMPLETE_RESULT = '[[CANONSHIFTER_INLINE_COMPLETE]]';
 const START_MARKER = 'CANONSHIFTERINLINESTART7F3A9C';
 const END_MARKER = 'CANONSHIFTERINLINEEND7F3A9C';
 
@@ -16,6 +17,7 @@ export interface InlineSelectionSurface {
   pages: string[];
   visiblePage: number;
   imageOffset?: number;
+  projectLivePage?(root: HTMLElement): string;
 }
 
 export interface InlineEditTarget {
@@ -70,7 +72,7 @@ export function captureInlineSelection(selection: Selection | null, surfaces: In
     return { status: 'ineligible', reason: 'The visible story page cannot be mapped to its complete chapter.' };
   }
 
-  const marked = markedCanonicalPage(surface.root, range, surface.imageOffset ?? 0);
+  const marked = markedCanonicalPage(surface.root, range, surface.imageOffset ?? 0, surface.projectLivePage);
   if (!marked) return { status: 'ineligible', reason: 'The selection endpoints cannot be mapped to safe story structure.' };
   const pages = surface.pages.map(canonicalHtml);
   const visible = pages[surface.visiblePage - 1]!;
@@ -164,6 +166,27 @@ export function applyInlineReplacement(target: InlineEditTarget, rawReplacement:
   };
 }
 
+export function completedInlineReplacement(rawOutput: string): string | undefined {
+  if (rawOutput.trim() === INLINE_DELETE_RESULT) return INLINE_DELETE_RESULT;
+  const markerIndex = rawOutput.lastIndexOf(INLINE_COMPLETE_RESULT);
+  if (markerIndex < 0) return undefined;
+  if (rawOutput.slice(markerIndex + INLINE_COMPLETE_RESULT.length).trim()) return undefined;
+  const replacement = rawOutput.slice(0, markerIndex);
+  if (replacement.includes(INLINE_COMPLETE_RESULT)) return undefined;
+  return replacement;
+}
+
+export function partialInlineReplacement(rawOutput: string): string {
+  const completeMarkerIndex = rawOutput.indexOf(INLINE_COMPLETE_RESULT);
+  if (completeMarkerIndex >= 0) return rawOutput.slice(0, completeMarkerIndex);
+  for (let prefixLength = INLINE_COMPLETE_RESULT.length - 1; prefixLength > 0; prefixLength -= 1) {
+    if (rawOutput.endsWith(INLINE_COMPLETE_RESULT.slice(0, prefixLength))) {
+      return rawOutput.slice(0, -prefixLength);
+    }
+  }
+  return rawOutput;
+}
+
 export function inlineContext(target: InlineEditTarget): { beforeHtml: string; afterHtml: string } | undefined {
   if (!validOffsets(target)) return undefined;
   const marked = `${target.baseHtml.slice(0, target.startHtmlOffset)}${START_MARKER}${target.baseHtml.slice(target.startHtmlOffset, target.endHtmlOffset)}${END_MARKER}${target.baseHtml.slice(target.endHtmlOffset)}`;
@@ -225,7 +248,12 @@ function validOffsets(target: InlineEditTarget): boolean {
     && !target.baseHtml.includes(END_MARKER);
 }
 
-function markedCanonicalPage(root: HTMLElement, range: Range, imageOffset: number): string | undefined {
+function markedCanonicalPage(
+  root: HTMLElement,
+  range: Range,
+  imageOffset: number,
+  projectLivePage?: (root: HTMLElement) => string
+): string | undefined {
   const clone = root.cloneNode(true) as HTMLElement;
   const startPath = nodePath(root, range.startContainer);
   const endPath = nodePath(root, range.endContainer);
@@ -244,7 +272,7 @@ function markedCanonicalPage(root: HTMLElement, range: Range, imageOffset: numbe
     const imageIndex = Number.isSafeInteger(retainedIndex) ? retainedIndex : imageOffset + index;
     image.replaceWith(clone.ownerDocument.createTextNode(`[[IMAGE:${imageIndex}]]`));
   });
-  return canonicalHtml(clone.innerHTML);
+  return canonicalHtml(projectLivePage ? projectLivePage(clone) : clone.innerHTML);
 }
 
 function insertBoundary(node: Node, offset: number, marker: string): void {
@@ -295,9 +323,23 @@ function documentFor(node: Node): Document {
 }
 
 function canonicalHtml(value: string): string {
-  return sanitizeTransformedHtml(value)
+  const parsed = new DOMParser().parseFromString(value, 'text/html');
+  removeOuterFormattingWhitespace(parsed.body);
+  for (const [legacy, canonical] of [['b', 'strong'], ['i', 'em']] as const) {
+    for (const element of [...parsed.body.querySelectorAll(legacy)]) {
+      const replacement = parsed.createElement(canonical);
+      replacement.append(...[...element.childNodes]);
+      element.replaceWith(replacement);
+    }
+  }
+  return sanitizeTransformedHtml(parsed.body.innerHTML)
     .replace(/>\s+</gu, '><')
     .replace(/\s*(\[\[IMAGE:\d+\]\])\s*/gu, '$1');
+}
+
+function removeOuterFormattingWhitespace(root: HTMLElement): void {
+  while (root.firstChild?.nodeType === Node.TEXT_NODE && !root.firstChild.textContent?.trim()) root.firstChild.remove();
+  while (root.lastChild?.nodeType === Node.TEXT_NODE && !root.lastChild.textContent?.trim()) root.lastChild.remove();
 }
 
 function withoutMarkers(value: string): string {

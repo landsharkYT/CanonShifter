@@ -92,7 +92,7 @@ async function revokeFanFictionNetPageFamily(
 ): Promise<void> {
   const target = pageFamilyId === 'fanfiction-net-desktop' ? fanFictionDesktopAccess : fanFictionMobileAccess;
   target.value = await readSourceState('fanfiction-net', pageFamilyId).catch(() => target.value);
-  if (target.value.active && !confirm(`Stop the active ${hostname} request and revoke access? Accepted versions and resumable state will remain.`)) return;
+  if (target.value.active && !confirm(`Disable ${hostname} now? This stops its current request. Saved chapters will remain.`)) return;
   await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'fanfiction-net', pageFamilyId });
   target.value = { granted: false, enabled: false, active: false };
   message.value = `${hostname} access was removed. Turn it back on to continue.`;
@@ -105,7 +105,7 @@ async function enableAo3(): Promise<void> {
 }
 
 async function disableAo3(): Promise<void> {
-  if (ao3Access.value.active && !confirm('Stop the active Archive of Our Own request and disable this Source? Accepted versions and resumable state will remain.')) return;
+  if (ao3Access.value.active && !confirm('Disable Archive of Our Own now? This stops its current request. Saved chapters will remain.')) return;
   await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'ao3' });
   ao3Access.value = { granted: true, enabled: false, active: false };
   message.value = 'Archive of Our Own disabled.';
@@ -134,7 +134,7 @@ async function enableLiterotica(): Promise<void> {
 
 async function disableLiterotica(): Promise<void> {
   literoticaAccess.value = await readSourceState('literotica').catch(() => literoticaAccess.value);
-  if (literoticaAccess.value.active && !confirm('Stop the active Literotica request and revoke access? Accepted versions and resumable state will remain.')) return;
+  if (literoticaAccess.value.active && !confirm('Disable Literotica now? This stops its current request. Saved chapters will remain.')) return;
   await browser.runtime.sendMessage({ type: 'revoke-source-access', sourceId: 'literotica' });
   literoticaAccess.value = { granted: false, enabled: false, active: false };
   message.value = 'Literotica access was removed. Turn it back on to continue.';
@@ -175,7 +175,7 @@ async function setAiChargeConfirmations(): Promise<void> {
   });
   message.value = showAiChargeConfirmations.value
     ? 'AI charge confirmations restored.'
-    : 'AI charge confirmations hidden. AI operations still require an explicit button click.';
+    : 'AI charge confirmations hidden.';
 }
 
 async function deleteStoryWork(workId: string): Promise<void> {
@@ -205,21 +205,21 @@ function provider() {
 }
 
 async function saveProvider(): Promise<void> {
-  message.value = 'Saving provider settings locally…';
+  message.value = 'Saving…';
   try {
     await requestProviderPermission();
     await browser.runtime.sendMessage({ type: 'save-provider', provider: provider() });
     providerConfigured.value = true;
-    message.value = 'Provider settings saved locally. No connection test was made.';
+    message.value = 'Saved.';
   } catch (error) { message.value = error instanceof Error ? error.message : 'Provider settings could not be saved.'; }
 }
 
 async function testProvider(): Promise<void> {
-  message.value = 'Testing connection… this may incur a small provider charge.';
+  message.value = 'Testing connection…';
   try {
     await requestProviderPermission();
     await browser.runtime.sendMessage({ type: 'test-provider', provider: provider() });
-    message.value = 'Connection successful. Provider settings were not saved.';
+    message.value = 'Connection works.';
   } catch (error) { message.value = error instanceof Error ? error.message : 'Connection failed.'; }
 }
 
@@ -319,7 +319,7 @@ async function clearData(): Promise<void> {
 async function clearApiKey(): Promise<void> {
   await browser.runtime.sendMessage({ type: 'clear-provider-credential' });
   apiKey.value = '';
-  message.value = 'Provider credential cleared. Other settings and transformations were kept.';
+  message.value = 'API key cleared.';
 }
 
 async function copyDiagnostics(): Promise<void> {
@@ -332,8 +332,8 @@ async function copyDiagnostics(): Promise<void> {
 <template>
   <main>
     <h1>CanonShifter settings</h1>
-    <p>Story text is sent directly to your configured provider only after you choose Generate. For multi-chapter continuity, this can include selected chapters and causal prior chapters. Provider charges and retention policies apply.</p>
-    <p>CanonShifter stores credentials and settings locally, requests larger local extension storage for work-sized chapter results and resumable planning artifacts, does not synchronize credentials, and sends no telemetry. Extension storage is not a dedicated secrets vault.</p>
+    <p>When you generate, CanonShifter sends the story text needed for that job to the AI provider you chose. A multi-chapter job may also send earlier chapters for context. Your provider’s prices and retention policy apply.</p>
+    <p>Your API key, settings, and saved chapters stay in this Firefox profile. API keys are left out of backups and diagnostics. CanonShifter has no telemetry. Firefox extension storage is not a password manager.</p>
     <button v-if="!acknowledged" @click="acknowledge">I understand</button>
     <template v-if="acknowledged">
       <nav aria-label="Settings menus">
@@ -376,9 +376,10 @@ async function copyDiagnostics(): Promise<void> {
         <datalist id="models"><option v-for="candidate in models" :key="candidate.id" :value="candidate.id">{{ candidate.name }}{{ candidate.contextLimit ? ` — ${candidate.contextLimit} context` : '' }}</option></datalist>
         <label>Context limit{{ catalogVerified ? ' (catalog verified)' : '' }} <input v-model.number="contextLimit" data-testid="context-limit" type="number" min="256" required :readonly="catalogVerified"></label>
         <label>Context profile<select v-model="contextProfile" data-testid="context-profile" @change="saveContextProfile"><option value="1m">1M (Default)</option><option value="262k">262k</option><option value="131k">131k</option></select></label>
-        <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo profile: temperature 1, top-p 0.95. Standard routes disable reasoning; a :thinking model remains an explicit thinking opt-in.</p>
+        <p v-if="isNanoGptEndpoint(baseUrl.trim()) && /mimo-v2\.5/iu.test(model)">MiMo uses temperature 1 and top-p 0.95. Choose a <code>:thinking</code> model when you want the slower thinking route.</p>
+        <p>Saving stores these settings without contacting the provider. Testing sends a small request, which your provider may charge for.</p>
         <div class="provider-actions">
-          <button data-testid="save-provider" :disabled="!baseUrl || !model" @click="saveProvider">Save</button>
+          <button data-testid="save-provider" :disabled="!baseUrl || !model" @click="saveProvider">Save settings</button>
           <button data-testid="test-provider" :disabled="!baseUrl || !model" @click="testProvider">Test connection</button>
         </div>
         <button :disabled="!baseUrl" @click="loadModels">Load available models</button>
@@ -386,7 +387,7 @@ async function copyDiagnostics(): Promise<void> {
         <label class="checkbox-label"><input v-model="showAiChargeConfirmations" data-testid="show-ai-charge-confirmations" type="checkbox" @change="setAiChargeConfirmations"> Show AI charge confirmations</label>
         <p role="status" aria-live="polite">{{ message }}</p>
         <h2>Data</h2>
-        <section aria-labelledby="story-storage-heading"><h3 id="story-storage-heading">Story storage · {{ formatBytes(storyStorage.totalBytes) }}</h3><p v-if="!storyStorage.works.length">No transformed chapter data retained.</p><ul v-else><li v-for="work in storyStorage.works" :key="work.workId"><span>Work {{ work.workId }} · {{ work.chapters }} chapter{{ work.chapters === 1 ? '' : 's' }} · {{ formatBytes(work.bytes) }}</span> <button :data-testid="`delete-story-work-${work.workId}`" @click="deleteStoryWork(work.workId)">Delete work data</button></li></ul></section>
+        <section aria-labelledby="story-storage-heading"><h3 id="story-storage-heading">Story storage · {{ formatBytes(storyStorage.totalBytes) }}</h3><p v-if="!storyStorage.works.length">No saved transformed chapters.</p><ul v-else><li v-for="work in storyStorage.works" :key="work.workId"><span>Work {{ work.workId }} · {{ work.chapters }} chapter{{ work.chapters === 1 ? '' : 's' }} · {{ formatBytes(work.bytes) }}</span> <button :data-testid="`delete-story-work-${work.workId}`" @click="deleteStoryWork(work.workId)">Delete work data</button></li></ul></section>
         <button @click="exportBackup">Export credential-free backup</button>
         <label>Restore backup <input ref="restoring" type="file" accept=".canonshifter,application/zip,application/json" @change="importBackup"></label>
         <button @click="clearData">Delete all CanonShifter data</button>

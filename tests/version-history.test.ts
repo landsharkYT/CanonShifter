@@ -30,7 +30,7 @@ describe('Version history', () => {
 
   it('shows lineage metadata and selects exactly one chapter version', async () => {
     const wrapper = mount(App); await flushPromises();
-    expect(wrapper.text()).toContain('AO3 work 12345 * Example * 1 chapter');
+    expect(wrapper.text()).toContain('Work 12345 · Example · 1 chapter');
     expect(wrapper.text()).toContain('Based on V1');
     const radios = wrapper.findAll<HTMLInputElement>('input[type="radio"]');
     expect(radios.filter((radio) => radio.element.checked)).toHaveLength(1);

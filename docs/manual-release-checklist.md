@@ -6,14 +6,57 @@ Use Node 24.18.0 and npm 11.16.0. Install dependencies with `npm ci`, run `npm r
 
 `npm run test:e2e` installs the test archive as a temporary add-on and requires Firefox 140 or newer. Set `FIREFOX_BINARY` and `GECKODRIVER_PATH` when they are not on the default paths.
 
-1. Create the report after the evidence archives and full fixture pack exist: `npm run evidence:init -- docs/verification/<release>-hardening-report.json`. Confirm it identifies the intended commit, pinned tools, AO3-only publish candidate, paired sources, localhost-enabled Evidence Lab archive, generated fixtures, and all SHA-256 hashes. Install the Evidence Lab archive for synthetic checks. Keep the separate AO3-only publish candidate for step 5's public smoke test; do not substitute a development build.
-2. Run `npm run evidence:stories` and keep `npm run evidence:stories:serve` open. With the Evidence Lab archive, open the five synthetic works from the printed local index: **The Last Train from Bellweather** (short single chapter), **A Map of Borrowed Rooms** (multi-chapter), **Salt in the Signal** (tag-heavy), **Instructions for Returning a Moon** (author notes and two images), and **The Glass Orchard** (oversized recovery fixture). Use its matching 1M, 262k, or 131k edition for each recovery scenario. Do not use `--compact` for release evidence.
-3. Confirm no story content leaves Firefox before Generate; after Generate, confirm only the configured provider receives it.
-4. Opt in to the required NanoGPT smoke test by entering the key in the extension options page. Do not pass the key through a shell command or commit it. Give every built-in preset two suitable qualitative checks through the release MiMo route. For Strengthen a tag, Add a tag, and Remove a tag, run one check with Tag context and one without. After any prompt wording change, rerun both affected examples. Confirm target completion, plot/dialogue/chronology preservation, absence of unrelated edits, valid formatting, fixed-image preservation, and no prompt artifacts, rationale, or changelog. Confirm that Soften selected content cannot start until a content category is supplied. If NanoGPT is unavailable, stop and postpone publication rather than substituting a custom endpoint.
-5. Install the exact AO3-only publish candidate and run one paid NanoGPT transformation across at least two chapters of a publicly accessible AO3 work that you own or have permission to use. Record it as `publicAo3Smoke`; this is the only public story required. Check reload restoration, source/transformed controls, per-work automatic application, global pause, cancellation, stale detection, backup/restore, deletion, author-note hiding, fixed-image preservation, and popup closure/reopening during streaming.
-6. On oversized chapters, cover all three Context profiles and recovery paths: 1M with a browser restart and resume after at least one checkpoint; 262k with one deliberately identified seam repaired and re-reviewed; and 131k with a provider output-limit response followed by **Retry with smaller sections**. Oversized planning may use several bounded `chapter-planning` calls plus synthesis before section generation. Use saved receipts to record every ordered call phase, section count, prompt/completion totals, charge, and per-job spending cap. Confirm no omitted or duplicated passage, images remain in order, completed checkpoints survive recovery, and no unrelated provider calls occur.
-7. Record the release version and date, Firefox version, exact model ID, synthetic work IDs and fixture hashes from `.evidence/stories/manifest.json`, preset outcomes, whether usage and saved receipt data appeared, the verified NanoGPT route name, and any unexpected behavior. Record only the route name—not a full URL. Do not record story excerpts, transformed text, screenshots containing prose, raw responses, browser profiles, exports, or credentials. Delete the temporary provider credential when finished.
-8. Confirm changing or clearing the provider revoked the previous provider-origin permission and that authenticated provider requests reject redirects.
-9. Import malformed, oversized, credential-bearing, and unsafe-markup backup fixtures and confirm each is rejected without changing retained data.
-10. Review every accepted build-time vulnerability and stop if an acceptance is expired or its reachability assumptions changed.
-11. Set the report status to `passed`, then run `npm run evidence:validate -- docs/verification/<release>-hardening-report.json`. A failed validator is a release blocker.
+1. Prepare the evidence report.
+   - Build the evidence archives and full fixture pack.
+   - Run `npm run evidence:init -- docs/verification/<release>-hardening-report.json`.
+   - Check the commit, pinned tools, publish candidate, source archive, Evidence Lab archive, fixtures, and SHA-256 hashes.
+   - Install the Evidence Lab archive for synthetic checks.
+   - Keep the AO3-only publish candidate for the public smoke test.
+
+2. Start the synthetic stories.
+   - Run `npm run evidence:stories`.
+   - Keep `npm run evidence:stories:serve` running.
+   - Open all five works from the printed local index.
+   - Use the matching 1M, 262k, or 131k edition of **The Glass Orchard** for each recovery check.
+   - Release evidence must use the full fixtures, not `--compact` editions.
+
+3. Check the provider boundary.
+   - Before Generate, confirm that no story content leaves Firefox.
+   - After Generate, confirm that story content goes only to the configured provider.
+
+4. Run the NanoGPT preset checks.
+   - Enter the temporary key in extension settings. Keep it out of commands and Git.
+   - Run two suitable checks for every built-in preset through the release MiMo route.
+   - For each tag preset, run one check with Tag context and one without it.
+   - After prompt wording changes, rerun the affected examples.
+   - Check the requested change, plot, dialogue, chronology, formatting, images, and unrelated passages.
+   - Reject output containing prompt text, rationale, or a changelog.
+   - Confirm that **Soften selected content** requires a content category.
+   - Postpone the release if NanoGPT is unavailable.
+
+5. Run the public AO3 smoke test.
+   - Install the exact AO3-only publish candidate.
+   - Transform at least two chapters of a public AO3 work you own or have permission to use.
+   - Record the run as `publicAo3Smoke`.
+   - Check reload, Source and Transformed controls, automatic application, pause, cancellation, stale detection, backup and restore, deletion, notes, images, and popup reopening during streaming.
+
+6. Check oversized chapters.
+   - On 1M, restart Firefox after a checkpoint and resume.
+   - On 262k, repair and re-review one known seam.
+   - On 131k, trigger the output limit and use **Retry with smaller sections**.
+   - Record call phases, section counts, token totals, charges, and the spending cap from saved receipts.
+   - Check for missing or repeated passages, image order, checkpoint recovery, and unexpected provider calls.
+
+7. Finish the report.
+   - Record the release date and version, Firefox version, model ID, fixture IDs and hashes, preset outcomes, receipts, route name, and unexpected behavior.
+   - Record the route name without its full URL.
+   - Leave out story prose, transformed text, prose-bearing screenshots, raw responses, browser profiles, exports, and credentials.
+   - Delete the temporary provider key.
+
+8. Change or clear the provider and confirm that the old origin permission is removed. Confirm that authenticated requests reject redirects.
+
+9. Import malformed, oversized, credential-bearing, and unsafe-markup backup fixtures. Confirm that each rejection leaves saved data unchanged.
+
+10. Review every accepted build-time vulnerability. Stop if an acceptance expired or its reachability changed.
+
+11. Set the report status to `passed`. Run `npm run evidence:validate -- docs/verification/<release>-hardening-report.json`. A failed validator blocks the release.

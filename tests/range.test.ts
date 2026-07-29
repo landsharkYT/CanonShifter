@@ -121,12 +121,12 @@ describe('range job service', () => {
     expect(partitions.map((partition) => partition.map(({ chapterId }) => chapterId))).toEqual([['1'], ['2']]);
   });
 
-  it('checkpoints completed chapters and pauses on failure without losing accepted results', () => {
+  it('checkpoints completed chapters and fails resumably without losing accepted results', () => {
     const job = createRangeJob({ snapshot, startChapterId: '1', endChapterId: '3', instruction: 'Polish.', providerOrigin: 'https://nano-gpt.com', model: 'mimo' });
     const afterOne = recordChapterResult(job, '1', 'result-1');
     const failed = recordChapterFailure(afterOne, '2', 'network failed');
     expect(failed.chapterStates).toMatchObject({ '1': { status: 'transformed', resultId: 'result-1' }, '2': { status: 'failed', error: 'network failed' }, '3': { status: 'source' } });
-    expect(failed.status).toBe('paused');
+    expect(failed.status).toBe('failed');
   });
 
   it('retains a paid receipt when a chapter fails after the provider responds', () => {

@@ -31,7 +31,7 @@ onMounted(load);
 async function load(): Promise<void> {
   error.value = '';
   state.value = await browser.runtime.sendMessage({ type: 'get-version-history-state' }) as HistoryState | undefined;
-  if (!state.value) error.value = 'No AO3 work history is prepared. Open Version history from Quick controls.';
+  if (!state.value) error.value = 'Open Version history from a supported story.';
 }
 function versionsFor(chapterId: string): ChapterVersion[] { return state.value?.versions.filter((version) => version.chapterId === chapterId) ?? []; }
 function selectedId(chapterId: string): string | undefined { return state.value?.selections.find((selection) => selection.chapterId === chapterId)?.versionId; }
@@ -90,10 +90,10 @@ async function openExportWorkspace(): Promise<void> {
 
 <template>
   <main>
-    <header><div><h1>Version history</h1><p v-if="state">AO3 work {{ state.workId }}<template v-if="state.workTitle"> * {{ state.workTitle }}</template> * {{ activeChapters.length }} chapter{{ activeChapters.length === 1 ? '' : 's' }}</p></div><div v-if="state" class="actions"><button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button></div></header>
+    <header><div><h1>Version history</h1><p v-if="state">Work {{ state.workId }}<template v-if="state.workTitle"> · {{ state.workTitle }}</template> · {{ activeChapters.length }} chapter{{ activeChapters.length === 1 ? '' : 's' }}</p></div><div v-if="state" class="actions"><button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button></div></header>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <p v-if="status" class="notice" role="status">{{ status }}</p>
-    <p v-if="state?.locked" class="notice">History is read-only while this work has active or resumable generation.</p>
+    <p v-if="state?.locked" class="notice">Finish or cancel the current job before changing version history.</p>
     <section v-if="state" aria-label="Active chapters">
       <details v-for="chapter in activeChapters" :key="chapter.chapterId" :open="chapter.chapterId === state.currentChapterId || versionsFor(chapter.chapterId).length > 1">
         <summary>{{ chapter.ordinal }}. {{ chapter.title }} · {{ versionsFor(chapter.chapterId).length }} version{{ versionsFor(chapter.chapterId).length === 1 ? '' : 's' }}</summary>

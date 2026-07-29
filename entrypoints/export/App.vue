@@ -35,7 +35,7 @@ async function refresh(): Promise<void> {
   warnings.value = [];
   try {
     state.value = await browser.runtime.sendMessage({ type: 'get-export-workspace-state', scope: scope.value, includeNotes: includeNotes.value }) as ExportState | undefined;
-    if (!state.value) error.value = 'No work is prepared. Open Export from a supported work page.';
+    if (!state.value) error.value = 'Open Export from a supported story.';
   } catch (cause) {
     state.value = undefined;
     error.value = cause instanceof Error ? cause.message : 'CanonShifter could not prepare this export.';
@@ -119,7 +119,7 @@ function nodeText(nodes: ExportNode[] | undefined): string {
         <ol><li v-for="chapter in state.composition.chapters" :key="chapter.chapterId"><span>{{ chapter.ordinal }}. {{ chapter.title }}</span><strong>{{ chapter.selection }}</strong></li></ol>
         <p>{{ state.imageCount }} story image{{ state.imageCount === 1 ? '' : 's' }} will be fetched only when you export. Unavailable images become alt-text markers.</p>
       </section>
-      <p v-if="state.locked" class="warning">Export is temporarily unavailable while this work is being changed.</p>
+      <p v-if="state.locked" class="warning">Finish or cancel the active job before exporting.</p>
       <div class="actions"><button :disabled="busy || state.locked" data-testid="export-pdf" @click="create('pdf')">Print / Save PDF</button><button :disabled="busy || state.locked" data-testid="export-epub" @click="create('epub')">Download EPUB</button><button :disabled="busy || state.locked" data-testid="export-md" @click="create('md')">Download Markdown</button><button :disabled="busy || state.locked" data-testid="export-txt" @click="create('txt')">Download TXT</button></div>
       <p class="legal">For personal reading use. You are responsible for respecting the work’s copyright and the source platform’s terms.</p>
     </template>

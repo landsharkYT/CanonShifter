@@ -1,10 +1,21 @@
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { browser } from 'wxt/browser';
 import { runContentReader } from '../src/adapters/run-content-reader';
-import { acquireFanFictionWork, extractFanFictionPage } from '../src/fanfiction-net/extract';
+import {
+  acquireFanFictionWork,
+  extractFanFictionPage,
+  fanFictionStoryElement,
+  FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID
+} from '../src/fanfiction-net/extract';
+import { enableFanFictionStorySelection } from '../src/fanfiction-net/selection';
+
+declare const __CANONSHIFTER_E2E__: boolean;
 
 export default defineContentScript({
-  matches: ['https://www.fanfiction.net/s/*'],
+  matches: [
+    'https://www.fanfiction.net/s/*',
+    ...(__CANONSHIFTER_E2E__ ? ['http://127.0.0.1/fanfiction-net-desktop/s/*'] : [])
+  ],
   registration: 'runtime',
   main: async (ctx) => {
     const access = await browser.runtime.sendMessage({
@@ -14,8 +25,13 @@ export default defineContentScript({
     })
       .catch(() => ({ enabled: true })) as { enabled?: boolean };
     if (access.enabled === false) return;
-    const extraction = await extractFanFictionPage(document, location.href);
-    const story = document.querySelector<HTMLElement>('#storytext');
+    const extraction = await extractFanFictionPage(
+      document,
+      location.href,
+      __CANONSHIFTER_E2E__ ? FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID : undefined
+    );
+    const story = fanFictionStoryElement(document, FANFICTION_NET_DESKTOP_PAGE_FAMILY_ID);
+    enableFanFictionStorySelection(story);
     let acquisitionController: AbortController | undefined;
     let acquisitionProgress: { completed: number; total: number; chapterOrdinal?: number } | undefined;
     async function acquire() {

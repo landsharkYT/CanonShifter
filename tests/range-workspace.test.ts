@@ -112,7 +112,7 @@ describe('Range workspace', () => {
           snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
           startChapterId: '1', endChapterId: '1', instruction: 'Polish.', verifyAdherence: false,
           contextBasis: 'current-reading', providerOrigin: 'https://nano-gpt.com', model: 'mimo',
-          status: 'paused', phase: 'transforming', accumulatedChargeUsd: 0,
+          status: 'failed', phase: 'transforming', accumulatedChargeUsd: 0,
           chapterStates: { '1': { status: 'failed', failureKind: 'provider-output-limit', error: 'Provider limit.' } },
           sectionedChapters: { '1': { sections: [], checkpoints: [], outputLimitRetries: 2 } },
           createdAt: '2026-07-21T12:00:00.000Z', updatedAt: '2026-07-21T12:00:00.000Z'
@@ -126,6 +126,7 @@ describe('Range workspace', () => {
     const wrapper = mount(App);
     await flushPromises();
 
+    expect(wrapper.get('[aria-labelledby="progress-heading"] [role="status"]').text()).toContain('failed');
     expect(wrapper.get<HTMLButtonElement>('.actions .primary').text()).toBe('Retry smaller');
   });
 

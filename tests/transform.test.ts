@@ -136,6 +136,8 @@ describe('transformation service', () => {
     expect(request.messages[0].content).toContain('imitate the observable style');
     expect(request.messages[0].content).toContain('paragraphing, deliberate line breaks, scene-break conventions');
     expect(request.messages[0].content).toContain('emphasis and strong emphasis');
+    expect(request.messages[0].content).toContain('Do not introduce accidental spelling, grammar, punctuation, capitalization, missing-space, or joined-word errors');
+    expect(request.messages[0].content).toContain('Preserve intentional nonstandard language, dialect, idiolect');
     expect(request.messages[0].content).toContain('reader instruction takes precedence');
     expect(request.messages[0].content).toContain('Do not use Markdown fences');
     expect(request.messages[0].content).not.toContain('paragraph order');

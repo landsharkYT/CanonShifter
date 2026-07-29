@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import contentScript from '../entrypoints/ao3.content';
 import type { RuntimeMessage } from '../src/messages';
+import type { InlineTargetStatus } from '../src/inline-editing';
 
 const browserMock = vi.hoisted(() => ({
   runtime: {
@@ -68,6 +69,71 @@ describe('AO3 reader messaging', () => {
         selectedText: 'Story',
         selectedCharacters: 5
       }
+    });
+  });
+
+  it('maps a multi-paragraph Inline selection in AO3 official chapter markup', async () => {
+    document.body.innerHTML = `
+      <div id="workskin">
+        <div id="chapters">
+          <div class="chapter" id="chapter-1">
+            <div class="chapter preface group">
+              <div class="summary module"><blockquote class="userstuff"><p>Summary text.</p></blockquote></div>
+              <div class="notes module"><blockquote class="userstuff"><p>Author note.</p></blockquote></div>
+            </div>
+            <div class="userstuff module" role="article">
+              <h3 class="landmark heading" id="work">Chapter Text</h3>
+              <p>Morning light filled the room, and Jessica looked away.</p>
+              <p>Nothing had changed, though everything felt different.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const paragraphs = document.querySelectorAll('#chapters [role="article"] p');
+    const first = paragraphs[0]!.firstChild as Text;
+    const second = paragraphs[1]!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(first, first.data.indexOf('Jessica'));
+    range.setEnd(second, second.data.indexOf('different') + 'different'.length);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const inline = await listener?.({ type: 'get-inline-selection' }) as InlineTargetStatus | undefined;
+    expect(inline).toMatchObject({ status: 'eligible', target: { chapterId: '1' } });
+    if (!inline || typeof inline !== 'object' || !('status' in inline) || inline.status !== 'eligible') return;
+    expect(inline.target.selectedText.replace(/\s+/gu, ' ').trim()).toBe(
+      'Jessica looked away. Nothing had changed, though everything felt different'
+    );
+  });
+
+  it('maps an Inline selection through AO3 work-skin wrappers that sanitize out of the model HTML', async () => {
+    document.body.innerHTML = `
+      <div id="workskin"><div id="chapters"><div class="chapter" id="chapter-1">
+        <div class="userstuff module" role="article">
+          <h3 class="landmark heading" id="work">Chapter Text</h3>
+          <div class="scene"><p>Before <span class="thought">the selected passage</span> after.</p></div>
+        </div>
+      </div></div></div>
+    `;
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const text = document.querySelector('.thought')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, text.length);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    await expect(listener?.({ type: 'get-inline-selection' })).resolves.toMatchObject({
+      status: 'eligible',
+      target: { chapterId: '1', selectedText: 'the selected passage' }
     });
   });
 
