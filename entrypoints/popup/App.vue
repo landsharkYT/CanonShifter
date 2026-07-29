@@ -6,7 +6,8 @@ import type {
   InstructionImprovementTargetContext,
   InstructionImprovementTargetSnapshot,
   PageInfo,
-  PresetDraftOrigin
+  PresetDraftOrigin,
+  WorkAcquisitionProgress
 } from '../../src/messages';
 import type { InstructionImprovement, ProviderSettings, TokenUsage } from '../../src/retention/service';
 import {
@@ -21,7 +22,9 @@ import {
 } from '../../src/transformation/service';
 import { isNanoGptEndpoint } from '../../src/provider/client';
 import { effectiveContextCapacity } from '../../src/provider/context-profile';
+import { effectiveMaximumOutputTokens } from '../../src/provider/output-limit';
 import { planTransformationSections, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudgetForCapacity, transformationContentSegments } from '../../src/range/sectioning';
+import { estimateRangeCharge } from '../../src/range/cost';
 import { TRANSFORMATION_PRESETS, cloneGuardrails, sameGuardrails, transformationInstructionError, transformationInstructionIssue, type UserPreset } from '../../src/presets';
 import type { RangeJob } from '../../src/range/service';
 import { tagCount } from '../../src/tag-context';
@@ -30,6 +33,8 @@ import {
   INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
   instructionImprovementMessages
 } from '../../src/instruction-improvement';
+import { literoticaPageBreaks, withoutLiteroticaPageBreaks } from '../../src/literotica/pagination';
+import { inlineContext, type InlineEditTarget, type InlineInsertionLength, type InlineTargetStatus } from '../../src/inline-editing';
 
 declare const __CANONSHIFTER_SECTIONED_GENERATION__: boolean;
 
@@ -40,6 +45,7 @@ const error = ref('');
 const connectingToReader = ref(false);
 const session = ref<GenerationSession>();
 const rangeJob = shallowRef<RangeJob>();
+const readerDetached = ref(false);
 const otherActive = ref<GenerationSession>();
 const now = ref(Date.now());
 const paused = ref(false);
@@ -54,7 +60,7 @@ const fanFictionPageFamily = shallowRef<{
 const providerSummary = shallowRef<{ provider?: Omit<ProviderSettings, 'apiKey'>; available: boolean; pricingKnown: boolean; warning?: string }>();
 const providerReady = ref(false);
 const startingGeneration = ref(false);
-const acquisitionProgress = shallowRef<{ completed: number; total: number; chapterOrdinal?: number }>();
+const acquisitionProgress = shallowRef<WorkAcquisitionProgress>();
 const aiChoosesLength = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.aiChoice);
 const minLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.minPercent);
 const maxLengthPercent = ref(DEFAULT_TRANSFORMATION_GUARDRAILS.length.maxPercent);
@@ -74,6 +80,10 @@ const providerOperationBusy = ref(false);
 const replacingInstructionImprovement = ref(false);
 const replacingInstructionImprovementUpdatedAt = ref<number>();
 const useImprovementTargetContext = ref(false);
+const inlineMode = ref(false);
+const inlineTargetStatus = shallowRef<InlineTargetStatus>();
+const inlineMinimumWords = ref(0);
+const inlineMaximumWords = ref(1000);
 const instructionIssue = computed(() => transformationInstructionIssue(instruction.value));
 const instructionValidationError = computed(() => instructionIssue.value && instructionIssue.value !== 'required'
   ? transformationInstructionError(instruction.value) : undefined);
@@ -102,6 +112,9 @@ const selectedChapterVersion = computed(() => {
 });
 const displayedReceipt = computed(() => selectedChapterVersion.value ?? page.value?.saved);
 const transformationBaseText = computed(() => selectedChapterVersion.value?.transformedHtml ?? extracted.value?.modelText ?? '');
+const generationBaseText = computed(() => inlineMode.value && inlineTargetStatus.value?.status === 'eligible'
+  ? inlineTargetStatus.value.target.selectedHtml
+  : transformationBaseText.value);
 const visibleChapter = computed(() => {
   const extraction = extracted.value;
   if (!extraction) return undefined;
@@ -129,7 +142,8 @@ const visibleReadingText = computed(() => {
 });
 const visibleWordCounts = computed(() => chapterWordCountComparison(
   visibleChapter.value?.sourceText ?? '',
-  visibleReadingText.value
+  visibleReadingText.value,
+  extracted.value?.sourceId
 ));
 const availableTagCount = computed(() => tagCount(extracted.value?.tagContext));
 const tagContextAvailable = computed(() => availableTagCount.value > 0);
@@ -151,22 +165,34 @@ const historyAvailable = computed(() => {
   for (const version of page.value?.chapterVersions ?? []) counts.set(version.chapterId, (counts.get(version.chapterId) ?? 0) + 1);
   return [...counts.values()].some((count) => count >= 2);
 });
+const providerMaximumOutputTokens = computed(() => providerSummary.value?.provider
+  ? effectiveMaximumOutputTokens(providerSummary.value.provider)
+  : undefined);
+const providerOutputLimitDisclosure = computed(() => {
+  const provider = providerSummary.value?.provider;
+  const maximum = providerMaximumOutputTokens.value;
+  if (!provider || maximum === undefined || provider.maxOutputTokens === undefined || maximum >= provider.maxOutputTokens) return undefined;
+  return `Effective route limit: ${maximum.toLocaleString()} output tokens (provider catalog: ${provider.maxOutputTokens.toLocaleString()}). Longer chapters use sectioned generation.`;
+});
 const budget = computed(() => extracted.value && providerSummary.value?.provider
   ? estimateTransformationBudget({
       instruction: instruction.value,
-      sourceText: transformationBaseText.value,
+      sourceText: generationBaseText.value,
       model: providerSummary.value.provider.model,
       includeUsage: isNanoGptEndpoint(providerSummary.value.provider.baseUrl),
       contextLimit: effectiveContextCapacity(providerSummary.value.provider.contextProfile, providerSummary.value.provider.contextLimit),
-      maximumOutputTokens: providerSummary.value.provider.maxOutputTokens,
+      maximumOutputTokens: providerMaximumOutputTokens.value,
       guardrails: selectedGuardrails(),
-      tagContext: includeTagContext.value ? extracted.value.tagContext : undefined
+      tagContext: includeTagContext.value ? extracted.value.tagContext : undefined,
+      sourceId: extracted.value.sourceId
     })
   : undefined);
 const sectionPlan = computed(() => {
   const extraction = extracted.value;
   const provider = providerSummary.value?.provider;
-  if (budget.value?.fits !== false || !__CANONSHIFTER_SECTIONED_GENERATION__ || !extraction || provider?.maxOutputTokens === undefined) return undefined;
+  const maximumOutputTokens = providerMaximumOutputTokens.value;
+  const requiresPagination = extraction?.sourceId === 'literotica' && literoticaPageBreaks(transformationBaseText.value).length > 0;
+  if (inlineMode.value || (budget.value?.fits !== false && !requiresPagination) || !__CANONSHIFTER_SECTIONED_GENERATION__ || !extraction || !provider || maximumOutputTokens === undefined) return undefined;
   try {
     let imageIndex = 0;
     const sourceSegments = extraction.segments.map((segment) => segment.kind === 'html'
@@ -176,11 +202,12 @@ const sectionPlan = computed(() => {
     const variableTokens = estimateTokens(instruction.value + JSON.stringify(includeTagContext.value ? extraction.tagContext : undefined));
     const plan = planTransformationSections({
       segments: transformationContentSegments(transformationBaseText.value, transformationBaseText.value === extraction.modelText ? sourceSegments : undefined),
-      maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens, selectedGuardrails().length, contextCapacity, variableTokens)
+      maximumSourceTokens: sectionSourceTokenBudgetForCapacity(maximumOutputTokens, selectedGuardrails().length, contextCapacity, variableTokens),
+      literoticaPagination: extraction.sourceId === 'literotica'
     });
     return plan.sections.every((section) => sectionRequestFitsCapacity(
       section,
-      sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, provider.maxOutputTokens!),
+      sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, maximumOutputTokens),
       contextCapacity,
       variableTokens
     )) ? plan : undefined;
@@ -191,14 +218,15 @@ const maximumCost = computed(() => {
   const pricing = providerSummary.value?.pricingKnown ? providerSummary.value.provider?.pricing : undefined;
   if (!pricing || !budget.value) return undefined;
   const plan = sectionPlan.value;
-  const maximumOutput = providerSummary.value?.provider?.maxOutputTokens;
-  if (!plan || maximumOutput === undefined) return (budget.value.inputTokens * pricing.inputPerMillion + budget.value.reservedOutputTokens * pricing.outputPerMillion) / 1_000_000;
-  const sectionOutput = plan.sections.reduce((total, section) => total + sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, maximumOutput), 0);
-  const seams = Math.max(0, plan.sections.length - 1);
-  const inputTokens = Math.ceil(budget.value.inputTokens * 3 + plan.sections.length * 10_000 + sectionOutput * 2);
-  const outputTokens = sectionOutput + (plan.sections.length + 1) * Math.min(4_096, maximumOutput)
-    + 2_048 + seams * (Math.min(4_096, maximumOutput) + Math.min(2_048, maximumOutput));
-  return (inputTokens * pricing.inputPerMillion + outputTokens * pricing.outputPerMillion) / 1_000_000;
+  const maximumOutput = providerMaximumOutputTokens.value;
+  const outputReserve = plan && maximumOutput !== undefined
+    ? plan.sections.reduce((total, section) => total + sectionOutputTokenBudget(section.sourceTokens, selectedGuardrails().length, maximumOutput), 0)
+    : budget.value.reservedOutputTokens;
+  return estimateRangeCharge({
+    budgets: [budget.value], sectionPlans: [plan], chapterOutputReserves: [outputReserve],
+    sourceTokens: estimateTokens(transformationBaseText.value), planningPartitions: 0,
+    verifyAdherence: false, maximumOutputTokens: maximumOutput, pricing
+  }).maximum * 1.05;
 });
 const thinkingRouteSelected = computed(() => /:thinking(?:$|[-:])/iu.test(providerSummary.value?.provider?.model ?? ''));
 const longContextPricingRisk = computed(() => isNanoGptEndpoint(providerSummary.value?.provider?.baseUrl ?? '') && (budget.value?.inputTokens ?? 0) >= 200_000);
@@ -207,7 +235,16 @@ const providerOrigin = computed(() => {
   if (!baseUrl) return 'Provider not configured';
   try { return new globalThis.URL(baseUrl).origin; } catch { return 'Invalid provider'; }
 });
-const sourceVisible = computed(() => page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
+const sourceVisible = computed(() => page.value?.state === 'Generating'
+  ? page.value.presentation !== 'Transformed' && !page.value.displayHtml
+  : page.value?.state !== 'Transformed' && page.value?.state !== 'Unsaved');
+const rangeNeedsReview = computed(() => isRangeJob(rangeJob.value)
+  && Object.values(rangeJob.value.chapterStates).some(({ status }) => status === 'needs-review'));
+const displayState = computed(() => session.value?.status === 'failed'
+  ? rangeNeedsReview.value ? 'Needs review' : 'Failed'
+  : session.value?.status === 'cancelled'
+    ? 'Cancelled'
+    : page.value?.state);
 const hasSavedWork = computed(() => Boolean(page.value?.saved || page.value?.chapterResults?.length));
 const savedWorkEnabled = computed(() => page.value?.saved?.enabled ?? page.value?.chapterResultsEnabled ?? true);
 const generating = computed(() => session.value?.status === 'active');
@@ -218,13 +255,21 @@ const improvementTargetContext = computed<InstructionImprovementTargetContext | 
   const extraction = extracted.value;
   if (!extraction) return undefined;
   const chapter = extraction.chapters?.find(({ chapterId }) => chapterId === extraction.currentChapterId);
+  const inlineTarget = inlineMode.value && inlineTargetStatus.value?.status === 'eligible' ? inlineTargetStatus.value.target : undefined;
+  const selectedContext = inlineTarget ? inlineContext(inlineTarget) : undefined;
   return {
     targets: [{
       chapterId: extraction.currentChapterId,
       ordinal: chapter?.ordinal ?? 1,
       title: chapter?.title ?? 'Chapter 1',
-      baseText: transformationBaseText.value,
-      baseFingerprint: selectedChapterVersion.value?.versionId
+      baseText: inlineTarget
+        ? [selectedContext?.beforeHtml, `[[SELECTED]]${inlineTarget.selectedHtml}[[/SELECTED]]`, selectedContext?.afterHtml].filter(Boolean).join('\n')
+        : extraction.sourceId === 'literotica'
+        ? withoutLiteroticaPageBreaks(transformationBaseText.value)
+        : transformationBaseText.value,
+      baseFingerprint: inlineTarget
+        ? `inline:${inlineTarget.baseKind}:${inlineTarget.baseVersionId ?? inlineTarget.sourceFingerprint}:${inlineTarget.startHtmlOffset}:${inlineTarget.endHtmlOffset}`
+        : selectedChapterVersion.value?.versionId
         ? `version:${selectedChapterVersion.value.versionId}`
         : `source:${chapter?.fingerprint ?? extraction.fingerprint}`
     }]
@@ -269,7 +314,7 @@ const improvementOutputTokens = computed(() => {
   const provider = providerSummary.value?.provider;
   return Math.min(
     INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
-    provider?.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
+    provider ? effectiveMaximumOutputTokens(provider) ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS : INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
   );
 });
 const improvementFits = computed(() => {
@@ -322,7 +367,10 @@ const draftReady = ref(false);
 
 onMounted(async () => {
   const tab = await activeReaderTab();
-  if (!tab?.id) return;
+  if (!tab?.id) {
+    await restoreDetachedRangeJob();
+    return;
+  }
   tabId.value = tab.id;
   const preparingLiterotica = Boolean(tab.url?.match(/^https:\/\/(?:www|classic)\.literotica\.com\/s\/[^/?#]+/u));
   if (preparingLiterotica) {
@@ -348,6 +396,7 @@ onMounted(async () => {
     await refreshProviderSummary();
   } catch {
     connectingToReader.value = false;
+    if (await restoreDetachedRangeJob()) return;
     const literoticaStory = Boolean(tab.url?.match(/^https:\/\/(?:www|classic)\.literotica\.com\/s\/[^/?#]+/u));
     const literoticaSite = Boolean(tab.url?.match(/^https:\/\/(?:www|classic)\.literotica\.com\//u));
     if (literoticaStory) {
@@ -389,10 +438,26 @@ onMounted(async () => {
   }
 });
 
+async function restoreDetachedRangeJob(): Promise<boolean> {
+  const [state, retained] = await Promise.all([
+    Promise.resolve(browser.runtime.sendMessage({ type: 'get-range-workspace-state' })).catch(() => undefined) as Promise<{ job?: RangeJob } | undefined>,
+    Promise.resolve(browser.runtime.sendMessage({ type: 'get-retained-range-job' })).catch(() => undefined) as Promise<RangeJob | undefined>
+  ]);
+  const candidate = isRangeJob(state?.job) && !['completed', 'cancelled'].includes(state.job.status)
+    ? state.job
+    : retained;
+  if (!isRangeJob(candidate) || ['completed', 'cancelled'].includes(candidate.status)) return false;
+  rangeJob.value = candidate;
+  readerDetached.value = true;
+  error.value = '';
+  return true;
+}
+
 async function activeReaderTab() {
   const [activeTab] = await browser.tabs.query({ active: true, currentWindow: true });
-  const popupDocument = activeTab?.url?.startsWith('moz-extension://') && activeTab.url.endsWith('/popup.html');
-  if (activeTab && !popupDocument) return activeTab;
+  const extensionDocument = activeTab?.url?.startsWith('moz-extension://')
+    || activeTab?.url?.startsWith('chrome-extension://');
+  if (activeTab && !extensionDocument) return activeTab;
   const currentWindowTabs = await browser.tabs.query({ currentWindow: true });
   const currentReader = mostRecentReaderTab(currentWindowTabs);
   if (currentReader) return currentReader;
@@ -421,27 +486,43 @@ onUnmounted(() => {
   void persistDraft();
 });
 
-watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail, styleFidelityGuardrail, includeTagContext], () => {
+watch([instruction, aiChoosesLength, minLengthPercent, maxLengthPercent, dialogueGuardrail, strictGuardrail, styleFidelityGuardrail, includeTagContext, inlineMode, inlineMinimumWords, inlineMaximumWords], () => {
   if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   if (draftTimer) clearTimeout(draftTimer);
   draftTimer = setTimeout(() => {
     void browser.runtime.sendMessage({
       type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value?.workId,
-      instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value, includeTagContext: includeTagContext.value
+      instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value, includeTagContext: includeTagContext.value, inlineMode: inlineMode.value,
+      inlineInsertionLength: { minimumWords: inlineMinimumWords.value, maximumWords: inlineMaximumWords.value }
     });
   }, 300);
 });
 
 async function discoverPage(targetTabId: number, attempts = 4, delayMs = 150): Promise<PageInfo> {
   let lastError: unknown;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  let remainingAttempts = attempts;
+  let lastAcquisitionStep = '';
+  while (remainingAttempts > 0) {
     try {
       const response = await browser.tabs.sendMessage(targetTabId, { type: 'page-info' }) as PageInfo | undefined;
       if (!response?.extraction) throw new Error('The AO3 content script returned no page information.');
+      if (response.acquisition) {
+        acquisitionProgress.value = response.acquisition;
+        const step = `${response.acquisition.completed}/${response.acquisition.total}`;
+        remainingAttempts = step === lastAcquisitionStep ? remainingAttempts - 1 : attempts;
+        lastAcquisitionStep = step;
+        if (remainingAttempts > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          continue;
+        }
+        throw new Error('Complete-submission acquisition did not finish in time.');
+      }
+      acquisitionProgress.value = undefined;
       return response;
     } catch (error) {
       lastError = error;
-      if (attempt < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      remainingAttempts -= 1;
+      if (remainingAttempts > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
   throw lastError;
@@ -561,6 +642,15 @@ async function generate(): Promise<void> {
   otherActive.value = undefined;
   startingGeneration.value = true;
   try {
+    let inlineTarget: InlineEditTarget | undefined;
+    if (inlineMode.value) {
+      const targetStatus = await refreshInlineTarget();
+      if (targetStatus?.status !== 'eligible') {
+        error.value = targetStatus?.reason ?? 'Highlight one continuous passage inside the visible story before generating.';
+        return;
+      }
+      inlineTarget = targetStatus.target;
+    }
     const result = await browser.runtime.sendMessage({
       type: 'transform',
       tabId: tabId.value,
@@ -569,6 +659,8 @@ async function generate(): Promise<void> {
       guardrails: selectedGuardrails(),
       presetOrigin: presetOrigin.value,
       includeTagContext: includeTagContext.value,
+      inlineTarget,
+      ...(inlineTarget?.insertion ? { inlineInsertionLength: { minimumWords: inlineMinimumWords.value, maximumWords: inlineMaximumWords.value } } : {}),
       baselineState: page.value.state === 'Transformed' || page.value.state === 'Unsaved' ? page.value.state : 'Source',
       baselineHtml: page.value.displayHtml
     }) as { ok: boolean; error?: string; session?: GenerationSession; active?: GenerationSession } | undefined;
@@ -581,6 +673,7 @@ async function generate(): Promise<void> {
     } else {
       session.value = result.session;
       includeTagContext.value = result.session.includeTagContext === true;
+      if (inlineMode.value) inlineTargetStatus.value = { status: 'missing', reason: 'This selection is frozen for generation. Highlight another passage after it finishes.' };
     }
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'CanonShifter could not contact the background process.';
@@ -600,18 +693,13 @@ async function refreshGeneration(): Promise<void> {
   const response = await browser.runtime.sendMessage({
     type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId
   }) as { session: GenerationSession } | undefined;
-  const previousStatus = session.value?.status;
   session.value = response?.session;
   const retainedRangeJob = await browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId });
   rangeJob.value = isRangeJob(retainedRangeJob) ? retainedRangeJob : undefined;
   const providerStatus = await browser.runtime.sendMessage({ type: 'get-provider-operation-status' }) as { busy?: boolean } | undefined;
   providerOperationBusy.value = providerStatus?.busy === true;
   await refreshInstructionImprovement();
-  if (extracted.value.entireWork) await refreshPage().catch(() => undefined);
-  if (session.value?.status === 'completed' && previousStatus !== 'completed') {
-    instruction.value = '';
-    presetOrigin.value = undefined;
-    includeTagContext.value = false;
+  if (extracted.value.entireWork || (session.value && session.value.status !== 'active')) {
     await refreshPage().catch(() => undefined);
   }
 }
@@ -624,7 +712,7 @@ async function initializeEligiblePage(): Promise<void> {
   if (!tabId.value || !extracted.value) return;
   const [generation, draft, retainedPresets, retainedRangeJob, retainedImprovement, providerStatus] = await Promise.all([
     browser.runtime.sendMessage({ type: 'get-generation-session', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ session: GenerationSession } | undefined>,
-    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean }>,
+    browser.runtime.sendMessage({ type: 'get-instruction-draft', tabId: tabId.value, workId: extracted.value.workId }) as Promise<{ instruction: string; guardrails?: TransformationGuardrails; presetOrigin?: PresetDraftOrigin; includeTagContext?: boolean; inlineMode?: boolean; inlineInsertionLength?: InlineInsertionLength }>,
     browser.runtime.sendMessage({ type: 'list-user-presets' }) as Promise<UserPreset[] | undefined>,
     browser.runtime.sendMessage({ type: 'get-range-job', workId: extracted.value.workId }) as Promise<RangeJob | undefined>,
     browser.runtime.sendMessage({
@@ -642,6 +730,10 @@ async function initializeEligiblePage(): Promise<void> {
   instruction.value = generation?.session?.instruction ?? draft?.instruction ?? '';
   presetOrigin.value = generation?.session?.presetOrigin ?? draft?.presetOrigin;
   includeTagContext.value = tagContextAvailable.value && (generation?.session?.includeTagContext ?? draft?.includeTagContext ?? false);
+  inlineMode.value = Boolean(generation?.session?.inlineTarget ?? draft?.inlineMode);
+  inlineMinimumWords.value = draft?.inlineInsertionLength?.minimumWords ?? 0;
+  inlineMaximumWords.value = draft?.inlineInsertionLength?.maximumWords ?? 1000;
+  if (inlineMode.value && !generation?.session?.inlineTarget) await refreshInlineTarget();
   if (presetOrigin.value?.kind === 'user' && !userPresets.value.some(({ id }) => id === presetOrigin.value?.id)) {
     presetOrigin.value = undefined;
   }
@@ -653,6 +745,7 @@ async function initializeEligiblePage(): Promise<void> {
   strictGuardrail.value = restoredGuardrails.strict;
   styleFidelityGuardrail.value = restoredGuardrails.styleFidelity !== false;
   draftReady.value = true;
+  if (session.value && session.value.status !== 'active') await refreshPage().catch(() => undefined);
   if (!pollTimer) pollTimer = setInterval(() => { void refreshGeneration(); }, 500);
 }
 
@@ -796,6 +889,8 @@ async function applyInstructionImprovement(): Promise<void> {
   presetOrigin.value = undefined;
   setInstructionImprovement(undefined);
   proposedInstruction.value = '';
+  const providerStatus = await browser.runtime.sendMessage({ type: 'get-provider-operation-status' }) as { busy?: boolean } | undefined;
+  providerOperationBusy.value = providerStatus?.busy === true;
 }
 
 async function discardInstructionImprovement(): Promise<void> {
@@ -827,8 +922,27 @@ async function persistDraft(): Promise<void> {
   if (!draftReady.value || !tabId.value || !extracted.value || generating.value) return;
   await browser.runtime.sendMessage({
     type: 'save-instruction-draft', tabId: tabId.value, workId: extracted.value.workId,
-    instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value, includeTagContext: includeTagContext.value
+    instruction: instruction.value, guardrails: selectedGuardrails(), presetOrigin: presetOrigin.value, includeTagContext: includeTagContext.value, inlineMode: inlineMode.value,
+    inlineInsertionLength: { minimumWords: inlineMinimumWords.value, maximumWords: inlineMaximumWords.value }
   });
+}
+
+async function refreshInlineTarget(): Promise<InlineTargetStatus | undefined> {
+  if (!tabId.value) return undefined;
+  try {
+    const status = await browser.tabs.sendMessage(tabId.value, { type: 'get-inline-selection' }) as InlineTargetStatus;
+    inlineTargetStatus.value = status;
+    return status;
+  } catch {
+    const status: InlineTargetStatus = { status: 'ineligible', reason: 'CanonShifter could not map the current selection. Reopen the story and select it again.' };
+    inlineTargetStatus.value = status;
+    return status;
+  }
+}
+
+async function toggleInlineMode(): Promise<void> {
+  if (inlineMode.value) await refreshInlineTarget();
+  else inlineTargetStatus.value = undefined;
 }
 
 async function togglePaused(): Promise<void> {
@@ -932,6 +1046,10 @@ async function deleteTransformation(): Promise<void> {
 }
 
 async function openRangeWorkspace(): Promise<void> {
+  if (rangeJobOpen.value) {
+    await browser.runtime.sendMessage({ type: 'reopen-range-workspace', workId: rangeJob.value?.workId });
+    return;
+  }
   if (!tabId.value || !extracted.value) return;
   error.value = '';
   try {
@@ -1028,8 +1146,19 @@ function usageText(usage: TokenUsage): string {
 <template>
   <main>
     <header><h1>CanonShifter</h1><button @click="togglePaused">{{ paused ? 'Resume' : 'Pause' }}</button></header>
-    <p v-if="connectingToReader" class="progress" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Reading the complete Literotica submission…</p>
-    <template v-if="error">
+    <div v-if="connectingToReader" class="reader-acquisition" role="status" aria-live="polite">
+      <div class="acquisition-progress">
+        <p class="progress">Reading the complete Literotica submission<span v-if="acquisitionProgress"> · {{ acquisitionProgress.completed }} of {{ acquisitionProgress.total }} pages</span>…</p>
+        <progress
+          data-testid="reader-acquisition-progress"
+          :value="acquisitionProgress?.completed"
+          :max="acquisitionProgress?.total ?? 1"
+          aria-label="Complete Literotica submission reading progress"
+        ></progress>
+      </div>
+      <button v-if="acquisitionProgress" data-testid="cancel-reader-acquisition" @click="cancelAcquisition">Cancel</button>
+    </div>
+    <template v-else-if="error">
       <p class="error">{{ error }}</p>
       <button v-if="canReloadAo3" data-testid="reload-ao3" @click="reloadAo3Page">Reload AO3 page</button>
       <button
@@ -1045,9 +1174,9 @@ function usageText(usage: TokenUsage): string {
       <button v-if="otherActive" @click="focusActiveTab">Focus work {{ otherActive.workId }}</button>
     </template>
     <template v-else-if="eligible">
-      <p class="status">{{ page?.state }}</p>
+      <p class="status">{{ displayState }}</p>
       <div v-if="acquisitionProgress" class="range-summary" role="status" aria-live="polite">
-        <p>Preparing chapters · {{ acquisitionProgress.completed }} of {{ acquisitionProgress.total }}</p>
+        <div class="acquisition-progress"><p>Preparing chapters · {{ acquisitionProgress.completed }} of {{ acquisitionProgress.total }}</p><progress :value="acquisitionProgress.completed" :max="acquisitionProgress.total" aria-label="Work preparation progress"></progress></div>
         <button data-testid="cancel-work-acquisition" @click="cancelAcquisition">Cancel</button>
       </div>
       <p v-if="session" class="progress" role="status" aria-live="polite"><span v-if="generating" class="spinner" aria-hidden="true"></span>{{ progressText }}</p>
@@ -1073,18 +1202,42 @@ function usageText(usage: TokenUsage): string {
       <p class="status">Transformation base: {{ selectedChapterVersion ? `V${selectedChapterVersion.versionNumber}` : 'Source' }}</p>
       <textarea id="instruction" v-model="instruction" :disabled="controlsLocked" rows="5" placeholder="Describe the change you want"></textarea>
       <p v-if="instructionValidationError" class="error" role="alert">{{ instructionValidationError }}</p>
-      <label class="inline-control" title="Sends the complete current transformation base to the provider for this one prompt-improvement request. This choice resets after the request.">
-        <input v-model="useImprovementTargetContext" data-testid="improvement-target-context" type="checkbox" :disabled="controlsLocked || improvementActive || startingImprovement">
-        Use current chapter as context
-      </label>
-      <p v-if="useImprovementTargetContext && !improvementFits" class="error" role="alert">The complete current chapter does not fit this model’s effective context capacity. Turn off chapter context or choose a larger context profile or model.</p>
-      <button
-        data-testid="improve-instruction"
-        :disabled="paused || controlsLocked || providerOperationBusy || improvementActive || startingImprovement || Boolean(instructionIssue) || !providerReady || !providerSummary?.provider || providerSummary.available === false || !improvementFits"
-        @click="requestInstructionImprovement"
-      >
-        {{ improvementActive || startingImprovement ? 'Improving prompt…' : 'Improve prompt with AI…' }}
-      </button>
+      <fieldset class="inline-edit-controls" data-testid="inline-edit-controls">
+        <legend title="Restrict this transformation to one exact selection in the visible story while saving the result as a complete chapter version.">Inline editing</legend>
+        <label class="inline-control" title="Generation is allowed only after one continuous passage—or whitespace insertion anchor—is highlighted inside a single visible story chapter.">
+          <input v-model="inlineMode" data-testid="inline-editing-mode" type="checkbox" :disabled="controlsLocked" @change="toggleInlineMode">
+          Inline editing mode
+        </label>
+        <template v-if="inlineMode">
+          <p v-if="inlineTargetStatus?.status === 'eligible'" class="inline-target-status" role="status">
+            Selected {{ inlineTargetStatus.target.selectedWords.toLocaleString() }} {{ inlineTargetStatus.target.selectedWords === 1 ? 'word' : 'words' }} from {{ inlineTargetStatus.target.baseKind === 'version' ? 'the visible transformed version' : 'Source' }}: “{{ inlineTargetStatus.target.preview }}”
+          </p>
+          <p v-else class="error" role="alert">{{ inlineTargetStatus?.reason || 'Highlight one continuous passage inside the visible story.' }}</p>
+          <div v-if="inlineTargetStatus?.status === 'eligible' && inlineTargetStatus.target.insertion" class="inline-insertion-length" title="A whitespace selection is an insertion anchor, so percentage length cannot be measured against it. Set absolute bounds for the new passage instead.">
+            <label>Minimum new words <input v-model.number="inlineMinimumWords" type="number" min="0" :max="inlineMaximumWords"></label>
+            <label>Maximum new words <input v-model.number="inlineMaximumWords" type="number" :min="inlineMinimumWords" max="100000"></label>
+          </div>
+          <button type="button" :disabled="controlsLocked" title="Capture the selection currently highlighted in the story." @click="refreshInlineTarget">Refresh selection</button>
+          <p class="inline-help">Only the highlighted region may change. CanonShifter sends read-only context before and after it, then saves a normal complete chapter version. Selecting whitespace creates an insertion point.</p>
+        </template>
+      </fieldset>
+      <fieldset data-testid="prompt-improvement-controls" class="prompt-improvement-controls">
+        <legend title="These controls configure a separate AI request that improves the instruction before story generation.">AI prompt improvement</legend>
+        <label class="inline-control" :title="inlineMode ? 'When selected, prompt improvement receives the selected passage plus read-only context before and after it. This choice resets after the request.' : 'When selected, the prompt-improvement request also sends the complete current transformation base. This choice resets after the request.'">
+          <input v-model="useImprovementTargetContext" data-testid="improvement-target-context" type="checkbox" :disabled="controlsLocked || improvementActive || startingImprovement">
+          {{ inlineMode ? 'Use inline selection and nearby context' : 'Use current chapter as context' }}
+        </label>
+        <p v-if="useImprovementTargetContext && !improvementFits" class="error" role="alert">The complete current chapter does not fit this model’s effective context capacity. Turn off chapter context or choose a larger context profile or model.</p>
+        <span class="improve-button-tooltip" title="Ask the configured AI provider to make this instruction clearer and more specific. The chapter is included only when the context checkbox above is selected. This request may incur a provider charge.">
+          <button
+            data-testid="improve-instruction"
+            :disabled="paused || controlsLocked || providerOperationBusy || improvementActive || startingImprovement || Boolean(instructionIssue) || !providerReady || !providerSummary?.provider || providerSummary.available === false || !improvementFits"
+            @click="requestInstructionImprovement"
+          >
+            {{ improvementActive || startingImprovement ? 'Improving prompt…' : 'Improve prompt with AI…' }}
+          </button>
+        </span>
+      </fieldset>
       <p v-if="improvementActive" class="progress" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>Improving instruction…</p>
       <section v-else-if="instructionImprovement?.status === 'failed'" class="improvement-panel" aria-labelledby="improvement-failed-heading">
         <h2 id="improvement-failed-heading">Instruction improvement failed</h2>
@@ -1141,16 +1294,17 @@ function usageText(usage: TokenUsage): string {
         <span data-testid="popup-width-anchor" class="popup-width-anchor" aria-hidden="true">Estimated input: 00,000 tokens · Reserved output: 00,000 tokens.</span>
         <p>{{ providerOrigin }} · {{ providerSummary?.provider?.model || 'No model' }}</p>
         <p>Estimated input: {{ estimate.toLocaleString() }} tokens<span v-if="budget"> · Reserved output: {{ budget.reservedOutputTokens.toLocaleString() }} tokens</span>.</p><p v-if="sectionPlan">Sectioned generation · {{ sectionPlan.sections.length }} sections.</p>
+        <p v-if="providerOutputLimitDisclosure" data-testid="provider-output-limit">{{ providerOutputLimitDisclosure }}</p>
         <p v-if="maximumCost !== undefined">Maximum estimated charge: {{ formatUsd(maximumCost) }}</p><p v-else>Cost unknown—check your provider.</p>
         <p v-if="thinkingRouteSelected">Thinking route selected. It may take longer than the standard MiMo route for routine transformations.</p>
         <p v-if="longContextPricingRisk">Long-context pricing may apply above the provider’s model-specific threshold; verify the current NanoGPT rate before generating.</p>
         <p v-if="providerSummary?.warning">{{ providerSummary.warning }}</p>
       </div>
-      <button v-if="generating" class="cancel" @click="cancel"><span class="spinner" aria-hidden="true"></span>Cancel generation</button>
+      <button v-if="generating" class="cancel" @click="cancel"><span class="button-content"><span class="spinner" aria-hidden="true"></span><span>Cancel generation</span></span></button>
       <span v-else :title="literoticaSubmissionTooltip">
-        <button class="primary" :disabled="paused || rangeJobOpen || providerOperationBusy || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
+        <button data-testid="generate" class="primary" :disabled="paused || rangeJobOpen || providerOperationBusy || improvementActive || startingImprovement || startingGeneration || Boolean(instructionIssue) || !providerReady || providerSummary?.available === false || (inlineMode && inlineTargetStatus?.status !== 'eligible') || (budget?.fits === false && !sectionPlan)" @click="generate">{{ startingGeneration ? 'Starting…' : providerReady ? 'Generate' : 'Refreshing model…' }}</button>
       </span>
-      <button :title="literoticaSubmissionTooltip" :disabled="controlsLocked || paused" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
+      <button :title="inlineMode ? 'Turn off Inline editing mode before opening the multi-chapter workspace.' : literoticaSubmissionTooltip" :disabled="controlsLocked || paused || inlineMode" data-testid="open-range-workspace" @click="openRangeWorkspace">Transform multiple chapters…</button>
       <button data-testid="open-version-history" :disabled="!historyAvailable" @click="openVersionHistory">Version history…</button>
       <button data-testid="open-export-workspace" @click="openExportWorkspace">Export reading copy…</button>
       <div class="popup-footer">
@@ -1168,7 +1322,7 @@ function usageText(usage: TokenUsage): string {
         <section data-testid="improvement-charge-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="improvement-charge-heading">
           <h2 id="improvement-charge-heading">Provider charge</h2>
           <p>Improving this prompt makes one request to your configured AI provider and may incur a provider charge.</p>
-          <p>This request sends your instruction and the current structured guardrails<span v-if="useImprovementTargetContext">, plus the complete current transformation base</span>. It does not change the guardrails or send other chapters.</p>
+          <p>This request sends your instruction and the current structured guardrails<span v-if="useImprovementTargetContext">, plus {{ inlineMode ? 'the selected passage and its read-only context' : 'the complete current transformation base' }}</span>. It does not change the guardrails or send other chapters.</p>
           <p v-if="improvementMaximumCost !== undefined">The maximum estimated charge is {{ formatUsd(improvementMaximumCost) }}. This is an estimate; final billing may differ.</p>
           <p v-else>Provider charge amount unavailable. Check your provider’s pricing before continuing.</p>
           <label><input v-model="suppressImprovementCharge" data-testid="suppress-improvement-charge" type="checkbox"> Don’t show me again</label>
@@ -1179,6 +1333,11 @@ function usageText(usage: TokenUsage): string {
         </section>
       </div>
     </template>
+    <section v-else-if="rangeJobOpen && readerDetached" class="range-summary" role="status" aria-live="polite">
+      <p>Multi-chapter job · {{ rangeProgress }}</p>
+      <p>The reader tab is detached. The background job and completed checkpoints are retained.</p>
+      <button data-testid="open-detached-range" @click="openRangeWorkspace">Open job</button>
+    </section>
     <p v-else-if="page?.extraction.status === 'ineligible'">This work is not eligible: {{ page.extraction.reason }}.</p>
     <p v-else>Open a supported story.</p>
   </main>
@@ -1194,9 +1353,25 @@ main { display: grid; gap: .7rem; padding: 1rem; }
 .word-count-difference[data-direction="same"] { color: #63584e; }
 .range-summary { display: flex; justify-content: space-between; align-items: center; gap: .5rem; padding: .5rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
 .range-summary p { margin: 0; }
+.reader-acquisition { display: flex; align-items: end; gap: .5rem; }
+.acquisition-progress { display: grid; gap: .35rem; min-width: 0; width: 100%; }
+.acquisition-progress progress { display: block; width: 100%; height: .7rem; overflow: hidden; border: 1px solid #a99b90; border-radius: 999px; background: #eadfd6; accent-color: #7a263a; }
+.acquisition-progress progress::-moz-progress-bar { border-radius: 999px; background: #7a263a; }
 .improvement-panel, .modal { display: grid; gap: .55rem; padding: .7rem; border: 1px solid #c9bdb2; border-radius: .3rem; background: #fff; }
 .improvement-panel h2, .modal h2 { margin: 0; font-size: 1rem; }
 .improvement-panel label { display: grid; gap: .25rem; }
+.prompt-improvement-controls { display: grid; gap: .55rem; margin: 0; padding: .65rem; border: 1px solid #9d9187; background: #fffdf9; }
+.inline-edit-controls { display: grid; gap: .5rem; margin: 0; padding: .65rem; border: 1px solid #9d9187; background: #fffdf9; }
+.inline-edit-controls legend { padding: 0 .3rem; color: #63584e; font-size: .9rem; }
+.inline-edit-controls p { margin: 0; }
+.inline-target-status { color: #315d3b; }
+.inline-help { color: #63584e; font-size: .85rem; }
+.inline-insertion-length { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+.inline-insertion-length label { display: grid; gap: .25rem; }
+.button-content { display: inline-flex; align-items: center; justify-content: center; gap: .55rem; }
+.prompt-improvement-controls legend { padding: 0 .3rem; color: #63584e; font-size: .9rem; }
+.prompt-improvement-controls button, .improve-button-tooltip { display: block; width: 100%; }
+.prompt-improvement-controls p { margin: 0; }
 .inline-control { display: flex; align-items: center; gap: .4rem; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .45rem; }
 .warning { margin: 0; color: #8a5200; }
@@ -1205,5 +1380,5 @@ main { display: grid; gap: .7rem; padding: 1rem; }
 .modal { width: min(28rem, calc(100vw - 2rem)); box-sizing: border-box; box-shadow: 0 .5rem 2rem rgb(36 29 24 / .25); }
 .modal p { margin: 0; }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
-h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .preset-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; color: #63584e; font-size: .85rem; } .preset-actions { display: flex; flex-wrap: wrap; gap: .35rem; } .preset-actions button { padding: .25rem .4rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
+h1 { font-size: 1.05rem; margin: 0; } button, textarea, select { font: inherit; } button { cursor: pointer; } button:disabled, textarea:disabled, select:disabled { cursor: not-allowed; opacity: .6; } textarea { resize: vertical; } .presets, .guardrails > label, .length-sliders label { display: grid; gap: .25rem; } .preset-meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; color: #63584e; font-size: .85rem; } .preset-actions { display: flex; flex-wrap: wrap; gap: .35rem; } .preset-actions button { padding: .25rem .4rem; } .guardrails { display: grid; gap: .55rem; margin: 0; padding: .65rem; } .guardrails > label:last-child, .length-heading, .length-heading label { display: flex; align-items: center; } .length-heading { justify-content: space-between; gap: .75rem; } .length-sliders { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; } .length-sliders output { justify-self: end; margin-top: -1.25rem; } .length-sliders input { width: 100%; margin: 0; } .length-sliders.disabled { opacity: .45; } .primary, .cancel { background: #7a263a; color: white; border: 0; border-radius: .3rem; padding: .55rem; } .cancel { display: flex; align-items: center; justify-content: center; gap: .55rem; background: #571a28; } .error { color: #8a1f11; } .status, .estimate, .progress { margin: 0; color: #63584e; font-size: .9rem; } .estimate p { margin: .15rem 0; } .receipt { border-left: 3px solid #7a263a; padding-left: .55rem; } .progress { display: flex; align-items: center; gap: .45rem; } .spinner { display: inline-block; flex: 0 0 auto; box-sizing: border-box; width: .8rem; height: .8rem; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } @media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-right-color: currentColor; } }
 </style>

@@ -1,6 +1,7 @@
 import type { GenerationSession, PresetDraftOrigin } from '../messages';
 import type { KeyValueStore } from '../retention/service';
 import { DEFAULT_TRANSFORMATION_GUARDRAILS, normalizeTransformationGuardrails, type TransformationGuardrails } from '../transformation/service';
+import type { InlineInsertionLength } from '../inline-editing';
 
 export interface StoredGeneration {
   session: GenerationSession;
@@ -20,6 +21,8 @@ export interface TransformationDraft {
   guardrails: TransformationGuardrails;
   presetOrigin?: PresetDraftOrigin;
   includeTagContext?: boolean;
+  inlineMode?: boolean;
+  inlineInsertionLength?: InlineInsertionLength;
 }
 
 const STATE_KEY = 'canonshifter-generation-session-v1';
@@ -57,7 +60,8 @@ export function createGenerationSessionService(store: KeyValueStore) {
         if (retainInstruction) current.drafts[draftKey(generation.session.tabId, generation.session.workId)] = {
           instruction: generation.session.instruction,
           guardrails: normalizeTransformationGuardrails(generation.session.guardrails),
-          presetOrigin: generation.session.presetOrigin
+          presetOrigin: generation.session.presetOrigin,
+          ...(generation.session.inlineTarget ? { inlineMode: true } : {})
         };
       });
     },
@@ -72,14 +76,14 @@ export function createGenerationSessionService(store: KeyValueStore) {
       const stored = (await state()).drafts[draftKey(tabId, workId)];
       if (typeof stored === 'string') return { instruction: stored, guardrails: normalizeTransformationGuardrails(undefined) };
       return stored
-        ? { instruction: stored.instruction, guardrails: normalizeTransformationGuardrails(stored.guardrails), presetOrigin: stored.presetOrigin, ...(stored.includeTagContext ? { includeTagContext: true } : {}) }
+        ? { instruction: stored.instruction, guardrails: normalizeTransformationGuardrails(stored.guardrails), presetOrigin: stored.presetOrigin, ...(stored.includeTagContext ? { includeTagContext: true } : {}), ...(stored.inlineMode ? { inlineMode: true } : {}), ...(stored.inlineInsertionLength ? { inlineInsertionLength: stored.inlineInsertionLength } : {}) }
         : { instruction: '', guardrails: normalizeTransformationGuardrails(undefined) };
     },
 
-    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }, presetOrigin?: PresetDraftOrigin, includeTagContext = false): Promise<void> {
+    async saveDraft(tabId: number, workId: string, instruction: string, guardrails: TransformationGuardrails = { ...DEFAULT_TRANSFORMATION_GUARDRAILS }, presetOrigin?: PresetDraftOrigin, includeTagContext = false, inlineMode = false, inlineInsertionLength?: InlineInsertionLength): Promise<void> {
       await update((current) => {
         const key = draftKey(tabId, workId);
-        if (instruction || includeTagContext) current.drafts[key] = { instruction, guardrails: normalizeTransformationGuardrails(guardrails), presetOrigin, ...(includeTagContext ? { includeTagContext: true } : {}) };
+        if (instruction || includeTagContext || inlineMode) current.drafts[key] = { instruction, guardrails: normalizeTransformationGuardrails(guardrails), presetOrigin, ...(includeTagContext ? { includeTagContext: true } : {}), ...(inlineMode ? { inlineMode: true } : {}), ...(inlineInsertionLength ? { inlineInsertionLength } : {}) };
         else delete current.drafts[key];
       });
     },

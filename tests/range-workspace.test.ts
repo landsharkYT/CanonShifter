@@ -30,6 +30,12 @@ describe('Range workspace', () => {
         currentChapterId: '2', sourceTabId: 7, results: [],
         provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
       };
+      if (message.type === 'acquire-range-snapshot') return {
+        ok: true,
+        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:01:00.000Z', tagContext: { groups: [{ label: 'Relationships', values: ['Found Family', 'Alice/Bob'] }] }, chapters },
+        currentChapterId: '2',
+        sourceTabId: 7
+      };
       if (message.type === 'list-user-presets') return [];
       if (message.type === 'start-range-job') return {
         ok: true,
@@ -67,7 +73,155 @@ describe('Range workspace', () => {
       type: 'start-range-job', startChapterId: '1', endChapterId: '3', instruction: 'Polish every chapter.',
       verifyAdherence: true, contextBasis: 'current-reading', includeTagContext: true
     }));
-    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'prepare-range-snapshot' });
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'acquire-range-snapshot',
+      workId: '12345'
+    });
+  });
+
+  it('discloses a verified provider route ceiling separately from the catalog maximum', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', workTitle: 'Example Work', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: [],
+        provider: {
+          baseUrl: 'https://nano-gpt.com/api/v1',
+          model: 'xiaomi/mimo-v2.5-pro-crof:thinking',
+          contextLimit: 1_000_000,
+          maxOutputTokens: 131_072
+        }
+      };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="provider-output-limit"]').text()).toContain('Effective route limit: 8,192 output tokens');
+    expect(wrapper.get('[data-testid="provider-output-limit"]').text()).toContain('provider catalog: 131,072');
+  });
+
+  it('labels a typed output-limit failure with the direct smaller-section recovery action', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: [], versions: [], selections: [],
+        job: {
+          id: 'job', workId: '12345',
+          snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+          startChapterId: '1', endChapterId: '1', instruction: 'Polish.', verifyAdherence: false,
+          contextBasis: 'current-reading', providerOrigin: 'https://nano-gpt.com', model: 'mimo',
+          status: 'paused', phase: 'transforming', accumulatedChargeUsd: 0,
+          chapterStates: { '1': { status: 'failed', failureKind: 'provider-output-limit', error: 'Provider limit.' } },
+          sectionedChapters: { '1': { sections: [], checkpoints: [], outputLimitRetries: 2 } },
+          createdAt: '2026-07-21T12:00:00.000Z', updatedAt: '2026-07-21T12:00:00.000Z'
+        },
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLButtonElement>('.actions .primary').text()).toBe('Retry smaller');
+  });
+
+  it('labels spending-cap pauses with a direct increase-and-continue action', async () => {
+    const retainedJob = {
+      id: 'job', workId: '12345',
+      snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+      startChapterId: '1', endChapterId: '1', instruction: 'Polish.', verifyAdherence: false,
+      contextBasis: 'current-reading' as const, providerOrigin: 'https://nano-gpt.com', model: 'mimo',
+      status: 'paused' as const, phase: 'transforming' as const, pauseReason: 'spending-cap' as const, accumulatedChargeUsd: 0.05,
+      spendingCapUsd: 0.53, chapterStates: { '1': { status: 'source' as const } },
+      createdAt: '2026-07-21T12:00:00.000Z', updatedAt: '2026-07-21T12:00:00.000Z'
+    };
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+        currentChapterId: '2', sourceTabId: 7, results: [], versions: [], selections: [],
+        job: retainedJob,
+        provider: {
+          baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 1_000_000, maxOutputTokens: 20_000,
+          pricing: {
+            currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2,
+            retrievedAt: '2026-07-21T00:00:00.000Z'
+          }
+        }
+      };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'acquire-range-snapshot') return {
+        ok: true, snapshot: retainedJob.snapshot, currentChapterId: '1', sourceTabId: 7
+      };
+      if (message.type === 'resume-range-job') return { ok: true, job: { ...retainedJob, status: 'active', pauseReason: undefined } };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLButtonElement>('.actions .primary').text()).toBe('Increase cap and continue');
+    const increasedCap = Number(wrapper.get<HTMLInputElement>('input[type="number"]').element.value);
+    expect(increasedCap).toBeGreaterThan(0.53);
+    await wrapper.get<HTMLButtonElement>('.actions .primary').trigger('click');
+    await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'resume-range-job', spendingCapUsd: increasedCap
+    }));
+  });
+
+  it('lets the reader approve replanning when the provider capacity fell', async () => {
+    const retainedJob = {
+      id: 'job', workId: '12345',
+      snapshot: { workId: '12345', acquiredAt: '2026-07-21T12:00:00.000Z', chapters },
+      startChapterId: '1', endChapterId: '1', instruction: 'Polish.', verifyAdherence: false,
+      contextBasis: 'current-reading', providerOrigin: 'https://nano-gpt.com', model: 'mimo',
+      status: 'paused', phase: 'transforming', accumulatedChargeUsd: 0.05, spendingCapUsd: 1,
+      chapterStates: { '1': { status: 'generating' } },
+      createdAt: '2026-07-21T12:00:00.000Z', updatedAt: '2026-07-21T12:00:00.000Z'
+    };
+    let resumeCalls = 0;
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: retainedJob.snapshot, currentChapterId: '1', sourceTabId: 7,
+        results: [], versions: [], selections: [], job: retainedJob,
+        provider: {
+          baseUrl: 'https://nano-gpt.com/api/v1', model: 'mimo', contextLimit: 131_072, maxOutputTokens: 8_192,
+          pricing: {
+            currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2,
+            retrievedAt: '2026-07-21T00:00:00.000Z'
+          }
+        }
+      };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'acquire-range-snapshot') return {
+        ok: true, snapshot: retainedJob.snapshot, currentChapterId: '1', sourceTabId: 7
+      };
+      if (message.type === 'resume-range-job') {
+        resumeCalls += 1;
+        return resumeCalls === 1
+          ? { ok: false, error: 'Review the revised preflight.', requiresProviderReplan: true }
+          : { ok: true, job: { ...retainedJob, status: 'active' } };
+      }
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get<HTMLButtonElement>('.actions .primary').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get<HTMLButtonElement>('.actions .primary').text()).toBe('Replan remaining sections');
+    await wrapper.get<HTMLButtonElement>('.actions .primary').trigger('click');
+    await flushPromises();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: 'resume-range-job',
+      replanForProviderLimit: true
+    }));
   });
 
   it('improves the range instruction with optional complete selected-chapter context in a separate draft', async () => {
@@ -276,6 +430,15 @@ describe('Range workspace', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="chapter-word-count-2"] [data-column="reading"]').text()).toBe('5');
+  });
+
+  it('does not claim runtime messages intended for the background while the workspace is open', async () => {
+    mount(App);
+    await flushPromises();
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: unknown) => unknown) | undefined;
+
+    expect(listener?.({ type: 'restore', extraction: {} })).toBeUndefined();
   });
 
   it('opens the shared export workspace', async () => {

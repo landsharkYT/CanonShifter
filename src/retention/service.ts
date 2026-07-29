@@ -65,6 +65,7 @@ export interface ProviderSettings {
   contextProfile?: ContextProfile;
   providerName?: string;
   maxOutputTokens?: number;
+  observedMaxOutputTokens?: number;
   pricing?: PricingSnapshot;
 }
 
@@ -721,7 +722,17 @@ function migratePersistedState(stored: PersistedState): PersistedState {
 }
 
 function normalizeProviderSettings(provider: ProviderSettings): ProviderSettings {
-  return { ...provider, contextProfile: normalizeContextProfile(provider.contextProfile), providerName: provider.providerName };
+  const observedMaxOutputTokens = isPositiveInteger(provider.observedMaxOutputTokens)
+    ? provider.maxOutputTokens === undefined
+      ? provider.observedMaxOutputTokens
+      : Math.min(provider.maxOutputTokens, provider.observedMaxOutputTokens)
+    : undefined;
+  return {
+    ...provider,
+    contextProfile: normalizeContextProfile(provider.contextProfile),
+    providerName: provider.providerName,
+    observedMaxOutputTokens
+  };
 }
 
 function instructionImprovementKey(workId: string, scopeId: string): string {

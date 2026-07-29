@@ -44,6 +44,43 @@ describe('AO3 reader messaging', () => {
       extraction: { status: 'eligible', workId: '12345' },
       state: 'Source'
     });
+
+  });
+
+  it('maps an exact visible Story selection for Inline editing', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const text = document.querySelector('#chapters .userstuff p')!.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 5);
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+
+    const inline = await listener?.({ type: 'get-inline-selection' } as RuntimeMessage);
+    expect(inline).toMatchObject({
+      status: 'eligible',
+      target: {
+        chapterId: 'work-12345',
+        baseKind: 'source',
+        selectedText: 'Story',
+        selectedCharacters: 5
+      }
+    });
+  });
+
+  it('maps an Inline selection while preserving a fixed AO3 image elsewhere in the chapter', async () => {
+    document.querySelector('#chapters .userstuff')!.innerHTML = '<p>Story text.</p><img src="/map.png" alt="Map"><p>Ending text.</p>';
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as ((message: RuntimeMessage) => unknown) | undefined;
+    const text = document.querySelector('#chapters .userstuff p')!.firstChild as Text;
+    const range = document.createRange(); range.setStart(text, 0); range.setEnd(text, 5);
+    const selection = document.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+    await expect(listener?.({ type: 'get-inline-selection' })).resolves.toMatchObject({
+      status: 'eligible', target: { selectedText: 'Story', baseHtml: '<p>Story text.</p>[[IMAGE:0]]<p>Ending text.</p>' }
+    });
   });
 
   it('reports the chapter at the viewport center as the Visible chapter', async () => {
@@ -101,6 +138,11 @@ describe('AO3 reader messaging', () => {
     };
 
     await listener?.({ type: 'apply-generation', session: activeSession, html: '<p>Partial.</p>' });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Partial.');
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({
+      state: 'Generating',
+      displayHtml: '<p>Partial.</p>'
+    });
     await listener?.({ type: 'restore-source' });
     await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Source' });
     const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
@@ -120,6 +162,42 @@ describe('AO3 reader messaging', () => {
     await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Show transformed'));
   });
 
+  it('atomically restores the baseline when a generation terminal message reports failure', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const startedAt = Date.now();
+
+    await listener?.({
+      type: 'apply-generation',
+      session: {
+        id: 'session-failed', tabId: 7, workId: '12345', instruction: 'Expand it.', phase: 'writing',
+        status: 'active', startedAt, updatedAt: startedAt, characterCount: 20
+      },
+      html: '<p>Incomplete partial.</p>',
+      baselineState: 'Source'
+    });
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({ state: 'Generating' });
+
+    await listener?.({
+      type: 'apply-generation',
+      session: {
+        id: 'session-failed', tabId: 7, workId: '12345', instruction: 'Expand it.', phase: 'writing',
+        status: 'failed', startedAt, updatedAt: startedAt + 100, characterCount: 20,
+        error: 'The provider returned an incomplete result.'
+      },
+      baselineState: 'Source'
+    });
+
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({
+      state: 'Source',
+      displayHtml: undefined
+    });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('incomplete result'));
+  });
+
   it('returns to the transformed indicator after completed progress expires', async () => {
     vi.useFakeTimers();
     await contentScript.main?.({ onInvalidated: vi.fn() } as never);
@@ -137,6 +215,25 @@ describe('AO3 reader messaging', () => {
     const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
     expect(host?.shadowRoot?.textContent).toContain('CanonShifter: Transformed');
     vi.useRealTimers();
+  });
+
+  it('commits the final generation snapshot even when the separate apply message was missed', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    const completed = {
+      id: 'session-1', tabId: 7, workId: '12345', instruction: 'Rewrite.', phase: 'saving' as const,
+      status: 'completed' as const, startedAt: 1, updatedAt: 2, characterCount: 20
+    };
+
+    await listener?.({ type: 'apply-generation', session: completed, html: '<p>Final snapshot.</p>' });
+
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Final snapshot.');
+    await expect(listener?.({ type: 'page-info' })).resolves.toMatchObject({
+      state: 'Transformed',
+      presentation: 'Transformed',
+      displayHtml: '<p>Final snapshot.</p>'
+    });
   });
 
   it('does not resurrect a stale transformation after pause and resume messages', async () => {
@@ -365,6 +462,98 @@ describe('AO3 reader messaging', () => {
     await contentScript.main?.({ onInvalidated: vi.fn() } as never);
 
     expect(document.querySelector('.canonshifter-chapter-status')?.textContent).toBe('CanonShifter: Failed');
+  });
+
+  it('offers direct smaller-section recovery after automatic output-limit retries are exhausted', async () => {
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'retry-range-job-smaller') return { ok: false, error: 'Reopen this supported story, then retry.' };
+      if (message.type === 'get-source-access') return { granted: true, enabled: true };
+      return {
+        preferences: { paused: false, notesHidden: false, onboarded: true },
+        result: { status: 'none' }
+      };
+    });
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    await listener?.({
+      type: 'range-job-updated',
+      job: {
+        id: 'limited-job', workId: '12345',
+        snapshot: { workId: '12345', acquiredAt: new Date().toISOString(), chapters: [] },
+        startChapterId: 'work-12345', endChapterId: 'work-12345', instruction: 'Expand.',
+        verifyAdherence: false, contextBasis: 'current-reading', providerOrigin: 'https://provider.example', model: 'model',
+        status: 'paused', phase: 'transforming',
+        chapterStates: {
+          'work-12345': {
+            status: 'failed',
+            failureKind: 'provider-output-limit',
+            error: 'Section exceeded the provider output limit after automatic smaller-section retries.'
+          }
+        },
+        accumulatedChargeUsd: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      }
+    });
+    const limitedJob = {
+      id: 'limited-job', workId: '12345',
+      snapshot: { workId: '12345', acquiredAt: new Date().toISOString(), chapters: [] },
+      startChapterId: 'work-12345', endChapterId: 'work-12345', instruction: 'Expand.',
+      verifyAdherence: false, contextBasis: 'current-reading' as const, providerOrigin: 'https://provider.example', model: 'model',
+      status: 'paused' as const, phase: 'transforming' as const,
+      chapterStates: {
+        'work-12345': {
+          status: 'failed' as const,
+          failureKind: 'provider-output-limit' as const,
+          error: 'Section exceeded the provider output limit after automatic smaller-section retries.'
+        }
+      },
+      accumulatedChargeUsd: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+    };
+    await listener?.({ type: 'page-presentation-changed', workId: '12345', presentation: 'Transformed' });
+    await listener?.({
+      type: 'apply-chapter-generation', workId: '12345', chapterId: 'work-12345',
+      html: '<p>Truncated stream.</p>', job: limitedJob
+    });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Truncated stream.');
+    await listener?.({
+      type: 'apply-chapter-generation', workId: '12345', chapterId: 'work-12345',
+      html: '', reset: true, job: limitedJob
+    });
+    expect(document.querySelector('#chapters .userstuff')?.textContent).toContain('Story text.');
+
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Retry smaller'));
+    [...host!.shadowRoot!.querySelectorAll('button')]
+      .find((button) => button.textContent === 'Retry smaller')
+      ?.click();
+
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'retry-range-job-smaller',
+      workId: '12345'
+    });
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Reopen this supported story, then retry.'));
+  });
+
+  it('distinguishes a Range spending-cap pause in the reader', async () => {
+    await contentScript.main?.({ onInvalidated: vi.fn() } as never);
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => unknown) | undefined;
+    await listener?.({
+      type: 'range-job-updated',
+      job: {
+        id: 'capped-job', workId: '12345',
+        snapshot: { workId: '12345', acquiredAt: new Date().toISOString(), chapters: [] },
+        startChapterId: 'work-12345', endChapterId: 'work-12345', instruction: 'Expand.',
+        verifyAdherence: false, contextBasis: 'current-reading', providerOrigin: 'https://provider.example', model: 'model',
+        status: 'paused', phase: 'transforming', pauseReason: 'spending-cap',
+        chapterStates: { 'work-12345': { status: 'generating' } },
+        accumulatedChargeUsd: 0.05, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString()
+      }
+    });
+
+    const host = document.querySelector<HTMLElement>('#canonshifter-indicator');
+    await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('spending cap reached'));
+    expect(host?.shadowRoot?.textContent).toContain('Chapters');
   });
 
   it('reports unaccepted Range output instead of an older retained Reading state', async () => {

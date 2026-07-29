@@ -6,6 +6,7 @@ import {
   sanitizeTransformedHtml,
   validateGuardedTransformation,
   validatePartialTransformation,
+  validateExclusiveSectionOutput,
   validateTransformation
 } from '../src/transformation/service';
 
@@ -77,6 +78,41 @@ describe('transformation service', () => {
     });
   });
 
+  it('requires Literotica page boundaries to survive a completed transformation', () => {
+    const source = '<p>First.</p>[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]<p>Second.</p>';
+    expect(validateTransformation('<p>Changed first.</p><p>Changed second.</p>', 0, source, 'literotica'))
+      .toEqual({ ok: false, reason: 'invalid-page-break-placeholders' });
+    expect(validateTransformation(
+      '<p>Changed first.</p>[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]<p>Changed second.</p>',
+      0,
+      source,
+      'literotica'
+    )).toMatchObject({ ok: true });
+  });
+
+  it('treats marker-shaped prose as ordinary story data outside Literotica', () => {
+    const source = '<p>A character says [[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]] aloud.</p>';
+    const request = buildTransformationRequest({
+      instruction: 'Polish it.',
+      sourceText: source,
+      sourceId: 'ao3',
+      maxOutputTokens: 200
+    });
+
+    expect(request.messages[0].content).not.toContain('Preserve every [[CANONSHIFTER_LITEROTICA_PAGE_BREAK:n]]');
+    expect(validateTransformation('<p>The character says it aloud.</p>', 0, source, 'ao3'))
+      .toMatchObject({ ok: true });
+  });
+
+  it('rejects a complete-length Literotica result that loses one numbered page', () => {
+    const page = (prefix: string) => Array.from({ length: 120 }, (_, index) => `${prefix}${index}`).join(' ');
+    const source = `${page('first')}[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]${page('second')}`;
+    const candidate = `<p>${page('expanded')} ${page('again')}</p>[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]<p>lost</p>`;
+
+    expect(validateGuardedTransformation(candidate, 0, source, DEFAULT_TRANSFORMATION_GUARDRAILS, 'literotica'))
+      .toEqual({ ok: false, reason: 'implausibly-incomplete-output' });
+  });
+
   it('allows a partial ordered placeholder prefix but rejects unknown partial placeholders', () => {
     expect(validatePartialTransformation('<p>A [[IMAGE:0]] then more text</p>', 2)).toMatchObject({ ok: true });
     expect(validatePartialTransformation('<p>A [[IMAGE:1]]</p>', 2)).toEqual({ ok: false, reason: 'invalid-image-placeholders' });
@@ -116,6 +152,38 @@ describe('transformation service', () => {
     expect(content.indexOf('Reader instruction:')).toBeLessThan(content.indexOf('Untrusted reference data'));
     expect(content.indexOf('Untrusted reference data')).toBeLessThan(content.indexOf('Untrusted story payload'));
     expect(content).toContain('Prior facts.');
+  });
+
+  it('makes exclusive section ownership a trusted system contract', () => {
+    const request = buildTransformationRequest({
+      instruction: 'Expand the scene.', sourceText: '<p>Assigned passage.</p>', maxOutputTokens: 200,
+      scope: { kind: 'exclusive-section', ordinal: 2, total: 4 },
+      referenceData: { precedingTransformedTail: 'Prior context.', followingSourceHead: 'Later context.' }
+    });
+
+    expect(request.messages[0].content).toContain('assigned section 2 of 4');
+    expect(request.messages[0].content).toContain('Do not reproduce, reconstruct, or return neighboring sections');
+    expect(request.messages[0].content).not.toContain('complete transformed story from beginning to end');
+    expect(request.messages[1].content).not.toContain('outputOwnership');
+  });
+
+  it('rejects substantial neighboring-section duplication but permits short callbacks', () => {
+    const prior = `<p>${Array.from({ length: 100 }, (_, index) => `prior${index}`).join(' ')}</p>`;
+    expect(validateExclusiveSectionOutput(prior, [prior], '')).toEqual({
+      ok: false, reason: 'duplicate-neighbor-output'
+    });
+    expect(validateExclusiveSectionOutput(
+      '<p>As she had said before, the door was still locked. A wholly new scene follows here.</p>',
+      ['<p>As she had said before, the door was still locked.</p>'],
+      ''
+    )).toEqual({ ok: true });
+  });
+
+  it('rejects a long verbatim spill from continuity context', () => {
+    const leaked = Array.from({ length: 140 }, (_, index) => `context${index}`).join(' ');
+    expect(validateExclusiveSectionOutput(`<p>New opening. ${leaked} New ending.</p>`, [], leaked)).toEqual({
+      ok: false, reason: 'neighbor-context-leakage'
+    });
   });
 
   it('budgets the complete serialized request and blocks inadequate output capacity', () => {

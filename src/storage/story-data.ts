@@ -19,6 +19,13 @@ export interface SavedChapterResult {
   adherence: 'passed' | 'accepted-anyway' | 'not-checked';
   overrideReasons?: Array<'seam' | 'adherence' | 'length'>;
   receipt?: TransformationReceipt;
+  inlineEdit?: {
+    selectedCharacters: number;
+    selectedWords: number;
+    replacementCharacters: number;
+    replacementWords: number;
+    deleted: boolean;
+  };
 }
 
 export interface ChapterVersion extends SavedChapterResult {

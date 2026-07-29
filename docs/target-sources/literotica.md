@@ -51,10 +51,14 @@ The public Series index describes Series as episodic stories, lists ordered numb
 
 - A Literotica reading page is not a CanonShifter Chapter.
 - Quick generation acquires every validated reading page and transforms the complete submission as one Chapter.
-- Transformed presentation shows the complete transformed submission in the story area.
-- Source presentation restores Literotica's native pagination.
+- Source pages, provider Generation sections, and Transformed reading pages are separate boundaries. CanonShifter inserts Source-page controls during acquisition and accepts assembled output only when every Source boundary is present exactly once and in order.
+- Each Generation section has trusted exclusive output ownership. Exact neighboring-section copies and long verbatim neighbor leakage are discarded; CanonShifter retries only that section once while retaining accepted checkpoints. Exact duplicate acquired Source pages fail before provider use.
+- After validation, CanonShifter removes Source boundaries and deterministically creates retained Transformed reading pages near the median Source-page word count without splitting top-level story blocks. The transformed page count may be lower or higher than the Source page count.
+- Transformed presentation hides the native pager and uses CanonShifter Previous, Next, and Page X of Y controls. Source presentation restores Literotica's native pagination.
 - Source word count is computed across every validated reading page and compared with the complete transformed Chapter; it is not the current-page count or Literotica's displayed statistic.
 - Reader controls provide dedicated tooltips explaining complete-submission acquisition, generation scope, and charge implications.
+- While numbered pages are being acquired, the popup shows a determinate completed-pages track and a Cancel action instead of presenting an unsupported-story fallback.
+- Each individual reader request has a bounded timeout and retry budget. Progress may continue for arbitrarily large validated submissions while pages advance, but a stalled page terminates with a closed failure state.
 
 ## Live verification still required
 
@@ -62,6 +66,10 @@ The public Series index describes Series as episodic stories, lists ordered numb
 - Record Current and Classic fixtures for login, age/consent, unavailable, deleted, moderation, and challenge states without retaining story prose.
 - Exercise reading-page and Series inventory changes, retry/cancellation, fixed images, and Author's Note boundaries in the supported Firefox release.
 - Confirm that non-English, image/comic, interactive, and unsupported routes continue to fail closed.
+
+## Deterministic Firefox verification
+
+Run `npm run test:e2e:literotica` to build the isolated E2E archive and exercise synthetic Current and Classic readers against a loopback provider. The Current success scenario uses 160 source passages across four Source pages and verifies live partial rendering, popup reconnection, completion during numbered-page navigation, retained prompts after session expiry, a transformed page count independent of those four Source pages, CanonShifter-owned reading navigation, and native Source pagination restoration. A separate above-threshold fixture returns an implausibly incomplete result and proves that CanonShifter reports **Failed**, retains the instruction, discards the partial output, and atomically restores Source. The suite also verifies structured Author’s Notes and Classic formatting restoration. Loopback routes and pregranted Literotica hosts exist only in the E2E build; the production manifest retains Literotica as optional access.
 
 ## Public structures reviewed
 

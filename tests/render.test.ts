@@ -40,4 +40,28 @@ describe('AO3 renderer', () => {
     await vi.waitFor(() => expect(host?.shadowRoot?.textContent).toContain('Provider refused the request.'));
     expect(host?.shadowRoot?.querySelector('[role="status"]')).not.toBeNull();
   });
+
+  it('keeps the complete transformed chapter while navigating CanonShifter reading pages', async () => {
+    document.body.innerHTML = '<div id="story"><p>Source.</p></div>';
+    const story = document.querySelector<HTMLElement>('#story');
+    if (!story) throw new Error('Missing story fixture');
+    story.scrollIntoView = vi.fn();
+    const nativePagination = vi.fn();
+    const renderer = new ReadingRenderer(story, document, {
+      projectTransformedPages: (html) => html.split('[[PAGE]]'),
+      setTransformedPaginationActive: nativePagination
+    });
+
+    renderer.apply('<p>Reading one.</p>[[PAGE]]<p>Reading two.</p>');
+    const shadow = document.querySelector<HTMLElement>('#canonshifter-indicator')?.shadowRoot;
+    await vi.waitFor(() => expect(shadow?.textContent).toContain('Page 1 of 2'));
+    expect(story.textContent).toContain('Reading one.');
+    expect(renderer.currentHtml()).toBe('<p>Reading one.</p>');
+
+    (shadow?.querySelectorAll('button')[1] as HTMLButtonElement | undefined)?.click();
+    await vi.waitFor(() => expect(story.textContent).toContain('Reading two.'));
+    expect(shadow?.textContent).toContain('Page 2 of 2');
+    renderer.restore();
+    expect(nativePagination).toHaveBeenLastCalledWith(false);
+  });
 });

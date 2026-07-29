@@ -107,15 +107,12 @@ try {
   assert.equal(seamResult.transformedHtml, expectedSections.join('\n'), 'Seam repair changed content outside the two boundary blocks');
   await closeScenario(driver, scenario, optionsHandle);
 
-  stage = '131k smaller-section retry';
+  stage = '131k automatic smaller-section retry';
   await saveProvider(driver, '131k');
   scenario = await openScenario(driver, optionsHandle, '61003', 'Exercise output-capacity recovery.');
   await startRange(driver);
-  await driver.wait(until.elementLocated(By.xpath("//button[normalize-space()='Retry with smaller sections']")), 20_000);
-  assert.equal(providerState.outputLimitTriggered, true);
-  assert.match(await driver.findElement(By.css('body')).getText(), /keeps 1 completed checkpoint/u);
-  await driver.findElement(By.xpath("//button[normalize-space()='Retry with smaller sections']")).click();
   await waitForRangeCompletion(driver);
+  assert.equal(providerState.outputLimitTriggered, true);
   await assertScenarioResult(driver, '61003', '131k', { requireSmallerRetry: true });
 
   console.log('Firefox Sectioned-generation E2E: passed');
@@ -284,7 +281,7 @@ async function waitForRangeCompletion(browser) {
 async function assertScenarioResult(browser, workId, contextProfile, options = {}) {
   const body = await browser.findElement(By.css('body')).getText();
   assert.match(body, /completed/u);
-  assert.match(body, /1\. Chapter 1\s+Transformed/u);
+  assert.equal(await browser.findElement(By.css('.chapter-word-counts tbody [data-column="status"]')).getText(), 'Transformed');
   const state = await browser.wait(async () => {
     const candidate = await extensionMessage(browser, { type: 'get-range-workspace-state' });
     return candidate.job === null ? candidate : false;

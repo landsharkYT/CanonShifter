@@ -10,10 +10,11 @@ export interface ComparedWordCount extends SourceWordCount {
 
 export type ChapterWordCountComparison = SourceWordCount | ComparedWordCount;
 
-export function countStoryWords(text: string): number {
+export function countStoryWords(text: string, sourceId?: SourceIdentity): number {
   const withoutMarkup = text
     .replace(/<[^>]*>/gu, ' ')
-    .replace(/\[\[IMAGE:\d+\]\]/gu, ' ');
+    .replace(/\[\[IMAGE:\d+\]\]/gu, ' ')
+    .replace(sourceId === 'literotica' ? /\[\[CANONSHIFTER_(?:LITEROTICA|READING)_PAGE_BREAK:\d+\]\]/gu : /$^/gu, ' ');
   const renderedText = typeof DOMParser === 'undefined'
     ? decodeCommonHtmlEntities(withoutMarkup)
     : new DOMParser().parseFromString(withoutMarkup, 'text/html').body.textContent ?? '';
@@ -42,10 +43,10 @@ function decodeNumericEntity(entity: string, value: string, radix: number): stri
   return String.fromCodePoint(codePoint);
 }
 
-export function chapterWordCountComparison(sourceText: string, readingText?: string): ChapterWordCountComparison {
-  const sourceWords = countStoryWords(sourceText);
+export function chapterWordCountComparison(sourceText: string, readingText?: string, sourceId?: SourceIdentity): ChapterWordCountComparison {
+  const sourceWords = countStoryWords(sourceText, sourceId);
   if (readingText === undefined) return { sourceWords };
-  const readingWords = countStoryWords(readingText);
+  const readingWords = countStoryWords(readingText, sourceId);
   const rawDifference = sourceWords === 0 ? 0 : (readingWords - sourceWords) / sourceWords * 100;
   const differencePercent = Math.round(Math.abs(rawDifference));
   return {
@@ -62,3 +63,4 @@ export function wordCountDifferenceLabel(comparison: ChapterWordCountComparison)
     ? 'same length'
     : `${comparison.differencePercent}% ${comparison.direction}`;
 }
+import type { SourceIdentity } from './adapters/types';

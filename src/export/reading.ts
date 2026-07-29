@@ -1,6 +1,7 @@
 import { strToU8 } from 'fflate';
 import { zipStored } from '../backup/archive';
 import type { ChapterVersion, ReadingSelection } from '../storage/story-data';
+import { withoutLiteroticaPageBreaks } from '../literotica/pagination';
 
 export type ExportScope = 'current-chapter' | 'entire-work';
 export type ExportFormat = 'pdf' | 'epub' | 'md' | 'txt';
@@ -81,7 +82,11 @@ export function composeReadingExport(
       title: chapter.title,
       fingerprint: chapter.fingerprint,
       selection: fresh ? `V${version.versionNumber}` as const : 'Source' as const,
-      content: fresh ? exportDocumentFromHtml(version.transformedHtml, images) : cloneNodes(chapter.source),
+      content: fresh
+        ? exportDocumentFromHtml(snapshot.workId.startsWith('literotica:')
+          ? withoutLiteroticaPageBreaks(version.transformedHtml)
+          : version.transformedHtml, images)
+        : cloneNodes(chapter.source),
       ...(options.includeNotes && chapter.beginningNotes?.length ? { beginningNotes: cloneNodes(chapter.beginningNotes) } : {}),
       ...(options.includeNotes && chapter.endNotes?.length ? { endNotes: cloneNodes(chapter.endNotes) } : {})
     };

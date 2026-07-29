@@ -10,6 +10,13 @@ describe('chapter word-count comparison', () => {
     expect(countStoryWords('<p>One&nbsp;two&#32;three&#160;four</p>')).toBe(4);
   });
 
+  it('excludes page controls only for verified Literotica content', () => {
+    const text = 'before [[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]] after';
+    expect(countStoryWords(text, 'literotica')).toBe(2);
+    expect(countStoryWords(text, 'ao3')).toBe(3);
+    expect(countStoryWords(text)).toBe(3);
+  });
+
   it('describes larger, smaller, unchanged, and Source-only readings', () => {
     const larger = chapterWordCountComparison('one two three four', 'one two three four five');
     expect(larger).toEqual({

@@ -6,6 +6,7 @@ import { createGenerationSessionService, type StoredGeneration } from '../src/ge
 import { createBrowserSessionStore, createBrowserStore } from '../src/platform/browser-store';
 import { isNanoGptEndpoint, OpenAiCompatibleProvider, providerOriginPattern } from '../src/provider/client';
 import { effectiveContextCapacity } from '../src/provider/context-profile';
+import { effectiveMaximumOutputTokens, sameProviderRoute } from '../src/provider/output-limit';
 import { createRetentionService } from '../src/retention/service';
 import { estimateTokens, estimateTransformationBudget, normalizeTransformationGuardrails } from '../src/transformation/service';
 import { chapterPlanningTokens, continuityPlanningInputBudget, createRangeJob, rangeSelection, recordChapterResult, retryChapter, skipChapter, type ChapteredWorkSnapshot, type RangeJob } from '../src/range/service';
@@ -17,6 +18,7 @@ import type { ChapterDescriptor, ChapterVersion, SavedChapterResult, WorkDescrip
 import { readV4Backup, readV5Backup, readV6Backup } from '../src/backup/archive';
 import { createV7Backup, readV7Backup } from '../src/backup/v7';
 import { sameGuardrails, transformationInstructionError } from '../src/presets';
+import { canonicalInlineBaseHtml, inlineTargetIsConsistent } from '../src/inline-editing';
 import {
   composeReadingExport,
   exportCompositionKey,
@@ -32,6 +34,7 @@ import {
 } from '../src/export/reading';
 import { createSourceAccessService } from '../src/adapters/source-access';
 import { sourceManifest, sourcePageFamily } from '../src/adapters/registry';
+import { literoticaPageBreaks, paginateLiteroticaReadingHtml, withoutLiteroticaPageBreaks, withoutLiteroticaReadingPageBreaks } from '../src/literotica/pagination';
 import {
   INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
   instructionImprovementMessages,
@@ -48,6 +51,7 @@ const storyData = typeof globalThis.indexedDB === 'undefined'
   : createIndexedDbStoryDataRepository(globalThis.indexedDB);
 const sourceAccess = createSourceAccessService(browser as unknown as Parameters<typeof createSourceAccessService>[0]);
 const HARD_LIMIT_MS = 30 * 60 * 1000;
+const BACKGROUND_ACTIVITY_INTERVAL_MS = 10_000;
 const PAUSE_ABORT_MESSAGE = 'Transformation stopped because CanonShifter was paused.';
 
 let active: { controller: AbortController; generation: StoredGeneration } | undefined;
@@ -119,6 +123,14 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
           workId: message.extraction.workId,
           currentChapterId: message.extraction.currentChapterId
         });
+        const rangeWorkspace = await sessionStore.get<{
+          snapshot: ChapteredWorkSnapshot;
+          currentChapterId: string;
+          sourceTabId: number;
+        }>(RANGE_WORKSPACE_KEY);
+        if (rangeWorkspace?.snapshot.workId === message.extraction.workId && rangeWorkspace.sourceTabId !== tabId) {
+          await sessionStore.set(RANGE_WORKSPACE_KEY, { ...rangeWorkspace, sourceTabId: tabId });
+        }
         const displaced = await generationSessions.reconcilePage(tabId, message.extraction.workId);
         if (displaced) await discardActiveSession(displaced.session.id);
       }
@@ -323,9 +335,52 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
         storage
       };
     }
+    case 'get-retained-range-job': return retainedRangeJob();
+    case 'acquire-range-snapshot': return acquireRangeSnapshot(message.workId);
+    case 'reopen-range-workspace': {
+      let draft = await sessionStore.get<{
+        snapshot: ChapteredWorkSnapshot;
+        currentChapterId: string;
+        sourceTabId: number;
+      }>(RANGE_WORKSPACE_KEY);
+      if (message.workId && (!draft || draft.snapshot.workId !== message.workId)) {
+        const job = await rangeJobForWork(message.workId);
+        if (!job) return { ok: false, error: 'No retained Range job exists.' };
+        const sourceTabId = [...pageRegistrations.entries()]
+          .find(([, registration]) => registration.workId === message.workId)?.[0] ?? 0;
+        draft = {
+          snapshot: job.snapshot,
+          currentChapterId: job.startChapterId,
+          sourceTabId
+        };
+        await sessionStore.set(RANGE_WORKSPACE_KEY, draft);
+      }
+      if (!draft) return { ok: false, error: 'No retained Range workspace exists.' };
+      await browser.tabs.create({ url: (browser.runtime as unknown as { getURL(path: string): string }).getURL('/range.html') });
+      return { ok: true };
+    }
     case 'start-range-job': return startRangeJob(message);
     case 'get-range-job': return rangeJobForWork(message.workId);
     case 'resume-range-job': return resumeRangeJob(message);
+    case 'retry-range-job-smaller': {
+      const job = await rangeJobForWork(message.workId);
+      const outputLimitFailure = job && Object.values(job.chapterStates).some((state) =>
+        state.status === 'failed' && (
+          state.failureKind === 'provider-output-limit'
+          || state.error.includes('Retry with smaller sections')
+        )
+      );
+      if (!job || !outputLimitFailure) return { ok: false, error: 'No output-limited Range job is ready to retry.' };
+      const acquired = await acquireRangeSnapshot(job.workId);
+      if (!acquired.ok) return acquired;
+      return resumeRangeJob({
+        type: 'resume-range-job',
+        workId: job.workId,
+        snapshot: acquired.snapshot,
+        spendingCapUsd: job.spendingCapUsd,
+        unknownPricingAcknowledged: job.pricingSnapshot === undefined
+      });
+    }
     case 'resolve-range-review': return resolveRangeReview(message);
     case 'cancel-range-job': {
       if (activeRange?.job.workId === message.workId) {
@@ -466,7 +521,7 @@ async function handleMessage(message: RuntimeMessage, sender: { tab?: { id?: num
     case 'get-instruction-draft': return generationSessions.draft(message.tabId, message.workId);
     case 'save-instruction-draft':
       if (instructionImprovementMutationInFlight) throw new Error('The Instruction draft is being updated in another popup.');
-      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin, message.includeTagContext);
+      await generationSessions.saveDraft(message.tabId, message.workId, message.instruction, message.guardrails, message.presetOrigin, message.includeTagContext, message.inlineMode, message.inlineInsertionLength);
       return { ok: true };
     case 'get-instruction-improvement': return retention.instructionImprovement(message.workId, message.scopeId);
     case 'start-instruction-improvement': return startInstructionImprovement(message);
@@ -595,7 +650,7 @@ async function startInstructionImprovement(
             chapterId,
             ordinal,
             title,
-            baseText
+            baseText: message.workId.startsWith('literotica:') ? withoutLiteroticaPageBreaks(baseText) : baseText
           }))
         }
       : undefined;
@@ -606,7 +661,7 @@ async function startInstructionImprovement(
     );
     const maximumOutputTokens = Math.min(
       INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS,
-      providerSettings.maxOutputTokens ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
+      effectiveMaximumOutputTokens(providerSettings) ?? INSTRUCTION_IMPROVEMENT_MAX_OUTPUT_TOKENS
     );
     const contextCapacity = effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit);
     const improvementInputTokens = estimateTokens(JSON.stringify(improvementMessages)) + 256;
@@ -841,6 +896,7 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
   if (instructionError) return { ok: false, error: instructionError };
   const providerSettings = await retention.provider();
   if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
+  const maximumOutputTokens = effectiveMaximumOutputTokens(providerSettings);
   if (!selectedModelAvailable) return { ok: false, error: 'The selected model is unavailable. Reselect and test a model first.' };
   const origin = providerOriginPattern(providerSettings.baseUrl);
   if (!(await browser.permissions.contains({ origins: [origin] }))) {
@@ -848,17 +904,38 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
   }
 
   const selectedBase = await storyData.chapterResult(message.extraction.workId, message.extraction.currentChapterId);
+  if (message.inlineTarget) {
+    const target = message.inlineTarget;
+    if (target.chapterId !== message.extraction.currentChapterId || target.sourceFingerprint !== message.extraction.fingerprint || !inlineTargetIsConsistent(target)) {
+      return { ok: false, error: 'The inline edit target no longer matches this chapter. Reselect the passage.' };
+    }
+    const sourceBase = transformationSourceText(message.extraction.modelText, quickRangeSegments(message.extraction.segments));
+    const selectedVersionId = (selectedBase as ChapterVersion | undefined)?.versionId;
+    const expectedBase = target.baseKind === 'version' && selectedBase && selectedVersionId === target.baseVersionId
+      ? selectedBase.transformedHtml
+      : target.baseKind === 'source' ? sourceBase : undefined;
+    const normalizedExpected = message.extraction.sourceId === 'literotica' && expectedBase !== undefined
+      ? target.baseKind === 'source' ? withoutLiteroticaPageBreaks(expectedBase) : withoutLiteroticaReadingPageBreaks(expectedBase)
+      : expectedBase;
+    if (expectedBase === undefined || target.baseHtml !== canonicalInlineBaseHtml(normalizedExpected ?? '')) {
+      return { ok: false, error: 'The visible inline edit base changed. Reselect the passage and try again.' };
+    }
+  }
   const budget = estimateTransformationBudget({
     instruction: message.instruction,
     guardrails: message.guardrails,
-    sourceText: selectedBase?.sourceFingerprint === message.extraction.fingerprint ? selectedBase.transformedHtml : message.extraction.modelText,
+    sourceText: message.inlineTarget?.selectedHtml ?? (selectedBase?.sourceFingerprint === message.extraction.fingerprint ? selectedBase.transformedHtml : message.extraction.modelText),
     model: providerSettings.model,
     includeUsage: isNanoGptEndpoint(providerSettings.baseUrl),
     contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
-    maximumOutputTokens: providerSettings.maxOutputTokens,
-    tagContext: message.includeTagContext ? message.extraction.tagContext : undefined
+    maximumOutputTokens,
+    tagContext: message.includeTagContext ? message.extraction.tagContext : undefined,
+    sourceId: message.extraction.sourceId
   });
-  const canUseSectionedGeneration = __CANONSHIFTER_SECTIONED_GENERATION__ && providerSettings.maxOutputTokens !== undefined;
+  const canUseSectionedGeneration = __CANONSHIFTER_SECTIONED_GENERATION__ && maximumOutputTokens !== undefined;
+  if (message.extraction.sourceId === 'literotica' && literoticaPageBreaks(selectedBase?.sourceFingerprint === message.extraction.fingerprint ? selectedBase.transformedHtml : message.extraction.modelText).length > 0 && !canUseSectionedGeneration) {
+    return { ok: false, error: 'Paginated Literotica submissions require sectioned generation.' };
+  }
   if (!budget.fits && !canUseSectionedGeneration) {
     return { ok: false, error: budget.reason === 'maximum-output'
       ? 'This work needs more output capacity than the selected model allows.'
@@ -880,7 +957,8 @@ async function beginTransformation(message: Extract<RuntimeMessage, { type: 'tra
     status: 'active',
     startedAt: now,
     updatedAt: now,
-    characterCount: 0
+    characterCount: 0,
+    ...(message.inlineTarget ? { inlineTarget: message.inlineTarget } : {})
   };
   const generation: StoredGeneration = {
     session,
@@ -928,6 +1006,7 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
     return { ok: false, error: 'Configure and test an AI provider first.' };
   }
   if (!providerSettings) return { ok: false, error: 'Configure and test an AI provider first.' };
+  const maximumOutputTokens = effectiveMaximumOutputTokens(providerSettings);
   if (!(await browser.permissions.contains({ origins: [providerOriginPattern(providerSettings.baseUrl)] }))) {
     return { ok: false, error: 'Provider permission was revoked. Test the connection again.' };
   }
@@ -961,16 +1040,40 @@ async function startRangeJob(message: Extract<RuntimeMessage, { type: 'start-ran
     model: providerSettings.model,
     contextProfile: providerSettings.contextProfile,
     effectiveContextCapacity: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
-    initialMaximumOutputTokens: providerSettings.maxOutputTokens,
+    initialMaximumOutputTokens: maximumOutputTokens,
     transformationBases,
     includeTagContext: message.includeTagContext
   });
-  await notifyRegisteredPages({ type: 'page-presentation-changed', workId: job.workId, presentation: 'Transformed' });
+  await presentRangeResults(job.workId);
   launchRangeJob(job, providerSettings);
   return { ok: true, job };
   } finally {
     rangeStarting = false;
   }
+}
+
+async function presentRangeResults(workId: string): Promise<void> {
+  const tabIds = new Set(
+    [...pageRegistrations.entries()]
+      .filter(([, registration]) => registration.workId === workId)
+      .map(([tabId]) => tabId)
+  );
+  const workspace = await sessionStore.get<{
+    snapshot: ChapteredWorkSnapshot;
+    currentChapterId: string;
+    sourceTabId: number;
+  }>(RANGE_WORKSPACE_KEY);
+  if (workspace?.snapshot.workId === workId && workspace.sourceTabId) {
+    tabIds.add(workspace.sourceTabId);
+  }
+  await Promise.all(
+    [...tabIds].map((tabId) => generationSessions.savePresentation(tabId, workId, 'Transformed'))
+  );
+  await notifyRegisteredPages({
+    type: 'page-presentation-changed',
+    workId,
+    presentation: 'Transformed'
+  });
 }
 
 async function validateRangePreflight(
@@ -985,6 +1088,7 @@ async function validateRangePreflight(
   catch (cause) { return cause instanceof Error ? cause.message : 'The selected chapter range is invalid.'; }
   const guardrails = normalizeTransformationGuardrails(message.guardrails);
   const contextCapacity = effectiveContextCapacity(provider.contextProfile, provider.contextLimit);
+  const maximumOutputTokens = effectiveMaximumOutputTokens(provider);
   const transformationSources = selection.chapters.map((chapter) => {
     const base = transformationBases[chapter.chapterId]?.modelText ?? chapter.modelText;
     return transformationSourceText(base, base === chapter.modelText ? chapter.segments : undefined);
@@ -994,13 +1098,15 @@ async function validateRangePreflight(
     sourceText: transformationSources[index]!,
     model: provider.model,
     contextLimit: contextCapacity,
-    maximumOutputTokens: provider.maxOutputTokens,
+    maximumOutputTokens,
     guardrails,
-    tagContext: message.includeTagContext ? chapter.tagContext ?? message.snapshot.tagContext : undefined
+    tagContext: message.includeTagContext ? chapter.tagContext ?? message.snapshot.tagContext : undefined,
+    sourceId: message.snapshot.sourceId
   }));
-  const canUseSectionedGeneration = __CANONSHIFTER_SECTIONED_GENERATION__ && provider.maxOutputTokens !== undefined;
+  const canUseSectionedGeneration = __CANONSHIFTER_SECTIONED_GENERATION__ && maximumOutputTokens !== undefined;
+  const requiresSectioning = transformationSources.map((source) => message.snapshot.sourceId === 'literotica' && literoticaPageBreaks(source).length > 0);
   const sectionPlans = budgets.map((budget, index) => {
-    if (budget.fits || !canUseSectionedGeneration) return undefined;
+    if ((budget.fits && !requiresSectioning[index]) || !canUseSectionedGeneration) return undefined;
     const base = transformationSources[index]!;
     try {
       const variableTokens = estimateTokens(message.instruction + JSON.stringify(
@@ -1008,17 +1114,18 @@ async function validateRangePreflight(
       ));
       const plan = planTransformationSections({
         segments: transformationContentSegments(base),
-        maximumSourceTokens: sectionSourceTokenBudgetForCapacity(provider.maxOutputTokens!, guardrails.length, contextCapacity, variableTokens)
+        maximumSourceTokens: sectionSourceTokenBudgetForCapacity(maximumOutputTokens!, guardrails.length, contextCapacity, variableTokens),
+        literoticaPagination: message.snapshot.sourceId === 'literotica'
       });
       return plan.sections.every((section) => sectionRequestFitsCapacity(
         section,
-        sectionOutputTokenBudget(section.sourceTokens, guardrails.length, provider.maxOutputTokens!),
+        sectionOutputTokenBudget(section.sourceTokens, guardrails.length, maximumOutputTokens!),
         contextCapacity,
         variableTokens
       )) ? plan : undefined;
     } catch { return undefined; }
   });
-  const unsafeSection = budgets.findIndex((budget, index) => !budget.fits && (!sectionPlans[index] || sectionPlans[index]!.sections.length < 2));
+  const unsafeSection = budgets.findIndex((budget, index) => (!budget.fits || requiresSectioning[index]) && (!sectionPlans[index] || sectionPlans[index]!.sections.length < 2));
   const contextNoun = ['fanfiction-net', 'literotica'].includes(message.snapshot.sourceId ?? '') ? 'story details' : 'tags';
   if (unsafeSection >= 0) return message.includeTagContext
     ? `The selected ${contextNoun} do not fit with this transformation. Uncheck Include ${contextNoun} in context or reduce the selected range.`
@@ -1047,8 +1154,8 @@ async function validateRangePreflight(
   if (snapshotBytes > MAX_WORK_SNAPSHOT_BYTES) return 'This work snapshot exceeds CanonShifter’s temporary storage limit.';
   const estimatedResultBytes = budgets.reduce((total, budget, index) => {
     const plan = sectionPlans[index];
-    if (!plan || provider.maxOutputTokens === undefined) return total + budget.reservedOutputTokens * 4 + 4_096;
-    const outputTokens = plan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.length, provider.maxOutputTokens!), 0);
+    if (!plan || maximumOutputTokens === undefined) return total + budget.reservedOutputTokens * 4 + 4_096;
+    const outputTokens = plan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.length, maximumOutputTokens), 0);
     return total + outputTokens * 4 * 3 + 44_096;
   }, 0);
   const usage = await storyDataUsage(storyData);
@@ -1061,7 +1168,9 @@ async function validateRangePreflight(
 
 function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<ReturnType<typeof retention.provider>>>): void {
   const controller = new AbortController();
-  activeRange = { controller, job };
+  const stopBackgroundActivity = keepBackgroundActive();
+  const activity = { controller, job };
+  activeRange = activity;
   void (async () => {
     const snapshotById = new Map(job.snapshot.chapters.map((chapter) => [chapter.chapterId, chapter]));
     const currentReading = Object.fromEntries((await storyData.resultsForWork(job.workId))
@@ -1069,10 +1178,11 @@ function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<Ret
       .map((result) => [result.chapterId, result.transformedHtml]));
     const provider = new OpenAiCompatibleProvider(providerSettings);
     const currentCapacity = Math.min(job.effectiveContextCapacity ?? effectiveContextCapacity(job.contextProfile, providerSettings.contextLimit), providerSettings.contextLimit);
+    const maximumOutputTokens = effectiveMaximumOutputTokens(providerSettings);
     return runRangeJob(job, {
     repository: storyData,
     contextLimit: currentCapacity,
-    maximumOutputTokens: providerSettings.maxOutputTokens,
+    maximumOutputTokens,
     sectionedGeneration: __CANONSHIFTER_SECTIONED_GENERATION__,
     providerName: providerSettings.providerName ?? 'NanoGPT',
     signal: controller.signal,
@@ -1083,16 +1193,28 @@ function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<Ret
         return { text: output.html, usage: output.usage, finishReason: output.finishReason };
       }
     },
+    onObservedOutputLimit: (limit) => retainObservedProviderOutputLimit(providerSettings, limit),
     onProgress: async (updated) => {
-      if (activeRange?.job.id === updated.id) activeRange.job = updated;
+      if (activeRange !== activity) return;
+      activity.job = updated;
       await setRangeBadge(updated);
+      if (activeRange !== activity) return;
       await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: updated })).catch(() => undefined);
       await notifyRegisteredPages({ type: 'range-job-updated', job: updated });
     },
     onPartial: async (chapterId, html, updated) => {
-      if (activeRange?.job.id === updated.id) activeRange.job = updated;
+      if (activeRange !== activity) return;
+      activity.job = updated;
       await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: updated })).catch(() => undefined);
-      await notifyRegisteredPages({ type: 'apply-chapter-generation', workId: updated.workId, chapterId, html, job: updated });
+      if (activeRange !== activity) return;
+      await notifyRegisteredPages({
+        type: 'apply-chapter-generation',
+        workId: updated.workId,
+        chapterId,
+        html,
+        reset: html === '',
+        job: updated
+      });
     },
     onChapterComplete: async (result) => {
       await notifyRegisteredPages({ type: 'apply-chapter-result', result });
@@ -1112,8 +1234,11 @@ function launchRangeJob(job: RangeJob, providerSettings: NonNullable<Awaited<Ret
       await notifyRegisteredPages({ type: 'range-job-updated', job: cancelled });
     }
   }).finally(() => {
-    if (activeRange?.job.id === job.id) activeRange = undefined;
-    void setRangeBadge(undefined);
+    stopBackgroundActivity();
+    if (activeRange === activity) {
+      activeRange = undefined;
+      void setRangeBadge(undefined);
+    }
   });
 }
 
@@ -1123,8 +1248,85 @@ async function rangeJobForWork(workId: string): Promise<RangeJob | undefined> {
   return records.find((record) => record.workId === workId)?.value as RangeJob | undefined;
 }
 
+async function retainedRangeJob(): Promise<RangeJob | undefined> {
+  if (activeRange && !['completed', 'cancelled'].includes(activeRange.job.status)) return activeRange.job;
+  const records = await storyData.rangeJobs();
+  return records
+    .map((record) => record.value as RangeJob)
+    .filter((job) => !['completed', 'cancelled'].includes(job.status))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0];
+}
+
+async function acquireRangeSnapshot(workId: string): Promise<
+  { ok: true; snapshot: ChapteredWorkSnapshot; currentChapterId: string; sourceTabId: number }
+  | { ok: false; error: string }
+> {
+  let workspace = await sessionStore.get<{
+    snapshot: ChapteredWorkSnapshot;
+    currentChapterId: string;
+    sourceTabId: number;
+  }>(RANGE_WORKSPACE_KEY);
+  if (!workspace || workspace.snapshot.workId !== workId) {
+    const job = await rangeJobForWork(workId);
+    if (!job) return { ok: false, error: 'No retained Range job exists for this work.' };
+    workspace = {
+      snapshot: job.snapshot,
+      currentChapterId: job.startChapterId,
+      sourceTabId: 0
+    };
+  }
+  const candidates = (): number[] => [...new Set([
+    ...[...pageRegistrations.entries()]
+      .filter(([, registration]) => registration.workId === workId)
+      .map(([tabId]) => tabId),
+    workspace!.sourceTabId
+  ].filter((tabId) => tabId > 0))];
+  let tabIds = candidates();
+  if (!tabIds.length) {
+    await rebuildPageRegistrations();
+    tabIds = candidates();
+  }
+  for (const sourceTabId of tabIds) {
+    const prepared = await browser.tabs.sendMessage(sourceTabId, { type: 'prepare-range-snapshot' }).catch(() => undefined) as {
+      snapshot?: ChapteredWorkSnapshot;
+      currentChapterId?: string;
+    } | undefined;
+    const snapshot = prepared?.snapshot;
+    if (!snapshot || snapshot.workId !== workId) continue;
+    workspace = {
+      snapshot,
+      currentChapterId: prepared.currentChapterId ?? workspace.currentChapterId,
+      sourceTabId
+    };
+    await sessionStore.set(RANGE_WORKSPACE_KEY, workspace);
+    return { ok: true, ...workspace };
+  }
+  await rebuildPageRegistrations();
+  for (const sourceTabId of candidates()) {
+    if (tabIds.includes(sourceTabId)) continue;
+    const prepared = await browser.tabs.sendMessage(sourceTabId, { type: 'prepare-range-snapshot' }).catch(() => undefined) as {
+      snapshot?: ChapteredWorkSnapshot;
+      currentChapterId?: string;
+    } | undefined;
+    const snapshot = prepared?.snapshot;
+    if (!snapshot || snapshot.workId !== workId) continue;
+    workspace = {
+      snapshot,
+      currentChapterId: prepared.currentChapterId ?? workspace.currentChapterId,
+      sourceTabId
+    };
+    await sessionStore.set(RANGE_WORKSPACE_KEY, workspace);
+    return { ok: true, ...workspace };
+  }
+  return {
+    ok: false,
+    error: 'Reopen this supported story, then retry. CanonShifter kept the Range job and completed checkpoints.'
+  };
+}
+
 async function resumeRangeJob(message: Extract<RuntimeMessage, { type: 'resume-range-job' }>): Promise<{ ok: true; job: RangeJob } | { ok: false; error: string; requiresProviderReplan?: boolean }> {
-  if (active || activeRange || rangeStarting) return { ok: false, error: 'Another provider operation is active.' };
+  const rangeStillCallingProvider = activeRange && ['preparing', 'planning', 'active'].includes(activeRange.job.status);
+  if (active || rangeStillCallingProvider || rangeStarting) return { ok: false, error: 'Another provider operation is active.' };
   rangeStarting = true;
   try {
   const job = await rangeJobForWork(message.workId);
@@ -1140,8 +1342,9 @@ async function resumeRangeJob(message: Extract<RuntimeMessage, { type: 'resume-r
     return { ok: false, error: 'Provider permission was revoked. Test the connection again before resuming.' };
   }
   const providerLimitFell = provider.contextLimit < (job.effectiveContextCapacity ?? provider.contextLimit);
+  const maximumOutputTokens = effectiveMaximumOutputTokens(provider);
   const maximumOutputFell = job.initialMaximumOutputTokens !== undefined
-    && (provider.maxOutputTokens === undefined || provider.maxOutputTokens < job.initialMaximumOutputTokens);
+    && (maximumOutputTokens === undefined || maximumOutputTokens < job.initialMaximumOutputTokens);
   const providerLimitReplans = providerLimitFell || maximumOutputFell
     ? Object.entries(job.sectionedChapters ?? {}).filter(([, state]) => state.checkpoints.length < state.sections.length)
     : [];
@@ -1162,7 +1365,7 @@ async function resumeRangeJob(message: Extract<RuntimeMessage, { type: 'resume-r
   const oldSelection = rangeSelection(job.snapshot, job.startChapterId, job.endChapterId);
   const freshById = new Map(message.snapshot.chapters.map((chapter) => [chapter.chapterId, chapter]));
   const changed = oldSelection.causalChapters.some((chapter) => freshById.get(chapter.chapterId)?.fingerprint !== chapter.fingerprint);
-  if (changed) return { ok: false, error: 'AO3 changed an unfinished target or causal context chapter. Start a new job instead of splicing versions.' };
+  if (changed) return { ok: false, error: 'The story changed in an unfinished target or context chapter. Start a new job instead of splicing versions.' };
   const freshSnapshot = structuredClone(message.snapshot);
   delete freshSnapshot.tagContext;
   let resumed: RangeJob = {
@@ -1170,22 +1373,28 @@ async function resumeRangeJob(message: Extract<RuntimeMessage, { type: 'resume-r
     snapshot: freshSnapshot,
     pricingSnapshot: provider.pricing,
     spendingCapUsd: provider.pricing ? message.spendingCapUsd : undefined,
-    status: 'active' as const, phase: 'transforming' as const, updatedAt: new Date().toISOString()
+    status: 'active' as const, phase: 'transforming' as const, pauseReason: undefined, requiredSpendingCapUsd: undefined,
+    updatedAt: new Date().toISOString()
   };
-  const outputLimitChapter = Object.entries(job.chapterStates).find(([, state]) => state.status === 'failed' && state.error.includes('Retry with smaller sections'))?.[0];
+  const outputLimitChapter = Object.entries(job.chapterStates).find(([, state]) =>
+    state.status === 'failed' && (
+      state.failureKind === 'provider-output-limit'
+      || state.error.includes('Retry with smaller sections')
+    )
+  )?.[0];
   const chaptersToReplan = new Set(providerLimitReplans.map(([chapterId]) => chapterId));
   if (outputLimitChapter) chaptersToReplan.add(outputLimitChapter);
   for (const chapterId of chaptersToReplan) {
     const sectioned = job.sectionedChapters?.[chapterId];
     if (!sectioned) return { ok: false, error: 'The failed section plan is no longer available.' };
-    if (maximumOutputFell && provider.maxOutputTokens === undefined) {
+    if (maximumOutputFell && maximumOutputTokens === undefined) {
       return { ok: false, error: 'The provider no longer reports a maximum output size, so the remaining sections cannot be replanned safely.' };
     }
     try {
       const remaining = sectioned.sections.slice(sectioned.checkpoints.length);
       const contextBudget = providerLimitFell ? Math.max(1, Math.floor(Math.max(...remaining.map(({ sourceTokens }) => sourceTokens)) * .75)) : Number.MAX_SAFE_INTEGER;
-      const outputBudget = maximumOutputFell && provider.maxOutputTokens !== undefined
-        ? sectionSourceTokenBudget(provider.maxOutputTokens, normalizeTransformationGuardrails(job.guardrails).length)
+      const outputBudget = maximumOutputFell && maximumOutputTokens !== undefined
+        ? sectionSourceTokenBudget(maximumOutputTokens, normalizeTransformationGuardrails(job.guardrails).length)
         : Number.MAX_SAFE_INTEGER;
       const sections = providerLimitReplans.some(([id]) => id === chapterId)
         ? replanRemainingSectionsAtBudget(sectioned.sections, sectioned.checkpoints.length, Math.min(contextBudget, outputBudget))
@@ -1195,7 +1404,10 @@ async function resumeRangeJob(message: Extract<RuntimeMessage, { type: 'resume-r
         effectiveContextCapacity: Math.min(job.effectiveContextCapacity ?? provider.contextLimit, provider.contextLimit),
         currentSection: undefined,
         chapterStates: { ...resumed.chapterStates, [chapterId]: { status: 'source' } },
-        sectionedChapters: { ...resumed.sectionedChapters, [chapterId]: { ...sectioned, sections, chapterTransformationPlan: undefined } }
+        sectionedChapters: {
+          ...resumed.sectionedChapters,
+          [chapterId]: { ...sectioned, sections, chapterTransformationPlan: undefined, outputLimitRetries: 0 }
+        }
       };
     } catch (cause) {
       return { ok: false, error: cause instanceof Error ? cause.message : 'The remaining passage cannot be divided into smaller safe sections.' };
@@ -1228,9 +1440,15 @@ async function resolveRangeReview(message: Extract<RuntimeMessage, { type: 'reso
   }
   if (message.action === 'accept') {
     const chapter = job.snapshot.chapters.find(({ chapterId }) => chapterId === message.chapterId)!;
+    const transformedHtml = job.snapshot.sourceId === 'literotica'
+      ? paginateLiteroticaReadingHtml(
+        state.candidateHtml,
+        chapter.modelText
+      )
+      : state.candidateHtml;
     const result = {
       workId: job.workId, chapterId: chapter.chapterId, sourceFingerprint: chapter.fingerprint,
-      transformedHtml: state.candidateHtml, instruction: job.instruction,
+      transformedHtml, instruction: job.instruction,
       guardrails: normalizeTransformationGuardrails(job.guardrails), provider: provider.providerName ?? 'NanoGPT', model: job.model,
       createdAt: new Date().toISOString(), rangeJobId: job.id, adherence: 'accepted-anyway' as const,
       overrideReasons: state.issueKinds ?? ['adherence'],
@@ -1304,15 +1522,25 @@ async function runTransformation(
   controller: AbortController,
   generation: StoredGeneration
 ): Promise<void> {
+  const stopBackgroundActivity = keepBackgroundActive(message.tabId);
   const hardLimit = setTimeout(() => controller.abort(new DOMException('Transformation exceeded the 30-minute safety limit.', 'TimeoutError')), HARD_LIMIT_MS);
   let quickJobId: string | undefined;
+  let preserveQuickJob = false;
   try {
     const extractedChapter = message.extraction.chapters.find(({ chapterId }) => chapterId === message.extraction.currentChapterId);
     const selected = await storyData.chapterResult(message.extraction.workId, message.extraction.currentChapterId);
-    const transformationBase = selected && selected.sourceFingerprint === message.extraction.fingerprint
+    const selectedVersionId = (selected as ChapterVersion | undefined)?.versionId;
+    const transformationBase = message.inlineTarget?.baseKind === 'source'
+      ? { modelText: message.inlineTarget.baseHtml, sourceFingerprint: message.extraction.fingerprint }
+      : message.inlineTarget?.baseKind === 'version' && selected && selectedVersionId === message.inlineTarget.baseVersionId
+        ? { versionId: selectedVersionId, modelText: message.inlineTarget.baseHtml, sourceFingerprint: selected.sourceFingerprint }
+        : selected && selected.sourceFingerprint === message.extraction.fingerprint
       ? { versionId: (selected as SavedChapterResult & { versionId?: string }).versionId, modelText: selected.transformedHtml, sourceFingerprint: selected.sourceFingerprint }
       : { modelText: message.extraction.modelText, sourceFingerprint: message.extraction.fingerprint };
     const snapshot: ChapteredWorkSnapshot = {
+      sourceId: message.extraction.sourceId,
+      pageFamilyId: message.extraction.pageFamilyId,
+      nativeWorkId: message.extraction.nativeWorkId,
       workId: message.extraction.workId,
       acquiredAt: new Date().toISOString(),
       tagContext: message.extraction.tagContext,
@@ -1328,6 +1556,7 @@ async function runTransformation(
       }]
     };
     const guardrails = normalizeTransformationGuardrails(message.guardrails);
+    const maximumOutputTokens = effectiveMaximumOutputTokens(providerSettings);
     const transformationSource = transformationSourceText(
       transformationBase.modelText,
       transformationBase.modelText === message.extraction.modelText ? snapshot.chapters[0]!.segments : undefined
@@ -1335,29 +1564,31 @@ async function runTransformation(
     const budget = estimateTransformationBudget({
       instruction: message.instruction, sourceText: transformationSource,
       model: providerSettings.model, contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
-      maximumOutputTokens: providerSettings.maxOutputTokens, guardrails,
-      tagContext: message.includeTagContext ? message.extraction.tagContext : undefined
+      maximumOutputTokens, guardrails,
+      tagContext: message.includeTagContext ? message.extraction.tagContext : undefined,
+      sourceId: message.extraction.sourceId
     });
-    const sectionPlan = !budget.fits && providerSettings.maxOutputTokens !== undefined
+    const sectionPlan = (!budget.fits || (message.extraction.sourceId === 'literotica' && literoticaPageBreaks(transformationSource).length > 0)) && maximumOutputTokens !== undefined
       ? planTransformationSections({
           segments: transformationContentSegments(
             transformationSource
           ),
           maximumSourceTokens: sectionSourceTokenBudgetForCapacity(
-            providerSettings.maxOutputTokens, guardrails.length,
+            maximumOutputTokens, guardrails.length,
             effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
             estimateTokens(message.instruction + JSON.stringify(message.includeTagContext ? message.extraction.tagContext : undefined))
-          )
+          ),
+          literoticaPagination: message.extraction.sourceId === 'literotica'
         })
       : undefined;
-    const chapterOutputReserve = sectionPlan && providerSettings.maxOutputTokens !== undefined
-      ? sectionPlan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.length, providerSettings.maxOutputTokens!), 0)
+    const chapterOutputReserve = sectionPlan && maximumOutputTokens !== undefined
+      ? sectionPlan.sections.reduce((sum, section) => sum + sectionOutputTokenBudget(section.sourceTokens, guardrails.length, maximumOutputTokens), 0)
       : budget.reservedOutputTokens;
     const spendingCapUsd = providerSettings.pricing
       ? estimateRangeCharge({
           budgets: [budget], sectionPlans: [sectionPlan], chapterOutputReserves: [chapterOutputReserve],
           sourceTokens: estimateTokens(transformationSource), planningPartitions: 0, verifyAdherence: false,
-          maximumOutputTokens: providerSettings.maxOutputTokens, pricing: providerSettings.pricing
+          maximumOutputTokens, pricing: providerSettings.pricing
         }).maximum * 1.05
       : undefined;
     const job = createRangeJob({
@@ -1374,9 +1605,11 @@ async function runTransformation(
       model: providerSettings.model,
       contextProfile: providerSettings.contextProfile,
       effectiveContextCapacity: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
-      initialMaximumOutputTokens: providerSettings.maxOutputTokens,
+      initialMaximumOutputTokens: maximumOutputTokens,
       transformationBases: { [message.extraction.currentChapterId]: transformationBase },
       includeTagContext: message.includeTagContext,
+      inlineTarget: message.inlineTarget,
+      inlineInsertionLength: message.inlineInsertionLength,
       now: new Date(generation.session.startedAt).toISOString()
     });
     quickJobId = job.id;
@@ -1388,7 +1621,7 @@ async function runTransformation(
     const finished = await runRangeJob(job, {
       repository: storyData,
       contextLimit: effectiveContextCapacity(providerSettings.contextProfile, providerSettings.contextLimit),
-      maximumOutputTokens: providerSettings.maxOutputTokens,
+      maximumOutputTokens,
       sectionedGeneration: __CANONSHIFTER_SECTIONED_GENERATION__,
       providerName: providerSettings.providerName ?? 'NanoGPT',
       signal: controller.signal,
@@ -1398,11 +1631,17 @@ async function runTransformation(
           return { text: output.html, usage: output.usage, finishReason: output.finishReason };
         }
       },
+      onObservedOutputLimit: (limit) => retainObservedProviderOutputLimit(providerSettings, limit),
       onProgress: async (updated) => {
         generation.session.phase = updated.phase === 'saving' ? 'saving' : generation.session.characterCount ? 'writing' : 'waiting';
         generation.session.updatedAt = Date.now();
         await generationSessions.saveGeneration(generation);
         await sendGeneration(generation);
+        if (updated.status === 'paused') {
+          await setRangeBadge(updated);
+          await Promise.resolve(browser.runtime.sendMessage({ type: 'range-job-updated', job: updated })).catch(() => undefined);
+          await notifyRegisteredPages({ type: 'range-job-updated', job: updated });
+        }
       },
       onPartial: async (_chapterId, html) => {
         generation.latestHtml = html;
@@ -1422,19 +1661,24 @@ async function runTransformation(
     });
     const completed = finished.status === 'completed';
     if (!completed) {
+      preserveQuickJob = finished.status === 'paused';
       const failed = Object.values(finished.chapterStates).find((state) => state.status === 'failed');
+      const needsReview = Object.values(finished.chapterStates).some((state) => state.status === 'needs-review');
       const sectionedReceipt = Object.values(finished.sectionedChapters ?? {}).find((state) => state.receipt)?.receipt;
       if (failed?.status === 'failed' && failed.receipt) generation.session.receipt = failed.receipt;
       else if (sectionedReceipt) generation.session.receipt = sectionedReceipt;
       throw new Error(failed?.status === 'failed'
         ? failed.error
         : finished.status === 'paused'
-          ? 'Transformation stopped at its spending cap.'
+          ? finished.pauseReason === 'spending-cap'
+            ? 'Transformation stopped at its spending cap.'
+            : needsReview
+              ? 'Transformation needs review. Open Chapters to inspect it.'
+              : 'Transformation paused. Open Chapters to continue.'
           : 'Transformation interrupted.');
     }
     generation.session.status = 'completed';
     generation.session.updatedAt = Date.now();
-    await generationSessions.clearDraft(message.tabId, message.extraction.workId);
     await generationSessions.saveGeneration(generation);
     await sendGeneration(generation);
     active = undefined;
@@ -1455,7 +1699,7 @@ async function runTransformation(
           const paused = { ...(stored.value as RangeJob), status: 'paused' as const, updatedAt: new Date().toISOString() };
           await storyData.saveRangeJob({ ...stored, value: paused, updatedAt: paused.updatedAt });
         }
-      } else {
+      } else if (!preserveQuickJob) {
         await storyData.deleteRangeJob(quickJobId);
       }
     }
@@ -1475,10 +1719,24 @@ async function runTransformation(
     }
     await sendGeneration(generation);
   } finally {
+    stopBackgroundActivity();
     clearTimeout(hardLimit);
     if (active?.generation.session.id === generation.session.id) active = undefined;
     discardedSessions.delete(generation.session.id);
   }
+}
+
+function keepBackgroundActive(tabId?: number): () => void {
+  const signalActivity = async () => {
+    await browser.runtime.getPlatformInfo?.().catch(() => undefined);
+    if (tabId !== undefined) {
+      await browser.tabs.sendMessage(tabId, { type: 'background-activity' }).catch(() => undefined);
+      return;
+    }
+    await notifyRegisteredPages({ type: 'background-activity' });
+  };
+  const timer = setInterval(() => { void signalActivity(); }, BACKGROUND_ACTIVITY_INTERVAL_MS);
+  return () => clearInterval(timer);
 }
 
 function isTimeoutReason(reason: unknown): reason is { name: 'TimeoutError'; message: string } {
@@ -1520,7 +1778,11 @@ async function generationFor(tabId: number, workId: string): Promise<{
 
 async function sendGeneration(generation: StoredGeneration): Promise<void> {
   const message: RuntimeMessage = {
-    type: 'apply-generation', session: { ...generation.session }, html: generation.latestHtml
+    type: 'apply-generation',
+    session: { ...generation.session },
+    html: generation.latestHtml,
+    baselineState: generation.baselineState,
+    baselineHtml: generation.baselineHtml
   };
   await browser.tabs.sendMessage(generation.session.tabId, message).catch(() => undefined);
   await notifyRegisteredPages(message, generation.session.tabId);
@@ -1535,9 +1797,8 @@ async function handleTabClosed(tabId: number): Promise<void> {
   await generationSessions.clearTab(tabId);
 }
 
-async function handleTabNavigation(tabId: number): Promise<void> {
+function handleTabNavigation(tabId: number): void {
   pageRegistrations.delete(tabId);
-  await generationSessions.reconcilePage(tabId, '');
 }
 
 async function discardActiveSession(sessionId: string): Promise<void> {
@@ -1822,7 +2083,9 @@ async function saveProvider(provider: Parameters<typeof retention.saveProvider>[
   const previous = await retention.provider();
   const previousOrigin = previous ? providerOriginPattern(previous.baseUrl) : undefined;
   if (previousOrigin && previousOrigin !== candidateOrigin) await browser.permissions.remove({ origins: [previousOrigin] });
-  await retention.saveProvider(provider);
+  await retention.saveProvider(sameProviderRoute(previous, provider)
+    ? provider
+    : { ...provider, observedMaxOutputTokens: undefined });
   selectedModelAvailable = true;
   return { ok: true };
 }
@@ -1848,13 +2111,26 @@ async function verifyAndSaveProvider(provider: Parameters<typeof retention.saveP
   try {
     await withProviderUtility(() => new OpenAiCompatibleProvider(provider).testConnection());
     if (previousOrigin && previousOrigin !== candidateOrigin) await browser.permissions.remove({ origins: [previousOrigin] });
-    await retention.saveProvider(provider);
+    await retention.saveProvider(sameProviderRoute(previous, provider)
+      ? provider
+      : { ...provider, observedMaxOutputTokens: undefined });
     selectedModelAvailable = true;
     return { ok: true };
   } catch (error) {
     if (candidateOrigin !== previousOrigin) await browser.permissions.remove({ origins: [candidateOrigin] });
     throw error;
   }
+}
+
+async function retainObservedProviderOutputLimit(
+  providerAtRequest: Pick<import('../src/retention/service').ProviderSettings, 'baseUrl' | 'model'>,
+  observedMaxOutputTokens: number
+): Promise<void> {
+  const current = await retention.provider();
+  if (!current || !sameProviderRoute(current, providerAtRequest)) return;
+  const prior = current.observedMaxOutputTokens;
+  if (prior !== undefined && prior <= observedMaxOutputTokens) return;
+  await retention.saveProvider({ ...current, observedMaxOutputTokens });
 }
 
 async function withProviderUtility<T>(operation: () => Promise<T>): Promise<T> {

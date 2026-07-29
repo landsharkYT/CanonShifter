@@ -14,8 +14,8 @@ export default defineContentScript({
   ],
   main: async (ctx) => {
     const access = await browser.runtime.sendMessage({ type: 'get-source-access', sourceId: 'ao3' })
-      .catch(() => ({ enabled: true })) as { enabled?: boolean };
-    if (access.enabled === false) {
+      .catch(() => undefined) as { enabled?: boolean } | undefined;
+    if (access?.enabled === false) {
       await runContentReader({
         ctx,
         extraction: { status: 'ineligible', reason: 'source-disabled' },

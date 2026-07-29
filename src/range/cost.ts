@@ -1,4 +1,5 @@
 import type { PricingSnapshot } from '../retention/service';
+import { MAX_PROVIDER_ATTEMPTS } from '../provider/retry-policy';
 
 interface TransformationBudgetCostInput {
   inputTokens: number;
@@ -47,5 +48,8 @@ export function estimateRangeCharge(input: RangeChargeEstimateInput): { minimum:
   const repairInput = (input.verifyAdherence ? reviewInput : 0) + seamRepairInput + chapterPlanExtraInput;
   const repairOutput = (input.verifyAdherence ? reservedOutput : 0) + seamRepairOutput + chapterPlanExtraOutput;
   const cost = (tokensIn: number, tokensOut: number) => (tokensIn * input.pricing.inputPerMillion + tokensOut * input.pricing.outputPerMillion) / 1_000_000;
-  return { minimum: cost(minimumInput, minimumOutput), maximum: cost(minimumInput + repairInput, minimumOutput + repairOutput) };
+  return {
+    minimum: cost(minimumInput, minimumOutput),
+    maximum: cost(minimumInput + repairInput, minimumOutput + repairOutput) * MAX_PROVIDER_ATTEMPTS
+  };
 }

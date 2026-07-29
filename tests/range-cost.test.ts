@@ -10,12 +10,12 @@ const pricing = {
 };
 
 describe('range charge estimates', () => {
-  it('matches a single unreviewed provider call when no section plan is needed', () => {
+  it('prices one required call in the minimum and all permitted attempts in the maximum', () => {
     expect(estimateRangeCharge({
       budgets: [{ inputTokens: 1_000, reservedOutputTokens: 500 }],
       sectionPlans: [undefined], chapterOutputReserves: [500], sourceTokens: 800,
       planningPartitions: 0, verifyAdherence: false, maximumOutputTokens: 1_000, pricing
-    })).toEqual({ minimum: .0015, maximum: .0015 });
+    })).toEqual({ minimum: .0015, maximum: .0045000000000000005 });
   });
 
   it('includes planning, seam review, and possible repairs for a sectioned chapter', () => {

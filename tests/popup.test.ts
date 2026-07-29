@@ -99,6 +99,143 @@ describe('reader popup', () => {
     expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(19, { type: 'page-info' });
   });
 
+  it('recovers the originating reader while a CanonShifter Range tab is active', async () => {
+    browserMock.tabs.query.mockImplementation(async (query) => {
+      if (query.active) return [{ id: 99, url: 'moz-extension://fixture/range.html' }];
+      if (query.currentWindow) return [
+        { id: 99, url: 'moz-extension://fixture/range.html', lastAccessed: 30 },
+        { id: 19, url: 'https://www.literotica.com/s/synthetic-story', lastAccessed: 20 }
+      ];
+      return [];
+    });
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      extraction: {
+        ...eligiblePage.extraction,
+        sourceId: 'literotica',
+        pageFamilyId: 'literotica-current',
+        workId: 'literotica:story:7001'
+      }
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => (
+      message.type === 'get-source-access'
+        ? { granted: true }
+        : { paused: false, notesHidden: false }
+    ));
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Transformation instruction');
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(19, { type: 'page-info' });
+  });
+
+  it('shows a retained range job instead of an unsupported-story message when its reader is detached', async () => {
+    browserMock.tabs.query.mockResolvedValue([]);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return {
+        snapshot: { workId: 'literotica:story:7001', acquiredAt: '2026-07-21T12:00:00.000Z', chapters: [] },
+        currentChapterId: '7001',
+        sourceTabId: 19,
+        results: [],
+        versions: [],
+        selections: [],
+        job: {
+          id: 'job', workId: 'literotica:story:7001', status: 'paused', phase: 'transforming',
+          chapterStates: { '7001': { status: 'failed', failureKind: 'provider-output-limit', error: 'Provider limit.' } }
+        }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('paused');
+    expect(wrapper.text()).toContain('reader tab is detached');
+    expect(wrapper.text()).not.toContain('Open a supported story');
+    expect(wrapper.get('[data-testid="open-detached-range"]').text()).toBe('Open job');
+  });
+
+  it('finds a retained range job even when its Range workspace draft is missing', async () => {
+    browserMock.tabs.query.mockResolvedValue([]);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-range-workspace-state') return undefined;
+      if (message.type === 'get-retained-range-job') return {
+        id: 'orphaned-job', workId: 'literotica:story:7001', status: 'interrupted', phase: 'transforming',
+        snapshot: {
+          workId: 'literotica:story:7001', acquiredAt: '2026-07-21T12:00:00.000Z',
+          chapters: [{ chapterId: '7001', ordinal: 1, title: 'Story', sourceText: 'Text.', modelText: '<p>Text.</p>', fingerprint: 'f'.repeat(64), imageCount: 0 }]
+        },
+        startChapterId: '7001', endChapterId: '7001', instruction: 'Expand.',
+        verifyAdherence: false, contextBasis: 'current-reading', providerOrigin: 'https://provider.example', model: 'model',
+        chapterStates: { '7001': { status: 'generating' } },
+        accumulatedChargeUsd: 0, createdAt: '2026-07-21T12:00:00.000Z', updatedAt: '2026-07-21T12:05:00.000Z'
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('interrupted');
+    expect(wrapper.text()).toContain('reader tab is detached');
+    await wrapper.get('[data-testid="open-detached-range"]').trigger('click');
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'reopen-range-workspace',
+      workId: 'literotica:story:7001'
+    });
+  });
+
+  it('shows determinate complete-submission progress until the Literotica reader is ready', async () => {
+    vi.useFakeTimers();
+    browserMock.tabs.query.mockResolvedValue([{ id: 19, url: 'https://www.literotica.com/s/synthetic-story' }]);
+    let pageQueries = 0;
+    browserMock.tabs.sendMessage.mockImplementation(async (_tabId, message) => {
+      if (message.type !== 'page-info') return undefined;
+      pageQueries += 1;
+      if (pageQueries < 3) return {
+        extraction: { status: 'ineligible', reason: 'acquiring-complete-submission' },
+        state: 'Source',
+        acquisition: { completed: pageQueries === 1 ? 1 : 3, total: 4, chapterOrdinal: 1 }
+      };
+      return {
+        ...eligiblePage,
+        extraction: {
+          ...eligiblePage.extraction,
+          sourceId: 'literotica',
+          pageFamilyId: 'literotica-current',
+          workId: 'literotica:story:7001'
+        }
+      };
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: true };
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'list-user-presets') return [];
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLProgressElement>('[data-testid="reader-acquisition-progress"]').element.value).toBe(1);
+    expect(wrapper.text()).toContain('1 of 4 pages');
+    expect(wrapper.text()).not.toContain('Open a supported story');
+    expect(wrapper.find('[data-testid="cancel-reader-acquisition"]').exists()).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(250);
+    await flushPromises();
+    expect(wrapper.get<HTMLProgressElement>('[data-testid="reader-acquisition-progress"]').element.value).toBe(3);
+    expect(wrapper.text()).toContain('3 of 4 pages');
+
+    await vi.advanceTimersByTimeAsync(250);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="reader-acquisition-progress"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Transformation instruction');
+  });
+
   it('leaves popup width to Firefox instead of imposing a monitor-dependent fixed size', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
@@ -111,6 +248,38 @@ describe('reader popup', () => {
     expect(document.body.style.width).toBe('');
     expect(wrapper.get('[data-testid="popup-width-anchor"]').text())
       .toBe('Estimated input: 00,000 tokens · Reserved output: 00,000 tokens.');
+  });
+
+  it('shows a terminal failure instead of a stale Generating page state and refreshes the page', async () => {
+    vi.useFakeTimers();
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage
+      .mockResolvedValueOnce({ ...eligiblePage, state: 'Generating', displayHtml: '<p>Partial.</p>' })
+      .mockResolvedValue({ ...eligiblePage, state: 'Source' });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-generation-session') {
+        return {
+          session: {
+            id: 'failed-session', tabId: 7, workId: '12345', instruction: 'Expand it.', phase: 'writing',
+            status: 'failed', startedAt: 100, updatedAt: 200, characterCount: 20,
+            error: 'The provider returned an incomplete result.'
+          }
+        };
+      }
+      if (message.type === 'get-instruction-draft') return { instruction: '' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Failed');
+    expect(wrapper.text()).not.toMatch(/\bGenerating\b/u);
+    expect(wrapper.text()).toContain('incomplete result');
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Expand it.');
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledTimes(2);
   });
 
   it('opens the export workspace for every eligible work', async () => {
@@ -213,6 +382,7 @@ describe('reader popup', () => {
     await flushPromises();
 
     expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Sharpen every exchange without changing its meaning.');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="generate"]').element.disabled).toBe(false);
     expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
       type: 'apply-instruction-improvement',
       tabId: 7,
@@ -259,6 +429,13 @@ describe('reader popup', () => {
 
     const wrapper = mount(App);
     await flushPromises();
+    const group = wrapper.get('[data-testid="prompt-improvement-controls"]');
+    expect(group.text()).toContain('AI prompt improvement');
+    expect(group.find('[data-testid="improvement-target-context"]').exists()).toBe(true);
+    expect(group.find('[data-testid="improve-instruction"]').exists()).toBe(true);
+    expect(group.get('legend').attributes('title')).toContain('separate AI request');
+    expect(group.get('[data-testid="improvement-target-context"]').element.closest('label')?.getAttribute('title')).toContain('complete current transformation base');
+    expect(group.get('[data-testid="improve-instruction"]').element.parentElement?.getAttribute('title')).toContain('included only when the context checkbox');
     const context = wrapper.get<HTMLInputElement>('[data-testid="improvement-target-context"]');
     expect(context.element.checked).toBe(false);
     await context.setValue(true);
@@ -289,6 +466,7 @@ describe('reader popup', () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
     browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: true };
       if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
       if (message.type === 'get-instruction-draft') return { instruction: 'Improve this.' };
       if (message.type === 'list-user-presets') return [];
@@ -657,6 +835,16 @@ describe('reader popup', () => {
     expect(wrapper.get('[data-testid="open-active-range"]').text()).toBe('Open job');
     expect(wrapper.text()).toContain('paused · 1 transformed · 0 skipped · 1 remaining');
     expect(wrapper.get<HTMLButtonElement>('.primary').element.disabled).toBe(true);
+
+    browserMock.runtime.sendMessage.mockClear();
+    browserMock.tabs.sendMessage.mockClear();
+    await wrapper.get('[data-testid="open-active-range"]').trigger('click');
+    await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith({
+      type: 'reopen-range-workspace',
+      workId: '12345'
+    });
+    expect(browserMock.tabs.sendMessage).not.toHaveBeenCalledWith(7, { type: 'prepare-range-snapshot' });
   });
 
   it('offers transformation presets from a separate menu and applies them as editable instructions', async () => {
@@ -794,6 +982,41 @@ describe('reader popup', () => {
     );
   });
 
+  it('shows sectioned Quick preflight for a fitting paginated Literotica submission', async () => {
+    const marker = '[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]';
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://www.literotica.com/s/story' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue({
+      ...eligiblePage,
+      extraction: {
+        ...eligiblePage.extraction,
+        sourceId: 'literotica', pageFamilyId: 'literotica-current', workId: 'literotica:story:7001',
+        modelText: `<p>First page.</p>\n${marker}\n<p>Second page.</p>`,
+        segments: [
+          { kind: 'html', html: '<p>First page.</p>' },
+          { kind: 'html', html: marker },
+          { kind: 'html', html: '<p>Second page.</p>' }
+        ]
+      }
+    });
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-source-access') return { granted: true };
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-instruction-draft') return { instruction: 'Polish both pages.' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'refresh-provider-model') return {
+        available: true, pricingKnown: false,
+        provider: { baseUrl: 'https://provider.example/v1', model: 'model', contextLimit: 1_000_000, maxOutputTokens: 20_000 }
+      };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Sectioned generation · 2 sections.');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="generate"]').element.disabled).toBe(false);
+  });
+
   it('requires a content category before running the softening preset', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
@@ -920,6 +1143,38 @@ describe('reader popup', () => {
     expect(wrapper.get<HTMLInputElement>('[data-testid="strict-guardrail"]').element.checked).toBe(false);
   });
 
+  it('keeps the instruction visible when an active generation completes', async () => {
+    vi.useFakeTimers();
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
+    let generationStatus: 'active' | 'completed' = 'active';
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return {
+        session: {
+          id: 'session-1', tabId: 7, workId: '12345', instruction: 'Expand the added scene.',
+          status: generationStatus, phase: generationStatus === 'active' ? 'writing' : 'saving',
+          startedAt: 1, updatedAt: 2, characterCount: 20
+        }
+      };
+      if (message.type === 'get-instruction-draft') return { instruction: 'Expand the added scene.' };
+      if (message.type === 'list-user-presets') return [];
+      if (message.type === 'refresh-provider-model') return { available: true, pricingKnown: false };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Expand the added scene.');
+
+    generationStatus = 'completed';
+    await vi.advanceTimersByTimeAsync(500);
+    await flushPromises();
+
+    expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Expand the added scene.');
+    wrapper.unmount();
+  });
+
   it('shows a useful error when the background rejects Generate', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue(eligiblePage);
@@ -990,6 +1245,43 @@ describe('reader popup', () => {
     }));
   });
 
+  it('requires a story selection in Inline editing mode and sends the frozen target on Generate', async () => {
+    browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
+    const target = {
+      chapterId: 'work-12345', baseKind: 'source', sourceFingerprint: 'a'.repeat(64),
+      baseHtml: '<p>Story text.</p>', startHtmlOffset: 3, endHtmlOffset: 8,
+      selectedHtml: 'Story', selectedText: 'Story', selectedCharacters: 5, selectedWords: 1,
+      insertion: false, preview: 'Story'
+    };
+    browserMock.tabs.sendMessage.mockImplementation(async (_tabId, message) =>
+      message.type === 'get-inline-selection' ? { status: 'eligible', target } : eligiblePage);
+    browserMock.runtime.sendMessage.mockImplementation(async (message) => {
+      if (message.type === 'get-preferences') return { paused: false, notesHidden: false };
+      if (message.type === 'get-generation-session') return undefined;
+      if (message.type === 'get-instruction-draft') return { instruction: 'Rewrite it.' };
+      if (message.type === 'refresh-provider-model') return {
+        available: true, pricingKnown: false,
+        provider: { baseUrl: 'https://nano-gpt.com/api/v1', apiKey: '', model: 'fixture-model', contextLimit: 128_000 }
+      };
+      if (message.type === 'transform') return { ok: true, session: {
+        id: 'inline-session', tabId: 7, workId: '12345', instruction: 'Rewrite it.', phase: 'sending', status: 'active',
+        startedAt: Date.now(), updatedAt: Date.now(), characterCount: 0, inlineTarget: message.inlineTarget
+      } };
+      return undefined;
+    });
+
+    const wrapper = mount(App);
+    await flushPromises();
+    await wrapper.get<HTMLInputElement>('[data-testid="inline-editing-mode"]').setValue(true);
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Selected 1 word');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="open-range-workspace"]').element.disabled).toBe(true);
+    await wrapper.get<HTMLButtonElement>('[data-testid="generate"]').trigger('click');
+    await flushPromises();
+    expect(browserMock.runtime.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'transform', inlineTarget: target }));
+  });
+
   it('shows a retained usage and calculated-cost receipt when reopened', async () => {
     browserMock.tabs.query.mockResolvedValue([{ id: 7, url: 'https://archiveofourown.org/works/12345' }]);
     browserMock.tabs.sendMessage.mockResolvedValue({
@@ -1027,7 +1319,7 @@ describe('reader popup', () => {
       if (message.type === 'refresh-provider-model') return {
         available: true, pricingKnown: true,
         provider: {
-          baseUrl: 'https://nano-gpt.com/api/v1', model: 'xiaomi/mimo-v2.5:thinking', contextLimit: 1_000_000,
+          baseUrl: 'https://nano-gpt.com/api/v1', model: 'xiaomi/mimo-v2.5-pro-crof:thinking', contextLimit: 1_000_000,
           maxOutputTokens: 400_000,
           pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-20T00:00:00.000Z' }
         }
@@ -1040,6 +1332,8 @@ describe('reader popup', () => {
 
     expect(wrapper.text()).toContain('Thinking route selected');
     expect(wrapper.text()).toContain('Long-context pricing may apply');
+    expect(wrapper.get('[data-testid="provider-output-limit"]').text()).toContain('Effective route limit: 8,192 output tokens');
+    expect(wrapper.get('[data-testid="provider-output-limit"]').text()).toContain('provider catalog: 400,000');
   });
 
   it('reconnects to a background-owned generation session with live controls', async () => {
@@ -1062,6 +1356,7 @@ describe('reader popup', () => {
 
     expect(wrapper.text()).toContain('Writing · 2,341 characters');
     expect(wrapper.text()).toContain('Cancel generation');
+    expect(wrapper.get('.cancel > .button-content').find('.spinner').exists()).toBe(true);
     expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.value).toBe('Rewrite this.');
     expect(wrapper.get<HTMLTextAreaElement>('#instruction').element.disabled).toBe(true);
   });

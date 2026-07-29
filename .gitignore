@@ -6,4 +6,5 @@ node_modules
 .evidence/firefox-profile/
 .evidence/*.mjs
 .evidence/*.json
+.paid-tests/
 handoff.md

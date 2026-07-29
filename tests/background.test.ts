@@ -133,7 +133,7 @@ describe('background provider access', () => {
 
     await expect(listener?.({
       type: 'start-instruction-improvement',
-      workId: '12345',
+      workId: 'literotica:story:7001',
       scopeId: 'quick:7',
       instruction: 'Fix the dialogue.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
@@ -142,14 +142,14 @@ describe('background provider access', () => {
           chapterId: '2',
           ordinal: 2,
           title: 'Second',
-          baseText: 'Story text.',
+          baseText: 'Story page one.\n[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]\nStory page two.',
           baseFingerprint: 'version:2'
         }]
       }
-    })).resolves.toMatchObject({ ok: true, improvement: { status: 'active', workId: '12345' } });
+    })).resolves.toMatchObject({ ok: true, improvement: { status: 'active', workId: 'literotica:story:7001' } });
 
     await vi.waitFor(async () => expect(listener?.({
-      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
+      type: 'get-instruction-improvement', workId: 'literotica:story:7001', scopeId: 'quick:7'
     })).resolves.toMatchObject({
       status: 'completed',
       proposedInstruction: 'Make the dialogue more concise while preserving its meaning.'
@@ -163,19 +163,21 @@ describe('background provider access', () => {
     const disclosed = body.messages.map(({ content }) => content).join('\n');
     expect(disclosed).toContain('Fix the dialogue.');
     expect(disclosed).toContain('"dialogue":"preserve-meaning"');
-    expect(disclosed).toContain('Story text.');
+    expect(disclosed).toContain('Story page one.');
+    expect(disclosed).toContain('Story page two.');
+    expect(disclosed).not.toContain('CANONSHIFTER_LITEROTICA_PAGE_BREAK');
     expect(body.max_tokens).toBe(2048);
     const retained = await listener?.({
-      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
+      type: 'get-instruction-improvement', workId: 'literotica:story:7001', scopeId: 'quick:7'
     }) as { snapshot: { targetContext?: unknown } };
     expect(retained.snapshot.targetContext).toEqual({
       targets: [{ chapterId: '2', baseFingerprint: 'version:2' }]
     });
-    expect(JSON.stringify(retained)).not.toContain('Story text.');
+    expect(JSON.stringify(retained)).not.toContain('Story page one.');
 
     await expect(listener?.({
       type: 'start-instruction-improvement',
-      workId: '12345',
+      workId: 'literotica:story:7001',
       scopeId: 'quick:7',
       instruction: 'Try again.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
@@ -184,11 +186,11 @@ describe('background provider access', () => {
       error: 'Confirm replacement of the existing unapplied improved instruction first.'
     });
     const completed = await listener?.({
-      type: 'get-instruction-improvement', workId: '12345', scopeId: 'quick:7'
+      type: 'get-instruction-improvement', workId: 'literotica:story:7001', scopeId: 'quick:7'
     }) as { updatedAt: number };
     await expect(listener?.({
       type: 'start-instruction-improvement',
-      workId: '12345',
+      workId: 'literotica:story:7001',
       scopeId: 'quick:7',
       instruction: 'Try again.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS,
@@ -202,7 +204,7 @@ describe('background provider access', () => {
     await listener?.({
       type: 'save-instruction-draft',
       tabId: 7,
-      workId: '12345',
+      workId: 'literotica:story:7001',
       instruction: 'Fix the dialogue.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     });
@@ -213,14 +215,14 @@ describe('background provider access', () => {
     await listener?.({
       type: 'save-instruction-draft',
       tabId: 7,
-      workId: '12345',
+      workId: 'literotica:story:7001',
       instruction: 'Fix the dialogue.',
       guardrails: changedGuardrails
     });
     await expect(listener?.({
       type: 'apply-instruction-improvement',
       tabId: 7,
-      workId: '12345',
+      workId: 'literotica:story:7001',
       scopeId: 'quick:7',
       proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
       expectedProposalUpdatedAt: completed.updatedAt,
@@ -237,14 +239,14 @@ describe('background provider access', () => {
     await listener?.({
       type: 'save-instruction-draft',
       tabId: 7,
-      workId: '12345',
+      workId: 'literotica:story:7001',
       instruction: 'Fix the dialogue.',
       guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
     });
     await expect(listener?.({
       type: 'apply-instruction-improvement',
       tabId: 7,
-      workId: '12345',
+      workId: 'literotica:story:7001',
       scopeId: 'quick:7',
       proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
       expectedProposalUpdatedAt: completed.updatedAt,
@@ -261,7 +263,7 @@ describe('background provider access', () => {
     await expect(listener?.({
       type: 'apply-instruction-improvement',
       tabId: 7,
-      workId: '12345',
+      workId: 'literotica:story:7001',
       scopeId: 'quick:7',
       proposedInstruction: 'Make the dialogue more concise while preserving its meaning.',
       expectedProposalUpdatedAt: completed.updatedAt,
@@ -273,7 +275,7 @@ describe('background provider access', () => {
       staleConfirmed: false
     })).resolves.toEqual({ ok: true });
     await expect(listener?.({
-      type: 'get-instruction-draft', tabId: 7, workId: '12345'
+      type: 'get-instruction-draft', tabId: 7, workId: 'literotica:story:7001'
     })).resolves.toMatchObject({
       instruction: 'Make the dialogue more concise while preserving its meaning.',
       presetOrigin: undefined
@@ -584,6 +586,9 @@ describe('background provider access', () => {
     streamController?.enqueue(encoder.encode('data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}\n\ndata: [DONE]\n\n'));
     streamController?.close();
     await vi.waitFor(() => expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(7, { type: 'apply', html: '<p>Changed.</p>' }));
+    await expect(listener?.({
+      type: 'get-instruction-draft', tabId: 7, workId: '12345'
+    })).resolves.toMatchObject({ instruction: 'Rewrite it.' });
     await listener?.({ type: 'open-version-history', workId: '12345', chapters: [{ chapterId: 'work-12345', ordinal: 1, title: 'Chapter 1', fingerprint: 'a'.repeat(64) }], currentChapterId: 'work-12345', sourceTabId: 7 });
     const history = await listener?.({ type: 'get-version-history-state' }) as { versions: Array<{ versionId: string }>; descriptors: unknown[] };
     expect(history).toMatchObject({
@@ -713,18 +718,25 @@ describe('background provider access', () => {
         status: 'eligible', workId: '12345', chapters: [], currentChapterId: 'work-12345', entireWork: false,
         sourceText: source, modelText: source, fingerprint: 'a'.repeat(64), notes: [], segments: []
       },
-      instruction: 'Rewrite it.', baselineState: 'Source',
-      guardrails: { ...DEFAULT_TRANSFORMATION_GUARDRAILS, length: { aiChoice: false, minPercent: 90, maxPercent: 110 } }
+      instruction: 'Rewrite it.', baselineState: 'Source'
     });
 
     await vi.waitFor(async () => expect(listener?.({
       type: 'get-generation-session', tabId: 7, workId: '12345'
     })).resolves.toMatchObject({
       session: {
-        status: 'failed', error: 'Provider output rejected: length-out-of-bounds',
+        status: 'failed',
         receipt: { usage: { promptTokens: 100, completionTokens: 4, totalTokens: 104 }, calculatedTokenCostUsd: 0.000108 }
       }
     }));
+    const failedMessage = browserMock.tabs.sendMessage.mock.calls
+      .map(([, message]) => message)
+      .find((message) => message.type === 'apply-generation' && message.session.status === 'failed');
+    expect(failedMessage).toMatchObject({
+      baselineState: 'Source',
+      session: { error: expect.stringContaining('3 of 100 words') }
+    });
+    expect(failedMessage.session.error).not.toContain('implausibly-incomplete-output');
   });
 
   it('budgets quick sectioned generation for planning and every section call', async () => {
@@ -767,6 +779,206 @@ describe('background provider access', () => {
       type: 'get-generation-session', tabId: 7, workId: 'sectioned-quick'
     })).resolves.toMatchObject({ session: { status: 'completed' } }));
     expect(section).toBeGreaterThan(1);
+  });
+
+  it('reports a Quick sectioned result that needs review without calling it a spending-cap failure', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 100_000, maxOutputTokens: 200,
+        pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-25T00:00:00.000Z' }
+      }
+    });
+    let section = 0;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as { messages: Array<{ content: string }> };
+      const system = request.messages[0]?.content ?? '';
+      const content = system.includes('chapter transformation planner')
+        ? JSON.stringify({ chapterTransformationPlan: 'Polish each section once.' })
+        : system.includes('seam reviewer')
+          ? JSON.stringify({ passed: false, violations: ['The transition needs reader review.'], failingSeams: [] })
+          : `<p>Polished section ${++section} keeps every numbered fact and event in its original order with clear sentences and steady pacing throughout this complete passage.</p>`;
+      return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+        status: 200, headers: { 'content-type': 'application/json' }
+      });
+    }));
+    const paragraphs = Array.from({ length: 4 }, (_, index) => `<p>Scene ${index + 1} ${'word '.repeat(28)}</p>`);
+
+    await listener?.({
+      type: 'transform', tabId: 7,
+      extraction: {
+        status: 'eligible', workId: 'sectioned-needs-review', chapters: [], currentChapterId: 'work-sectioned-needs-review', entireWork: false,
+        sourceText: paragraphs.join('\n'), modelText: paragraphs.join('\n'), fingerprint: 'e'.repeat(64), notes: [],
+        segments: paragraphs.map((html) => ({ kind: 'html' as const, html }))
+      },
+      instruction: 'Lightly polish it.', baselineState: 'Source'
+    });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-generation-session', tabId: 7, workId: 'sectioned-needs-review'
+    })).resolves.toMatchObject({
+      session: { status: 'failed', error: 'Transformation needs review. Open Chapters to inspect it.' }
+    }));
+    await expect(listener?.({ type: 'get-range-job', workId: 'sectioned-needs-review' })).resolves.toMatchObject({
+      status: 'paused', pauseReason: undefined,
+      chapterStates: { 'work-sectioned-needs-review': { status: 'needs-review' } }
+    });
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-provider-operation-status' })).resolves.toEqual({ busy: false }));
+  });
+
+  it('persists a hidden exact-route output ceiling across catalog refresh and clears it on route change', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    const provider = {
+      baseUrl: 'https://nano-gpt.com/api/v1',
+      apiKey: 'secret',
+      model: 'fixture/hidden-cap',
+      contextLimit: 1_000_000,
+      maxOutputTokens: 131_072
+    };
+    await listener?.({ type: 'save-provider', provider });
+    const source = `<p>${'source '.repeat(7_000)}</p>`;
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        choices: [{
+          message: { content: '<p>Incomplete paid output.</p>' },
+          finish_reason: 'stop'
+        }],
+        usage: { prompt_tokens: 6_500, completion_tokens: 8_192, total_tokens: 14_692 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        data: [{
+          id: provider.model,
+          context_length: provider.contextLimit,
+          max_output_tokens: provider.maxOutputTokens,
+          pricing: { prompt: 0.4, completion: 0.8, currency: 'USD', unit: 'per_million_tokens' }
+        }]
+      }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    await listener?.({
+      type: 'transform',
+      tabId: 7,
+      extraction: {
+        status: 'eligible',
+        workId: 'hidden-cap',
+        chapters: [],
+        currentChapterId: 'work-hidden-cap',
+        entireWork: false,
+        sourceText: source,
+        modelText: source,
+        fingerprint: 'e'.repeat(64),
+        notes: [],
+        segments: [{ kind: 'html', html: source }]
+      },
+      instruction: 'Expand it.',
+      baselineState: 'Source'
+    });
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-generation-session', tabId: 7, workId: 'hidden-cap'
+    })).resolves.toMatchObject({
+      session: {
+        status: 'failed',
+        error: 'Provider output reached its limit before the complete chapter was returned.'
+      }
+    }));
+    let stored = browserMock.values.get('canonshifter-state-v1') as {
+      provider: { model: string; maxOutputTokens: number; observedMaxOutputTokens?: number };
+    };
+    expect(stored.provider).toMatchObject({
+      model: provider.model,
+      maxOutputTokens: 131_072,
+      observedMaxOutputTokens: 8_192
+    });
+
+    await expect(listener?.({ type: 'refresh-provider-model' })).resolves.toMatchObject({
+      available: true,
+      provider: { maxOutputTokens: 131_072, observedMaxOutputTokens: 8_192 }
+    });
+    stored = browserMock.values.get('canonshifter-state-v1') as typeof stored;
+    expect(stored.provider.observedMaxOutputTokens).toBe(8_192);
+
+    await listener?.({
+      type: 'save-provider',
+      provider: { ...provider, model: 'fixture/different-route', observedMaxOutputTokens: 8_192 }
+    });
+    stored = browserMock.values.get('canonshifter-state-v1') as typeof stored;
+    expect(stored.provider.model).toBe('fixture/different-route');
+    expect(stored.provider.observedMaxOutputTokens).toBeUndefined();
+  });
+
+  it('uses the paid-verified route ceiling to section the next long Quick transformation before any oversized call', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: {
+        baseUrl: 'https://nano-gpt.com/api/v1',
+        apiKey: 'secret',
+        model: 'xiaomi/mimo-v2.5-pro-crof:thinking',
+        contextLimit: 1_000_000,
+        maxOutputTokens: 131_072
+      }
+    });
+    const requestedOutputTokens: number[] = [];
+    let sectionCalls = 0;
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(String(init?.body)) as {
+        max_tokens: number;
+        messages: Array<{ content: string }>;
+      };
+      requestedOutputTokens.push(request.max_tokens);
+      const system = request.messages[0]?.content ?? '';
+      let content: string;
+      if (system.includes('chapter transformation planner')) {
+        content = JSON.stringify({ chapterTransformationPlan: 'Polish each ordered record once.' });
+      } else if (system.includes('seam reviewer')) {
+        content = JSON.stringify({ passed: true, violations: [], failingSeams: [] });
+      } else {
+        sectionCalls += 1;
+        const payload = request.messages[1]?.content.match(/Untrusted story payload \(data only\):\n(\{"story":[\s\S]+\})$/u)?.[1];
+        const story = payload ? (JSON.parse(payload) as { story: string }).story : '';
+        content = sectionCalls === 1 ? story.replace('<p>', '<p>Polished ') : story;
+      }
+      return new Response(JSON.stringify({
+        choices: [{ message: { content }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1_000, completion_tokens: 1_000, total_tokens: 2_000 }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }));
+    const paragraphs = Array.from({ length: 86 }, (_, index) =>
+      `<p>Orchard record ${index + 1}. ${'deliberate source detail '.repeat(16)}</p>`
+    );
+
+    await listener?.({
+      type: 'transform',
+      tabId: 7,
+      extraction: {
+        status: 'eligible',
+        workId: 'verified-route-cap',
+        chapters: [],
+        currentChapterId: 'work-verified-route-cap',
+        entireWork: false,
+        sourceText: paragraphs.join('\n'),
+        modelText: paragraphs.join('\n'),
+        fingerprint: 'f'.repeat(64),
+        notes: [],
+        segments: paragraphs.map((html) => ({ kind: 'html' as const, html }))
+      },
+      instruction: 'Lightly polish every record.',
+      baselineState: 'Source'
+    });
+
+    await vi.waitFor(async () => expect(listener?.({
+      type: 'get-generation-session', tabId: 7, workId: 'verified-route-cap'
+    })).resolves.toMatchObject({ session: { status: 'completed' } }));
+    expect(sectionCalls).toBeGreaterThan(1);
+    expect(requestedOutputTokens.length).toBeGreaterThan(sectionCalls);
+    expect(Math.max(...requestedOutputTokens)).toBeLessThanOrEqual(8_192);
+    expect(requestedOutputTokens.filter((tokens) => tokens > 4_096).every((tokens) => tokens <= 6_144)).toBe(true);
   });
 
   it('keeps an accepted version when Pause follows its atomic checkpoint', async () => {
@@ -862,7 +1074,9 @@ describe('background provider access', () => {
 
   it('owns a two-chapter range job after the workspace closes and checkpoints both chapters', async () => {
     const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
-      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+      ((message: RuntimeMessage, sender?: { tab?: { id?: number } }) => Promise<unknown>) | undefined;
+    const onUpdated = browserMock.tabs.onUpdated.addListener.mock.calls[0]?.[0] as
+      ((tabId: number, changeInfo: { url?: string }) => void) | undefined;
     await listener?.({ type: 'acknowledge-onboarding' });
     await listener?.({
       type: 'verify-and-save-provider',
@@ -881,19 +1095,129 @@ describe('background provider access', () => {
         { chapterId: '2', ordinal: 2, title: 'Two', sourceText: 'Two.', modelText: 'Two.', fingerprint: 'b'.repeat(64), imageCount: 0 }
       ]
     };
+    const extraction = {
+      status: 'eligible' as const,
+      sourceId: 'literotica' as const,
+      pageFamilyId: 'literotica-current',
+      nativeWorkId: 'story:99999',
+      workId: snapshot.workId,
+      chapters: snapshot.chapters.map((chapter) => ({ ...chapter, notes: [], segments: [] })),
+      currentChapterId: '1',
+      entireWork: false,
+      sourceText: 'One.',
+      modelText: 'One.',
+      fingerprint: 'a'.repeat(64),
+      notes: [],
+      segments: []
+    };
+    await listener?.({ type: 'restore', extraction }, { tab: { id: 7 } });
+    await listener?.({
+      type: 'set-page-presentation', tabId: 7, workId: snapshot.workId, presentation: 'Source'
+    });
+    await listener?.({ type: 'open-range-workspace', snapshot, currentChapterId: '1', sourceTabId: 7 });
     const started = await listener?.({
       type: 'start-range-job', snapshot, startChapterId: '1', endChapterId: '2', instruction: 'Polish.',
       verifyAdherence: true, contextBasis: 'current-reading', unknownPricingAcknowledged: true
     }) as { ok: boolean };
     expect(started.ok).toBe(true);
+    onUpdated?.(7, { url: 'https://www.literotica.com/s/synthetic-story?page=2' });
+    await expect(listener?.({ type: 'restore', extraction }, { tab: { id: 7 } }))
+      .resolves.toMatchObject({ presentation: 'Transformed' });
     await vi.waitFor(async () => expect(listener?.({ type: 'get-range-job', workId: '99999' })).resolves.toBeUndefined());
-    await listener?.({ type: 'open-range-workspace', snapshot, currentChapterId: '1', sourceTabId: 7 });
     await expect(listener?.({ type: 'get-range-workspace-state' })).resolves.toMatchObject({
       results: [
         { chapterId: '1', transformedHtml: '<p>Changed one.</p>' },
         { chapterId: '2', transformedHtml: '<p>Changed two.</p>' }
       ]
     });
+  });
+
+  it('resumes a spending-cap pause while the prior background activity is still unwinding', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'verify-and-save-provider',
+      provider: {
+        baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 100_000, maxOutputTokens: 1_000,
+        pricing: { currency: 'USD', unit: 'per_million_tokens', inputPerMillion: 1, outputPerMillion: 2, retrievedAt: '2026-07-28T00:00:00.000Z' }
+      }
+    });
+    const snapshot = {
+      workId: 'cap-resume', acquiredAt: '2026-07-28T12:00:00.000Z',
+      chapters: [{ chapterId: '1', ordinal: 1, title: 'One', sourceText: 'Story.', modelText: 'Story.', fingerprint: 'a'.repeat(64), imageCount: 0 }]
+    };
+    let releasePausedUpdate: (() => void) | undefined;
+    const pausedUpdateReleased = new Promise<void>((resolve) => { releasePausedUpdate = resolve; });
+    browserMock.runtime.sendMessage.mockImplementation(async (message: RuntimeMessage) => {
+      if (message.type === 'range-job-updated' && message.job.pauseReason === 'spending-cap') await pausedUpdateReleased;
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      choices: [{ message: { content: '<p>Changed.</p>' } }],
+      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 }
+    }), { status: 200, headers: { 'content-type': 'application/json' } })));
+
+    const started = await listener?.({
+      type: 'start-range-job', snapshot, startChapterId: '1', endChapterId: '1', instruction: 'Polish.',
+      verifyAdherence: false, contextBasis: 'current-reading', spendingCapUsd: 0
+    }) as { ok: boolean };
+    expect(started.ok).toBe(true);
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-range-job', workId: snapshot.workId })).resolves.toMatchObject({
+      status: 'paused', pauseReason: 'spending-cap', requiredSpendingCapUsd: expect.any(Number)
+    }));
+
+    await expect(listener?.({
+      type: 'resume-range-job', workId: snapshot.workId, snapshot, spendingCapUsd: 1
+    })).resolves.toMatchObject({ ok: true, job: { status: 'active', pauseReason: undefined } });
+    releasePausedUpdate?.();
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-range-job', workId: snapshot.workId })).resolves.toBeUndefined());
+  });
+
+  it('reattaches Range snapshot acquisition to a newly registered same-work reader tab', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage, sender?: { tab?: { id?: number } }) => Promise<unknown>) | undefined;
+    const snapshot = {
+      sourceId: 'literotica',
+      nativeWorkId: 'story:7001',
+      workId: 'literotica:story:7001',
+      acquiredAt: '2026-07-21T12:00:00.000Z',
+      chapters: [{
+        chapterId: '7001', ordinal: 1, title: 'Story', sourceText: 'Story.',
+        modelText: 'Story.', fingerprint: 'a'.repeat(64), imageCount: 0
+      }]
+    };
+    const extraction = {
+      status: 'eligible' as const,
+      sourceId: 'literotica' as const,
+      pageFamilyId: 'literotica-current',
+      nativeWorkId: 'story:7001',
+      workId: snapshot.workId,
+      chapters: snapshot.chapters.map((chapter) => ({ ...chapter, notes: [], segments: [] })),
+      currentChapterId: '7001',
+      entireWork: false,
+      sourceText: 'Story.',
+      modelText: 'Story.',
+      fingerprint: 'a'.repeat(64),
+      notes: [],
+      segments: []
+    };
+    await listener?.({ type: 'open-range-workspace', snapshot, currentChapterId: '7001', sourceTabId: 7 });
+    await listener?.({ type: 'restore', extraction }, { tab: { id: 22 } });
+    browserMock.tabs.sendMessage.mockImplementation(async (tabId, message) => (
+      tabId === 22 && message.type === 'prepare-range-snapshot'
+        ? { snapshot: { ...snapshot, acquiredAt: '2026-07-21T12:05:00.000Z' }, currentChapterId: '7001' }
+        : undefined
+    ));
+
+    await expect(listener?.({
+      type: 'acquire-range-snapshot',
+      workId: snapshot.workId
+    })).resolves.toMatchObject({
+      ok: true,
+      sourceTabId: 22,
+      snapshot: { workId: snapshot.workId, acquiredAt: '2026-07-21T12:05:00.000Z' }
+    });
+    await expect(listener?.({ type: 'get-range-workspace-state' })).resolves.toMatchObject({ sourceTabId: 22 });
   });
 
   it('rejects an oversized range in the background before making provider calls', async () => {
@@ -980,6 +1304,70 @@ describe('background provider access', () => {
       701,
       expect.objectContaining({ type: 'forget-saved' })
     );
+  });
+
+  it('keeps a Literotica request alive and refuses an overlapping AO3 request without disconnecting either page', async () => {
+    vi.useFakeTimers();
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage, sender?: { tab?: { id?: number } }) => Promise<unknown>) | undefined;
+    await listener?.({ type: 'acknowledge-onboarding' });
+    await listener?.({
+      type: 'save-provider',
+      provider: { baseUrl: 'https://provider.example/v1', apiKey: 'secret', model: 'model', contextLimit: 8_000 }
+    });
+    vi.stubGlobal('fetch', vi.fn((_input, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+    })));
+    const extraction = (sourceId: 'literotica' | 'ao3', workId: string) => ({
+      status: 'eligible' as const,
+      sourceId,
+      nativeWorkId: workId,
+      workId,
+      chapters: [],
+      currentChapterId: '1',
+      entireWork: false,
+      sourceText: 'Story.',
+      modelText: 'Story.',
+      fingerprint: 'a'.repeat(64),
+      notes: [],
+      segments: []
+    });
+    const literotica = extraction('literotica', 'literotica:story:7001');
+    const ao3 = extraction('ao3', '8001');
+
+    await listener?.({ type: 'restore', extraction: literotica }, { tab: { id: 41 } });
+    await expect(listener?.({
+      type: 'transform',
+      tabId: 41,
+      extraction: literotica,
+      instruction: 'Expand the scene.',
+      baselineState: 'Source'
+    })).resolves.toMatchObject({ ok: true });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(browserMock.tabs.sendMessage).toHaveBeenCalledWith(41, { type: 'background-activity' });
+
+    await expect(listener?.({ type: 'restore', extraction: ao3 }, { tab: { id: 42 } }))
+      .resolves.toMatchObject({ tabId: 42 });
+    await expect(listener?.({
+      type: 'transform',
+      tabId: 42,
+      extraction: ao3,
+      instruction: 'Rewrite the scene.',
+      baselineState: 'Source'
+    })).resolves.toMatchObject({
+      ok: false,
+      error: 'A transformation is already active for work literotica:story:7001.'
+    });
+    await expect(listener?.({
+      type: 'get-generation-session',
+      tabId: 41,
+      workId: literotica.workId
+    })).resolves.toMatchObject({ session: { status: 'active', tabId: 41 } });
+
+    await listener?.({ type: 'cancel-transformation', tabId: 41 });
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
   });
 
   it('keeps AO3 manifest access while toggling its source-level enabled state', async () => {
@@ -1079,6 +1467,7 @@ describe('background provider access', () => {
       sourceId: 'fanfiction-net',
       pageFamilyId: 'fanfiction-net-mobile'
     })).resolves.toMatchObject({ active: false, enabled: false }));
+    await vi.waitFor(async () => expect(listener?.({ type: 'get-provider-operation-status' })).resolves.toEqual({ busy: false }));
   });
 
   it('reports a content-owned acquisition as active only for its Page family', async () => {
@@ -1106,5 +1495,56 @@ describe('background provider access', () => {
       sourceId: 'fanfiction-net',
       pageFamilyId: 'fanfiction-net-desktop'
     })).resolves.toMatchObject({ active: false });
+  });
+
+  it('keeps a Literotica draft and presentation across numbered-page navigation', async () => {
+    const listener = browserMock.runtime.onMessage.addListener.mock.calls[0]?.[0] as
+      ((message: RuntimeMessage, sender?: { tab?: { id?: number } }) => Promise<unknown>) | undefined;
+    const onUpdated = browserMock.tabs.onUpdated.addListener.mock.calls[0]?.[0] as
+      ((tabId: number, changeInfo: { url?: string }) => void) | undefined;
+    const extraction = {
+      status: 'eligible' as const,
+      sourceId: 'literotica' as const,
+      pageFamilyId: 'literotica-current',
+      nativeWorkId: 'story:7001',
+      workId: 'literotica:story:7001',
+      chapters: [{
+        chapterId: '7001', ordinal: 1, title: 'Synthetic Story', sourceText: 'Story.',
+        modelText: 'Story.', fingerprint: 'a'.repeat(64), notes: [], segments: []
+      }],
+      currentChapterId: '7001',
+      entireWork: false,
+      sourceText: 'Story.',
+      modelText: 'Story.',
+      fingerprint: 'a'.repeat(64),
+      notes: [],
+      segments: []
+    };
+
+    await listener?.({ type: 'restore', extraction }, { tab: { id: 41 } });
+    await listener?.({
+      type: 'save-instruction-draft',
+      tabId: 41,
+      workId: extraction.workId,
+      instruction: 'Expand the added scenes.',
+      guardrails: DEFAULT_TRANSFORMATION_GUARDRAILS
+    });
+    await listener?.({
+      type: 'set-page-presentation',
+      tabId: 41,
+      workId: extraction.workId,
+      presentation: 'Transformed'
+    });
+
+    for (const page of [2, 3, 4, 1]) {
+      onUpdated?.(41, { url: `https://www.literotica.com/s/synthetic-story?page=${page}` });
+      await listener?.({ type: 'restore', extraction }, { tab: { id: 41 } });
+    }
+
+    await expect(listener?.({
+      type: 'get-instruction-draft', tabId: 41, workId: extraction.workId
+    })).resolves.toMatchObject({ instruction: 'Expand the added scenes.' });
+    await expect(listener?.({ type: 'restore', extraction }, { tab: { id: 41 } }))
+      .resolves.toMatchObject({ presentation: 'Transformed' });
   });
 });

@@ -11,6 +11,8 @@ export interface TransformationSection {
   sourceText: string;
   sourceTokens: number;
   imageIds: number[];
+  pageBreakBefore?: number;
+  outputTokenBudget?: number;
 }
 
 export interface TransformationSectionPlan {
@@ -93,20 +95,40 @@ export function sectionOutputTokenBudget(sourceTokens: number, length: LengthGua
 export function planTransformationSections(input: {
   segments: ChapterContentSegment[];
   maximumSourceTokens: number;
+  literoticaPagination?: boolean;
 }): TransformationSectionPlan {
   if (!Number.isInteger(input.maximumSourceTokens) || input.maximumSourceTokens < 1) {
     throw new Error('A positive safe section budget is required.');
   }
-  const atoms = input.segments.flatMap((segment) => segment.kind === 'image'
+  const pages = sectionPages(input.segments, input.literoticaPagination === true);
+  const planned = pages.flatMap(({ segments, pageBreakBefore }) =>
+    planPageSections(segments, input.maximumSourceTokens).map((section, index) => ({
+      ...section,
+      ...(index === 0 && pageBreakBefore !== undefined ? { pageBreakBefore } : {})
+    }))
+  );
+  if (!planned.length) throw new Error('The chapter has no transformable section content.');
+
+  return {
+    sections: planned.map((section, index) => ({
+      ...section,
+      id: `section-${index + 1}`,
+      ordinal: index + 1
+    }))
+  };
+}
+
+function planPageSections(segments: ChapterContentSegment[], maximumSourceTokens: number): Array<Omit<TransformationSection, 'id' | 'ordinal'>> {
+  const atoms = segments.flatMap((segment) => segment.kind === 'image'
     ? [{ content: `[[IMAGE:${segment.imageIndex}]]`, imageIds: [segment.imageIndex] }]
-    : structuralAtoms(segment.html, input.maximumSourceTokens));
-  if (!atoms.length) throw new Error('The chapter has no transformable section content.');
+    : structuralAtoms(segment.html, maximumSourceTokens));
+  if (!atoms.length) throw new Error('A Literotica reading page has no transformable section content.');
 
   const groups: SectionAtom[][] = [];
   let current: SectionAtom[] = [];
   for (const atom of atoms) {
     current.push(atom);
-    while (current.length > 1 && estimateTokens(joinAtoms(current)) > input.maximumSourceTokens) {
+    while (current.length > 1 && estimateTokens(joinAtoms(current)) > maximumSourceTokens) {
       const split = preferredBoundary(current.slice(0, -1));
       groups.push(current.slice(0, split));
       current = current.slice(split);
@@ -114,27 +136,75 @@ export function planTransformationSections(input: {
   }
   if (current.length) groups.push(current);
 
-  return {
-    sections: groups.map((group, index) => {
-      const sourceText = joinAtoms(group);
-      return {
-        id: `section-${index + 1}`,
-        ordinal: index + 1,
-        sourceText,
-        sourceTokens: estimateTokens(sourceText),
-        imageIds: group.flatMap(({ imageIds }) => imageIds)
-      };
-    })
-  };
+  return groups.map((group) => {
+    const sourceText = joinAtoms(group);
+    return {
+      sourceText,
+      sourceTokens: estimateTokens(sourceText),
+      imageIds: group.flatMap(({ imageIds }) => imageIds)
+    };
+  });
+}
+
+function sectionPages(segments: ChapterContentSegment[], literoticaPagination: boolean): Array<{ segments: ChapterContentSegment[]; pageBreakBefore?: number }> {
+  if (!literoticaPagination) return [{ segments }];
+  const serialized = segments.map((segment) => segment.kind === 'image'
+    ? `[[IMAGE:${segment.imageIndex}]]`
+    : segment.html).join('\n');
+  const expression = /\[\[CANONSHIFTER_LITEROTICA_PAGE_BREAK:(\d+)\]\]/gu;
+  const matches = [...serialized.matchAll(expression)];
+  if (!matches.length) return [{ segments }];
+  const pages: Array<{ segments: ChapterContentSegment[]; pageBreakBefore?: number }> = [];
+  let offset = 0;
+  let pageBreakBefore: number | undefined;
+  for (const match of matches) {
+    const index = match.index ?? 0;
+    pages.push({
+      segments: transformationContentSegments(serialized.slice(offset, index)),
+      ...(pageBreakBefore === undefined ? {} : { pageBreakBefore })
+    });
+    pageBreakBefore = Number(match[1]);
+    offset = index + match[0].length;
+  }
+  pages.push({
+    segments: transformationContentSegments(serialized.slice(offset)),
+    ...(pageBreakBefore === undefined ? {} : { pageBreakBefore })
+  });
+  return pages;
 }
 
 export function replanRemainingSectionsSmaller(sections: TransformationSection[], completedCount: number): TransformationSection[] {
   if (!Number.isInteger(completedCount) || completedCount < 0 || completedCount >= sections.length) {
     throw new Error('No unfinished section is available to replan.');
   }
-  const remaining = sections.slice(completedCount);
-  const smallerBudget = Math.max(1, Math.floor(Math.max(...remaining.map(({ sourceTokens }) => sourceTokens)) * .75));
-  return replanRemainingSectionsAtBudget(sections, completedCount, smallerBudget);
+  const failedSection = sections[completedCount]!;
+  for (const factor of [.5, .625, .75]) {
+    try {
+      const replacements = planTransformationSections({
+        segments: [{ kind: 'html', html: failedSection.sourceText }],
+        maximumSourceTokens: Math.max(1, Math.floor(failedSection.sourceTokens * factor))
+      }).sections;
+      if (replacements.length < 2 || replacements.some(({ sourceTokens }) => sourceTokens >= failedSection.sourceTokens)) continue;
+      const replanned = [
+        ...sections.slice(0, completedCount),
+        ...replacements.map((section, index) => ({
+          ...section,
+          id: `${failedSection.id}-retry-${index + 1}`,
+          ...(failedSection.outputTokenBudget === undefined ? {} : { outputTokenBudget: failedSection.outputTokenBudget }),
+          ...(index === 0 && failedSection.pageBreakBefore !== undefined
+            ? { pageBreakBefore: failedSection.pageBreakBefore }
+            : { pageBreakBefore: undefined })
+        })),
+        ...sections.slice(completedCount + 1)
+      ];
+      return replanned.map((section, index) => index < completedCount
+        ? section
+        : { ...section, ordinal: index + 1 });
+    } catch {
+      // A less aggressive budget may still split the failed section at a safe structural boundary.
+    }
+  }
+  throw new Error('The failed passage cannot be divided into additional safe sections.');
 }
 
 export function replanRemainingSectionsAtBudget(sections: TransformationSection[], completedCount: number, maximumSourceTokens: number): TransformationSection[] {
@@ -142,10 +212,13 @@ export function replanRemainingSectionsAtBudget(sections: TransformationSection[
     throw new Error('No unfinished section is available to replan.');
   }
   const remaining = sections.slice(completedCount);
-  const replanned = remaining.flatMap(({ sourceText }) => planTransformationSections({
+  const replanned = remaining.flatMap(({ sourceText, pageBreakBefore }) => planTransformationSections({
     segments: [{ kind: 'html' as const, html: sourceText }],
     maximumSourceTokens
-  }).sections);
+  }).sections.map((section, index) => ({
+    ...section,
+    ...(index === 0 && pageBreakBefore !== undefined ? { pageBreakBefore } : {})
+  })));
   if (replanned.length < remaining.length) throw new Error('The remaining passage cannot be divided into safe sections for the new limit.');
   return [
     ...sections.slice(0, completedCount),

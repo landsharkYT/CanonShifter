@@ -1,6 +1,8 @@
 import { sourceManifest } from './registry';
 import type { PageFamilyIdentity, SourceIdentity } from './types';
 
+declare const __CANONSHIFTER_E2E__: boolean;
+
 interface SourceAccessApi {
   storage: {
     local: {
@@ -45,7 +47,13 @@ const definitions = {
   literotica: {
     sourceId: 'literotica',
     id: 'canonshifter:literotica',
-    matches: ['https://www.literotica.com/s/*', 'https://classic.literotica.com/s/*'],
+    matches: [
+      'https://www.literotica.com/s/*',
+      'https://classic.literotica.com/s/*',
+      ...(__CANONSHIFTER_E2E__
+        ? ['http://127.0.0.1/literotica-current/s/*', 'http://127.0.0.1/literotica-classic/s/*']
+        : [])
+    ],
     origins: ['https://www.literotica.com/*', 'https://classic.literotica.com/*'],
     files: ['content-scripts/literotica.js']
   }

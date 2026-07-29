@@ -1,15 +1,17 @@
 import { defineConfig } from 'wxt';
 import type { Plugin } from 'vite';
 import { execFileSync } from 'node:child_process';
+import { sectionedGenerationEnabled as resolveSectionedGenerationEnabled } from './src/build/features';
 
 const isE2eBuild = process.env.CANONSHIFTER_E2E === '1';
-const sectionedGenerationEnabled = process.env.CANONSHIFTER_SECTIONED_GENERATION === '1';
+const isPaidE2eBuild = isE2eBuild && process.env.CANONSHIFTER_PAID_E2E === '1';
+const sectionedGenerationEnabled = resolveSectionedGenerationEnabled(process.env);
 const evidenceFixturesEnabled = process.env.CANONSHIFTER_EVIDENCE_FIXTURES === '1';
 const localFixturesEnabled = isE2eBuild || evidenceFixturesEnabled;
 const buildCommit = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
 
 export default defineConfig({
-  outDir: isE2eBuild ? '.output/e2e' : evidenceFixturesEnabled ? '.output/evidence-lab' : '.output',
+  outDir: isPaidE2eBuild ? '.output/paid-e2e' : isE2eBuild ? '.output/e2e' : evidenceFixturesEnabled ? '.output/evidence-lab' : '.output',
   manifestVersion: 3,
   modules: ['@wxt-dev/module-vue'],
   manifest: {
@@ -18,7 +20,9 @@ export default defineConfig({
     permissions: ['storage', 'unlimitedStorage', 'scripting'],
     host_permissions: [
       'https://archiveofourown.org/*',
-      ...(localFixturesEnabled ? ['http://127.0.0.1/*'] : [])
+      ...(localFixturesEnabled ? ['http://127.0.0.1/*'] : []),
+      ...(isE2eBuild ? ['https://www.literotica.com/*', 'https://classic.literotica.com/*'] : []),
+      ...(isPaidE2eBuild ? ['https://nano-gpt.com/*'] : [])
     ],
     optional_host_permissions: [
       'https://www.fanfiction.net/*',
@@ -49,6 +53,7 @@ export default defineConfig({
   },
   hooks: {
     'build:manifestGenerated': (_wxt, manifest) => {
+      if (isE2eBuild) return;
       manifest.host_permissions = manifest.host_permissions?.filter((pattern: string) => ![
         'https://www.fanfiction.net/',
         'https://m.fanfiction.net/',

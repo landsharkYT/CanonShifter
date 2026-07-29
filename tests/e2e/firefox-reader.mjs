@@ -46,8 +46,13 @@ const server = createServer((request, response) => {
       }
       if (messages.includes('Multi chapter')) {
         const chapter = messages.includes('Multi chapter two source.') ? 'two' : 'one';
+        const branch = messages.includes('Create the first branch.')
+          ? '<p>First child branch.</p>'
+          : messages.includes('Create a sibling branch.')
+            ? '<p>Sibling child branch.</p>'
+            : '';
         response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: `<p>Multi chapter ${chapter} transformed.</p>` } }] })}\n\ndata: [DONE]\n\n`);
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: `<p>Multi chapter ${chapter} transformed.</p>${branch}` } }] })}\n\ndata: [DONE]\n\n`);
         return;
       }
       if (JSON.stringify(parsed.messages).includes('REFUSE_TEST')) {
@@ -59,6 +64,11 @@ const server = createServer((request, response) => {
         const status = JSON.stringify(parsed.messages).includes('AUTH_TEST') ? 401 : 429;
         response.writeHead(status, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { message: status === 401 ? 'Authentication failed.' : 'Rate limited.' } }));
+        return;
+      }
+      if (messages.includes('Return only the replacement')) {
+        response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+        response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: '<strong>Inline revised sentence.</strong>' } }] })}\n\ndata: [DONE]\n\n`);
         return;
       }
       const content = parsed.max_tokens === 1
@@ -112,13 +122,22 @@ try {
   console.log(`Firefox reader E2E: browser started (${browserVersion})`);
   await openInstalledOptions(driver);
   await ensureFixtureHostPermission(driver);
-  await driver.wait(until.elementLocated(By.xpath("//button[normalize-space()='I understand']")), 10_000).click();
+  await driver.wait(until.elementLocated(By.xpath("//button[normalize-space()='I understand']")), 10_000);
+  await driver.wait(async () => {
+    const buttons = await driver.findElements(By.xpath("//button[normalize-space()='I understand']"));
+    if (!buttons.length) return true;
+    await buttons[0].click();
+    return false;
+  }, 15_000);
+  await driver.wait(until.elementLocated(By.css('[data-testid="settings-menu"]')), 10_000).click();
   const baseUrlInput = await driver.findElement(By.css('input[type="url"]'));
   await baseUrlInput.clear();
   await baseUrlInput.sendKeys(providerUrl);
   await driver.findElement(By.css('input[list="models"]')).sendKeys('fixture-model');
-  await driver.findElement(By.xpath("//button[normalize-space()='Test connection and save']")).click();
-  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Provider verified'), 10_000);
+  await driver.findElement(By.css('[data-testid="save-provider"]')).click();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Provider settings saved locally'), 10_000);
+  await driver.findElement(By.css('[data-testid="test-provider"]')).click();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('[role="status"]')), 'Connection successful'), 10_000);
   await assertAccessible(driver, 'options page');
 
   const presetInput = {
@@ -209,6 +228,7 @@ try {
   await driver.switchTo().window(optionsHandle);
   await extensionMessage(driver, { type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: '' });
   await extensionMessage(driver, { type: 'restore-backup', raw: backup });
+
   const firstPopup = await openBackgroundPopup(driver, readerTabId);
   await driver.switchTo().window(firstPopup);
   const firstInstruction = await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
@@ -466,6 +486,36 @@ try {
   await assertAccessible(driver, 'removed chapter history');
   await driver.close();
 
+  await driver.switchTo().window(readerHandle);
+  await driver.executeScript(() => {
+    const node = document.querySelector('#chapters .userstuff p')?.firstChild;
+    if (!node) throw new Error('Inline selection fixture text is missing.');
+    const selected = 'Transformed sentence.';
+    const range = document.createRange();
+    range.setStart(node, 0);
+    range.setEnd(node, selected.length);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
+  await driver.switchTo().window(optionsHandle);
+  await extensionMessage(driver, { type: 'save-instruction-draft', tabId: readerTabId, workId: '12345', instruction: '', inlineMode: false });
+  const inlinePopup = await openBackgroundPopup(driver, readerTabId);
+  await driver.switchTo().window(inlinePopup);
+  const inlineInstruction = await driver.wait(until.elementLocated(By.css('#instruction')), 10_000);
+  await driver.wait(until.elementIsEnabled(inlineInstruction), 10_000);
+  await inlineInstruction.sendKeys('Rewrite only the selected sentence.');
+  await driver.findElement(By.css('[data-testid="inline-editing-mode"]')).click();
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('[data-testid="inline-edit-controls"]')), 'Selected 2 words'), 10_000);
+  assert.equal(await driver.findElement(By.css('[data-testid="open-range-workspace"]')).isEnabled(), false);
+  await driver.findElement(By.css('[data-testid="generate"]')).click();
+  await driver.switchTo().window(readerHandle);
+  stage = 'AO3 inline selection generation';
+  await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Inline revised sentence.'), 10_000);
+  assert.match(await driver.findElement(By.css('#chapters .userstuff')).getText(), /Inline revised sentence\.[\s\S]*Transformed ending\./u);
+  await driver.switchTo().window(inlinePopup);
+  await driver.close();
+
   await driver.switchTo().window(multiReaderHandle);
   await driver.get(revisedFixtureUrl);
   await driver.wait(until.elementTextContains(driver.findElement(By.css('#chapters .userstuff')), 'Revised source sentence.'), 10_000);
@@ -629,9 +679,21 @@ async function transformationInput(driver, fixtureUrl, instruction) {
 }
 
 async function waitForGenerationStatus(driver, tabId, workId, status) {
-  await driver.wait(async () => driver.executeAsyncScript((id, work, done) => {
-    browser.runtime.sendMessage({ type: 'get-generation-session', tabId: id, workId: work }).then((result) => done(result?.session?.status)).catch(() => done(undefined));
-  }, tabId, workId).then((current) => current === status), 10_000);
+  let current;
+  let error;
+  try {
+    await driver.wait(async () => {
+      const observed = await driver.executeAsyncScript((id, work, done) => {
+        browser.runtime.sendMessage({ type: 'get-generation-session', tabId: id, workId: work }).then((result) => done({ status: result?.session?.status, error: result?.session?.error })).catch(() => done({}));
+      }, tabId, workId);
+      current = observed?.status;
+      error = observed?.error;
+      return current === status || ['failed', 'cancelled'].includes(current);
+    }, 20_000);
+  } catch {
+    throw new Error(`Generation did not reach ${status}; last session status was ${String(current)}.`);
+  }
+  assert.equal(current, status, `Generation ended with ${String(current)} instead of ${status}: ${String(error ?? 'no error')}`);
 }
 
 async function indicatorText(driver) {

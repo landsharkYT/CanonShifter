@@ -181,9 +181,10 @@ async function chapterFromStory(container: ParentNode, story: HTMLElement, chapt
   const endNotes = container instanceof Element
     ? noteContent(container.querySelector<HTMLElement>('.notes.end .userstuff') ?? container.querySelector<HTMLElement>('.notes.end'))
     : undefined;
+  const fingerprint = await fingerprintSource([modelText, ...imageIdentity]);
   return {
     chapterId, ordinal, title, sourceText, modelText,
-    fingerprint: await fingerprintSource([modelText, ...imageIdentity]),
+    fingerprint,
     notes,
     segments,
     exportContent: exportDocumentFromElement(story),

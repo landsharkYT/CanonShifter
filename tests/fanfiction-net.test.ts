@@ -1,7 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import { acquireFanFictionWork, extractFanFictionPage } from '../src/fanfiction-net/extract';
+import { transformationSourceText } from '../src/range/sectioning';
+import { countStoryWords } from '../src/word-count';
 
 describe('FanFiction.net desktop Page adapter', () => {
+  it('treats a validated selector-free single chapter as a complete Work without another request', async () => {
+    const document = new DOMParser().parseFromString(
+      storyPage(1, 'Only chapter source.')
+        .replace('Chapters: 3', 'Chapters: 1')
+        .replace(/<select id="chap_select">.*?<\/select>/su, ''),
+      'text/html'
+    );
+    const extraction = await extractFanFictionPage(
+      document,
+      'https://www.fanfiction.net/s/9001/1/Synthetic-Story'
+    );
+    if (extraction.status !== 'eligible') throw new Error('Expected an eligible single-chapter fixture.');
+    let fetched = false;
+
+    const snapshot = await acquireFanFictionWork(extraction, {
+      fetcher: async () => {
+        fetched = true;
+        throw new Error('A complete single-chapter Work must not be fetched again.');
+      }
+    });
+
+    expect(fetched).toBe(false);
+    expect(snapshot.chapters).toEqual([
+      expect.objectContaining({
+        chapterId: '1',
+        ordinal: 1,
+        title: 'Chapter 1',
+        sourceText: 'Only chapter source.'
+      })
+    ]);
+  });
+
   it('extracts a source-qualified current chapter and source-labeled Story details', async () => {
     const document = new DOMParser().parseFromString(`
       <!doctype html>
@@ -169,6 +203,48 @@ describe('FanFiction.net desktop Page adapter', () => {
 });
 
 describe('FanFiction.net mobile Page adapter', () => {
+  it('keeps a long formatted chapter provider-identical across desktop and mobile Page families', async () => {
+    const prose = Array.from({ length: 150 }, (_value, index) =>
+      `<p>Passage ${index + 1} preserves deliberate dialogue chronology <b>bold emphasis</b> <i>soft emphasis</i> and formatting.</p>`
+    ).join('');
+    const desktop = await extractFanFictionPage(
+      new DOMParser().parseFromString(
+        storyPage(2, 'LONG_PROSE').replace('<p>LONG_PROSE</p>', prose),
+        'text/html'
+      ),
+      'https://www.fanfiction.net/s/9001/2/Synthetic-Story'
+    );
+    const mobile = await extractFanFictionPage(
+      new DOMParser().parseFromString(
+        mobileStoryPage(2, 'LONG_PROSE').replace('<p>LONG_PROSE</p>', prose),
+        'text/html'
+      ),
+      'https://m.fanfiction.net/s/9001/2/Synthetic-Story'
+    );
+    if (desktop.status !== 'eligible' || mobile.status !== 'eligible') throw new Error('Expected eligible long-form fixtures.');
+
+    const desktopProviderSource = transformationSourceText(
+      desktop.modelText,
+      desktop.segments.map((segment, imageIndex) => segment.kind === 'html'
+        ? segment
+        : { kind: 'image' as const, imageIndex })
+    );
+    const mobileProviderSource = transformationSourceText(
+      mobile.modelText,
+      mobile.segments.map((segment, imageIndex) => segment.kind === 'html'
+        ? segment
+        : { kind: 'image' as const, imageIndex })
+    );
+
+    expect(countStoryWords(desktopProviderSource)).toBeGreaterThan(1_500);
+    expect(desktop.segments).toHaveLength(150);
+    expect(mobile.segments).toHaveLength(150);
+    expect(desktopProviderSource).toContain('Passage 1 preserves');
+    expect(desktopProviderSource).toContain('Passage 150 preserves');
+    expect(mobileProviderSource).toBe(desktopProviderSource);
+    expect(mobile.fingerprint).toBe(desktop.fingerprint);
+  });
+
   it('extracts the same Work identity and fingerprint through mobile-specific markup', async () => {
     const desktop = await extractFanFictionPage(
       new DOMParser().parseFromString(storyPage(2, 'Second source.'), 'text/html'),
@@ -387,6 +463,69 @@ describe('FanFiction.net mobile Page adapter', () => {
       },
       delay: async () => undefined
     })).rejects.toMatchObject({ code: 'identity-mismatch', chapterOrdinal: 1 });
+  });
+});
+
+describe('FanFiction.net Work acquisition invariants', () => {
+  it.each([
+    {
+      family: 'desktop',
+      url: 'https://www.fanfiction.net/s/9001/2/Synthetic-Story',
+      page: storyPage
+    },
+    {
+      family: 'mobile',
+      url: 'https://m.fanfiction.net/s/9001/2/Synthetic-Story',
+      page: mobileStoryPage
+    }
+  ])('rejects $family inventory drift without returning a partial Work snapshot', async ({ url, page }) => {
+    const current = await extractFanFictionPage(
+      new DOMParser().parseFromString(page(2, 'Second source.'), 'text/html'),
+      url
+    );
+    if (current.status !== 'eligible') throw new Error('Expected eligible current page.');
+
+    await expect(acquireFanFictionWork(current, {
+      fetcher: async (input) => {
+        const requestedUrl = String(input);
+        const changedInventory = page(1, 'First source.')
+          .replace('Chapters: 3', 'Chapters: 2')
+          .replace(/<option value="3".*?<\/option>/u, '');
+        const response = new Response(changedInventory, {
+          status: 200,
+          headers: { 'content-type': 'text/html' }
+        });
+        Object.defineProperty(response, 'url', { value: requestedUrl });
+        return response;
+      },
+      delay: async () => undefined
+    })).rejects.toMatchObject({
+      code: 'inventory-changed',
+      chapterOrdinal: 1
+    });
+  });
+
+  it('rejects a desktop acquisition response served through the separately permissioned mobile Page family', async () => {
+    const current = await extractFanFictionPage(
+      new DOMParser().parseFromString(storyPage(2, 'Second source.'), 'text/html'),
+      'https://www.fanfiction.net/s/9001/2/Synthetic-Story'
+    );
+    if (current.status !== 'eligible') throw new Error('Expected eligible desktop page.');
+
+    await expect(acquireFanFictionWork(current, {
+      fetcher: async () => {
+        const response = new Response(mobileStoryPage(1, 'First source.'), {
+          status: 200,
+          headers: { 'content-type': 'text/html' }
+        });
+        Object.defineProperty(response, 'url', { value: 'https://m.fanfiction.net/s/9001/1/' });
+        return response;
+      },
+      delay: async () => undefined
+    })).rejects.toMatchObject({
+      code: 'cross-family',
+      chapterOrdinal: 1
+    });
   });
 });
 

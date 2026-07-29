@@ -36,6 +36,86 @@ _Avoid_: Reader popup, transformed-work viewer, provider settings
 A reader-requested relationship between a transformation base, a transformation instruction, and resulting transformed text retained as a chapter version after acceptance.
 _Avoid_: Request, provider call
 
+**Inline editing mode**:
+A Quick-only, tab-and-work-scoped transformation mode that limits the AI’s editing authority to one Eligible inline selection while treating the surrounding chapter as continuity context. It follows the current Instruction draft across popup closure but not into presets, backups, another story tab, or a Range job; a successful inline transformation produces one complete ordinary Chapter version, keeps the mode enabled, and consumes the target so another edit requires a new selection.
+_Avoid_: Partial chapter mode, text editor, range transformation
+
+**Eligible inline selection**:
+Exactly one nonempty contiguous character range wholly contained within one visible Story body and one Chapter; CanonShifter never expands its endpoints to structural boundaries. Ordinary safe text formatting may cross the range, while a selection touching Fixed story images, unsupported structure, author notes, site interface content, multiple chapters, mixed presentation containers, or multiple disjoint ranges is ineligible and receives a boundary-specific explanation.
+_Avoid_: Highlight, cursor selection, selected page text
+
+**Inline context**:
+The read-only transformation-base prose surrounding an Eligible inline selection. It contains the complete chapter when that safely fits the provider context; otherwise it contains the largest balanced structural windows before and after the selection, prioritizing nearby prose and explicitly disclosing the reduced scope.
+_Avoid_: Editable text, Context chapter, Boundary context
+
+**Inline transformation base**:
+The complete visible Source or Chapter version that contains an Eligible inline selection and becomes the parent of the resulting complete Chapter version. Inline editing never substitutes a different retained Reading selection for the presentation from which the reader selected text.
+_Avoid_: Hidden reading selection, selected fragment, partial version
+
+**Inline edit target**:
+The Eligible inline selection atomically frozen with its Inline transformation base when Generate is pressed. Any prior change to its page, presentation, chapter, source fingerprint, selection endpoints, or surrounding structure invalidates it before provider use; after validation, loss of browser focus or selection does not alter the active operation.
+_Avoid_: Live cursor range, retained highlight, editable fragment
+
+**Inline target status**:
+The popup’s current assessment of the page selection for Inline editing: Missing, Eligible, or Ineligible with a boundary-specific explanation. Eligible status identifies its visible base and bounded preview without retaining story prose as a preference or backup datum.
+_Avoid_: Validation toast, saved selection, generation status
+
+**Inline target visibility**:
+Whether the currently registered story page can prove that it contains an active frozen Inline edit target. Navigation after generation begins does not invalidate the operation, but Partial inline replacement is rendered only while the target is visible; completed paginated results may offer a dedicated action to view the edited location without forcing navigation.
+_Avoid_: Job validity, active tab, selected page
+
+**Inline replacement**:
+The provider-produced safe story fragment that replaces exactly one Inline edit target before CanonShifter assembles a complete Chapter candidate. Complete deletion is an explicit replacement outcome; an empty, missing, or incomplete provider response is never inferred to mean deletion.
+_Avoid_: Partial Chapter version, empty provider output, DOM patch
+
+**Partial inline replacement**:
+Incomplete validated provider output shown only inside the frozen Inline edit target while the unchanged remainder of its Inline transformation base stays visible. Failure or cancellation restores the complete base, and a possible deletion remains visibly pending until its explicit final result validates.
+_Avoid_: Partial Chapter version, disappearing selection, saved replacement
+
+**Inline insertion anchor**:
+An Eligible inline selection containing only one or more whitespace characters, used to add story text at an exact position without granting authority over neighboring prose. Because it has no source words, percentage-based replacement length is undefined and optional fixed Length limits use absolute added-word counts instead.
+_Avoid_: Collapsed cursor, empty selection, paragraph target
+
+**Inline replacement length**:
+The word-count relationship between an Inline replacement and the selected text it replaces, rather than the complete assembled Chapter. Fixed minimum and maximum percentages remain authoritative, while an Inline insertion anchor has no percentage baseline.
+_Avoid_: Chapter length, output-token limit, inserted character count
+
+**Sectioned inline generation**:
+The use of ordinary Generation sections wholly inside an oversized Inline edit target, producing one assembled Inline replacement and ultimately one complete Chapter version. Its outer context remains read-only and no Generation section may cross the frozen target endpoints.
+_Avoid_: Whole-chapter sectioning, multiple inline versions, expanded target
+
+**Inline structural reflow**:
+The minimum safe-container restructuring required to splice an Inline replacement at exact character endpoints, including splitting or joining paragraphs around newly added block content. It may change story structure inside the splice but must preserve all unselected story text equivalently after normalization.
+_Avoid_: Expanded selection, neighboring prose rewrite, page reformatting
+
+**Inline preservation invariant**:
+The application-enforced requirement that assembling an Inline replacement preserves the normalized story content before and after its frozen target exactly. Provider instructions reinforce this boundary but cannot weaken it; a candidate that violates it creates no Chapter version.
+_Avoid_: Best-effort constraint, adherence preference, full-chapter diff
+
+**Inline validation**:
+The local acceptance check applied to an Inline replacement and its assembled complete Chapter candidate, covering safe markup, preservation, scoped Length limits, surrounding-context leakage, structural reflow, and explicit deletion. It adds no mandatory AI review call.
+_Avoid_: Adherence review, seam review, provider self-check
+
+**Inline preflight**:
+The scope, capacity, call-count, and charge disclosure for a frozen Inline edit target, including selected size or insertion status, full or bounded context, any Sectioned inline generation, reserved replacement output, and the maximum cost of one possible Inline contract repair.
+_Avoid_: Range preflight, confirmation dialog, chapter cost estimate
+
+**Inline contract repair**:
+The single automatically permitted regeneration of an Inline replacement after a locally identified correctable contract violation. Its possible charge is included in preflight and the approved spending cap; a refusal, post-output transport failure, unsafe result, or second violation is not retried automatically.
+_Avoid_: Adherence repair, unbounded retry, provider network retry
+
+**Resumable inline edit**:
+A failed Inline edit whose frozen target remains temporarily reusable without reselection while the same browser-session tab, work, chapter, visible base fingerprint, and surrounding structure still match. Success, cancellation, replacement, restart, or drift discards that target, which is never included in a backup.
+_Avoid_: Saved selection, persistent highlight, automatic retry
+
+**Inline transformation metadata**:
+The durable indication that a Chapter version resulted from Inline editing together with selected and replacement character and word counts. It excludes selected prose, Inline context, browser endpoints, source-page position, and previews.
+_Avoid_: Saved selection, inline diff, retained target
+
+**Inline selection mapping**:
+A Source-adapter proof that both browser-selection endpoints identify one exact character range in one normalized visible Story body and Chapter. It preserves occurrence and source-page identity where needed; matching selected prose by text alone is not a valid mapping.
+_Avoid_: Text search, DOM range retention, fuzzy anchor
+
 **Transformation base**:
 The source text or selected chapter version whose story text is directly transformed. A descendant version sends its selected parent's text rather than its ancestry as transformation input, while source text remains the immutable lineage root and local drift reference.
 _Avoid_: Generation baseline, context version, prompt context
@@ -129,7 +209,7 @@ An AI-assisted, materially more actionable proposal that optimizes an Instructio
 _Avoid_: Prompt generation, guardrail optimization, automatic preset
 
 **Target context**:
-The complete current transformation base of the current Quick chapter or selected Range chapters when explicitly included in an Instruction improvement request. It excludes unselected and prior-continuity chapters, Author’s Notes, and optional Source-provided story details.
+The current transformation target supplied only when explicitly included in an Instruction improvement request: complete transformation bases for ordinary Quick or Range work, or the Inline edit target with its Inline context for Inline editing. It excludes unselected and prior-continuity chapters, Author’s Notes, and optional Source-provided story details; changing an included target or base makes the resulting proposal stale.
 _Avoid_: Chapter context, Story details, Tag context, entire Work context
 
 **AI charge confirmation**:
@@ -161,7 +241,7 @@ The compiled identity, display name, permission patterns, and capability declara
 _Avoid_: Extension manifest, source settings, adapter code
 
 **Page adapter**:
-The mandatory source-specific component that recognizes a Supported page and produces its normalized Page snapshot and current-chapter export data.
+The mandatory source-specific component that recognizes a Supported page, produces its normalized Page snapshot and current-chapter export data, and proves Inline selection mapping from eligible visible Story text.
 _Avoid_: Generic scraper, Work acquisition adapter, DOM snapshot
 
 **Reading renderer**:
@@ -217,7 +297,7 @@ The work-specific state of an optional Adapter capability: **Unsupported** by th
 _Avoid_: Enabled flag, feature detection, capability error
 
 **Supported source**:
-A publication source with a registered Source adapter that meets CanonShifter's minimum identity, extraction, rendering, Quick generation, Version history, current-chapter Reading export, retention, and backup contract.
+A publication source with a registered Source adapter that meets CanonShifter's minimum identity, extraction, rendering, exact Inline selection mapping, Quick generation, Version history, current-chapter Reading export, retention, and backup contract.
 _Avoid_: Supported page, compatible website, arbitrary source
 
 **Supported page**:
@@ -239,6 +319,14 @@ _Avoid_: Reading page, Series, author work
 **Literotica reading page**:
 One source-controlled pagination slice of a Literotica story submission. It has no Chapter or Version identity; CanonShifter combines every validated reading page before transforming the submission and restores source pagination when showing Source.
 _Avoid_: Chapter, story submission, transformation range
+
+**Generation section**:
+One application-planned, provider-bounded, exclusively owned slice of a Chapter transformation. Adjacent transformed and Source excerpts are continuity context only; a Generation section is never a Source page, Transformed reading page, Chapter, or Version.
+_Avoid_: Reading page, provider page, partial Version
+
+**Transformed reading page**:
+One deterministic application-owned presentation slice of a complete retained Literotica Chapter Version. Its stable retained boundaries may produce fewer or more pages than the Source and never determine provider Generation sections.
+_Avoid_: Literotica reading page, Generation section, Version
 
 **Literotica submission word count**:
 CanonShifter's computed word count across every validated reading page of one Literotica story submission. It is the Source-side value compared with the complete transformed Chapter even when native Source presentation currently shows only one reading page; a dedicated tooltip discloses that complete-submission scope.

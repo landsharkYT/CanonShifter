@@ -1,0 +1,13 @@
+---
+status: accepted
+---
+
+# Constrain inline edits to exact selections while retaining complete chapter versions
+
+CanonShifter will add a Quick-only **Inline editing mode** scoped to one tab-and-work Instruction draft. Every Supported source Page adapter must map exactly one nonempty contiguous browser selection—including a whitespace-only insertion anchor—to one visible Story body, Chapter, and Source or Chapter-version presentation without text-search heuristics. Generate atomically freezes that target; invalid, cross-boundary, stale, disjoint, image-containing, or otherwise unprovable selections fail before provider use with a specific explanation.
+
+The provider owns only the selected content and returns an Inline replacement or an explicit complete-deletion result. The complete chapter is read-only context when it fits; otherwise the request uses disclosed balanced context windows before and after the target. CanonShifter assembles a normal complete Chapter candidate locally, permits only the safe structural reflow required at exact character endpoints, and deterministically enforces unchanged normalized content outside the target. Small edits use one generation call without a mandatory AI review; one costed contract-repair retry may correct an identifiable framing or context-leakage violation. Oversized targets reuse Sectioned generation wholly inside the frozen endpoints.
+
+Length guardrails apply to selected versus replacement words. Whitespace-only insertion anchors instead use optional absolute added-word limits. Inline preflight discloses target size, full or bounded context, section and call counts, reserved output, and minimum/maximum charge including the bounded repair. Successful versions retain only an Inline marker and selected/replacement counts in addition to ordinary version metadata; target prose, context, endpoints, previews, and page position are not retained. Success consumes the selection while leaving the mode enabled, and a failed target may be reused only while its same-session tab, work, chapter, base fingerprint, and structure still match.
+
+Release requires deterministic Firefox E2E coverage for AO3, FanFiction.net desktop and mobile, and Literotica Current and Classic. The matrix covers exact-character and multi-block edits, one-space insertion, deletion, formatting, structural reflow, cancellation, navigation, Source and version bases, rejection explanations, repeated-prose occurrence identity, and Literotica native/transformed pagination. One short capped live-provider smoke validates the replacement-only contract; source-specific formatting and mapping remain locally enforced rather than multiplied into paid tests.

@@ -1,11 +1,13 @@
 import { browser } from 'wxt/browser';
 import { ReadingRenderer } from './reading-renderer';
 import type { PageExtraction } from './types';
-import type { RuntimeMessage, GenerationSession } from '../messages';
+import type { RuntimeMessage, GenerationSession, WorkAcquisitionProgress } from '../messages';
 import type { SavedTransformation } from '../retention/service';
 import type { ChapterVersion, ReadingSelection, SavedChapterResult } from '../storage/story-data';
 import type { ChapteredWorkSnapshot } from '../range/service';
 import type { ExportSnapshot } from '../export/reading';
+import { captureInlineSelection, type InlineSelectionSurface } from '../inline-editing';
+import { transformationSourceText } from '../range/sectioning';
 
 export interface ContentReaderOptions {
   ctx: { onInvalidated(callback: () => void): void };
@@ -16,9 +18,14 @@ export interface ContentReaderOptions {
   chapterAnchor?(chapterId: string): { container?: HTMLElement | null; story?: HTMLElement | null };
   prepareRangeSnapshot(): Promise<{ snapshot: ChapteredWorkSnapshot; currentChapterId: string }>;
   prepareExportSnapshot(scope?: import('../export/reading').ExportScope): Promise<{ snapshot: ExportSnapshot; currentChapterId: string }>;
-  acquisitionState?(): { completed: number; total: number; chapterOrdinal?: number } | undefined;
+  acquisitionState?(): WorkAcquisitionProgress | undefined;
   cancelAcquisition?(): void;
   visibleChapterId?(): string | undefined;
+  projectTransformedHtml?(html: string): string;
+  projectTransformedPages?(html: string): string[];
+  initialTransformedPage?: number;
+  setTransformedPaginationActive?(active: boolean): void;
+  sourceInlinePages?(chapterId: string): { pages: string[]; visiblePage: number; imageOffset?: number } | undefined;
 }
 
 export async function runContentReader(options: ContentReaderOptions): Promise<void> {
@@ -53,9 +60,20 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
         if ((saved?.enabled || (chapterResultsEnabled && chapterResults.length > 0)) && !stale && !paused) void setPresentation('Transformed');
       },
       openWorkspace: () => { void openRangeWorkspace(); },
-      indicatorContainer: options.indicatorContainer
+      retryRangeSmaller: async () => {
+        renderer.setRangeRecoveryError(undefined);
+        const result = await browser.runtime.sendMessage({ type: 'retry-range-job-smaller', workId }) as
+          { ok: true } | { ok: false; error: string };
+        if (!result.ok) renderer.setRangeRecoveryError(result.error);
+      },
+      indicatorContainer: options.indicatorContainer,
+      projectTransformedHtml: options.projectTransformedHtml,
+      projectTransformedPages: options.projectTransformedPages,
+      initialTransformedPage: options.initialTransformedPage,
+      setTransformedPaginationActive: options.setTransformedPaginationActive
     });
     const chapterRenderers = new Map<string, ReadingRenderer>();
+    const chapterStories = new Map<string, HTMLElement>();
     const chapterStatuses = new Map<string, HTMLElement>();
     const chapterStatusValues = new Map<string, string>();
     const chapterGenerationJobs = new Map<string, string>();
@@ -66,13 +84,20 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
       const container = anchor?.container;
       const chapterStory = anchor?.story;
       if (!chapterStory) continue;
+      chapterStories.set(chapter.chapterId, chapterStory);
       chapterRenderers.set(chapter.chapterId, chapterStory === story ? renderer : new ReadingRenderer(chapterStory, document, { createIndicator: false }));
       const label = document.createElement('span');
       label.className = 'canonshifter-chapter-status';
       label.setAttribute('role', 'status');
-      label.style.cssText = 'display:inline-block;margin:.25rem .5rem;padding:.15rem .45rem;border:1px solid #777;border-radius:999px;font:12px system-ui;background:#fff;color:#222';
+      const sharedStatusRow = extractedChapters.length === 1
+        ? document.querySelector<HTMLElement>('#canonshifter-status-row')
+        : undefined;
+      label.style.cssText = sharedStatusRow
+        ? 'display:inline-flex;align-items:center;min-height:2rem;box-sizing:border-box;margin:0;padding:.4rem .7rem;border:1px solid #777;border-radius:999px;font:12px/1 system-ui;background:#fff;color:#222'
+        : 'display:inline-flex;align-items:center;min-height:1.5rem;box-sizing:border-box;margin:.25rem .5rem;padding:.25rem .5rem;border:1px solid #777;border-radius:999px;font:12px/1 system-ui;background:#fff;color:#222';
       label.textContent = 'CanonShifter: Source';
-      (container?.querySelector('.title') ?? chapterStory).before(label);
+      if (sharedStatusRow) sharedStatusRow.prepend(label);
+      else (container?.querySelector('.title') ?? chapterStory).before(label);
       chapterStatuses.set(chapter.chapterId, label);
       chapterStatusValues.set(chapter.chapterId, 'Source');
     }
@@ -82,6 +107,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     const listener = (message: RuntimeMessage) => {
       switch (message.type) {
         case 'prepare-range-snapshot': return prepareRangeSnapshot();
+        case 'get-inline-selection': return Promise.resolve(captureCurrentInlineSelection());
         case 'prepare-export-snapshot': return prepareExportSnapshot(message.scope);
         case 'get-work-acquisition': return Promise.resolve(options.acquisitionState?.());
         case 'cancel-work-acquisition':
@@ -95,7 +121,9 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
             visibleChapterState: chapterPresentationState(visibleChapterId),
             state,
             saved,
-            displayHtml: state === 'Transformed' || state === 'Unsaved' ? renderer.currentHtml() : undefined,
+            displayHtml: state === 'Generating' || state === 'Transformed' || state === 'Unsaved'
+              ? renderer.currentHtml()
+              : undefined,
             presentation,
             chapterResults,
             chapterVersions,
@@ -103,6 +131,8 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
             chapterResultsEnabled
           });
         }
+        case 'background-activity':
+          return Promise.resolve({ ok: true });
         case 'source-access-revoked':
           if (message.sourceId !== extraction.sourceId) return Promise.resolve({ ok: true });
           if (message.pageFamilyId && message.pageFamilyId !== extraction.pageFamilyId) return Promise.resolve({ ok: true });
@@ -123,7 +153,10 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           generatingChapterIds.add(message.chapterId);
           chapterGenerationJobs.set(message.chapterId, message.job.id);
           const chapterRenderer = chapterRenderers.get(message.chapterId);
-          if (chapterRenderer && message.html && presentation === 'Transformed' && !paused) chapterRenderer.applyPartial(message.html);
+          if (chapterRenderer && presentation === 'Transformed' && !paused) {
+            if (message.reset) restoreChapterBaseline(message.chapterId, chapterRenderer);
+            else if (message.html) chapterRenderer.applyPartial(message.html);
+          }
           setChapterStatus(message.chapterId, 'Generating');
           if (presentation === 'Transformed' && !paused) { renderer.setState('Generating'); state = 'Generating'; }
           return Promise.resolve({ ok: true });
@@ -178,7 +211,27 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           if (message.html && message.session.status === 'active' && !paused) renderer.applyPartial(message.html);
           if (message.session.status === 'active' && !paused) state = 'Generating';
           if (message.session.status === 'completed') {
+            if (message.html && !paused) {
+              presentation = 'Transformed';
+              renderer.setCanShowTransformed(true);
+              renderer.apply(message.html, 'Transformed');
+              setChapterStatus(currentChapterId, 'Transformed');
+              state = 'Transformed';
+            }
             setTimeout(() => renderer.setProgress(undefined), 10_000);
+          }
+          if (message.session.status === 'failed' || message.session.status === 'cancelled') {
+            if (message.baselineState === 'Transformed' && message.baselineHtml && !paused) {
+              renderer.apply(message.baselineHtml, 'Transformed');
+              state = 'Transformed';
+            } else if (message.baselineState === 'Unsaved' && message.baselineHtml && !paused) {
+              renderer.apply(message.baselineHtml, 'Unsaved');
+              state = 'Unsaved';
+            } else {
+              restoreAllChapters();
+              setAllChapterStatuses('Source');
+              state = 'Source';
+            }
           }
           return Promise.resolve({ ok: true });
         case 'restore-baseline':
@@ -222,6 +275,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
           return Promise.resolve({ ok: true });
         case 'range-job-updated':
           if (message.job.workId !== workId) return Promise.resolve({ ok: true });
+          renderer.setRangeJob(message.job);
           for (const [chapterId, chapterState] of Object.entries(message.job.chapterStates)) {
             if (chapterState.status === 'generating') generatingChapterIds.add(chapterId);
             else generatingChapterIds.delete(chapterId);
@@ -285,6 +339,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
     browser.runtime.onMessage.addListener(listener);
     ctx.onInvalidated(() => {
       browser.runtime.onMessage.removeListener(listener);
+      document.querySelector('#canonshifter-status-row')?.remove();
       document.querySelector('#canonshifter-indicator')?.remove();
     });
 
@@ -352,6 +407,7 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
       state = 'Stale';
     }
     if (restored.rangeJob) {
+      renderer.setRangeJob(restored.rangeJob);
       for (const [chapterId, chapterState] of Object.entries(restored.rangeJob.chapterStates)) {
         if (chapterState.status === 'generating') generatingChapterIds.add(chapterId);
         const label = ({ source: 'Source', generating: 'Generating', transformed: 'Transformed', 'needs-review': 'Needs review', skipped: 'Skipped', failed: 'Failed' })[chapterState.status];
@@ -397,6 +453,16 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
       }
     }
 
+    function restoreChapterBaseline(chapterId: string, chapterRenderer: ReadingRenderer): void {
+      chapterRenderer.restore();
+      if (!chapterResultsEnabled) return;
+      const sourceChapter = extractedChapters.find((chapter) => chapter.chapterId === chapterId);
+      const prior = chapterResults.find((result) =>
+        result.chapterId === chapterId && result.sourceFingerprint === sourceChapter?.fingerprint
+      );
+      if (prior) chapterRenderer.apply(prior.transformedHtml);
+    }
+
     function setChapterStatus(chapterId: string, next: string): void {
       chapterStatusValues.set(chapterId, next);
       const label = chapterStatuses.get(chapterId);
@@ -424,6 +490,47 @@ export async function runContentReader(options: ContentReaderOptions): Promise<v
       if (chapterResultsEnabled && result) return 'Transformed';
       if (chapterId === currentChapterId && saved && !stale) return 'Transformed';
       return 'Source';
+    }
+
+    function captureCurrentInlineSelection() {
+      const surfaces: InlineSelectionSurface[] = [];
+      for (const chapter of extractedChapters) {
+        const root = chapterStories.get(chapter.chapterId);
+        if (!root) continue;
+        const chapterState = chapterPresentationState(chapter.chapterId);
+        if (!['Source', 'Transformed'].includes(chapterState)) continue;
+        const result = chapterResults.find((candidate) =>
+          candidate.chapterId === chapter.chapterId && candidate.sourceFingerprint === chapter.fingerprint
+        );
+        const transformed = chapterState === 'Transformed' ? chapterRenderers.get(chapter.chapterId)?.inlinePages() : undefined;
+        if (transformed && result) {
+          surfaces.push({
+            chapterId: chapter.chapterId,
+            root,
+            baseKind: 'version',
+            ...('versionId' in result ? { baseVersionId: (result as ChapterVersion).versionId } : {}),
+            sourceFingerprint: chapter.fingerprint,
+            pages: transformed.pages,
+            visiblePage: transformed.visiblePage
+          });
+          continue;
+        }
+        let imageIndex = 0;
+        const sourcePages = options.sourceInlinePages?.(chapter.chapterId) ?? {
+          pages: [transformationSourceText(chapter.modelText, chapter.segments.map((segment) => segment.kind === 'html'
+            ? segment
+            : { kind: 'image' as const, imageIndex: imageIndex++ }))],
+          visiblePage: 1
+        };
+        surfaces.push({
+          chapterId: chapter.chapterId,
+          root,
+          baseKind: 'source',
+          sourceFingerprint: chapter.fingerprint,
+          ...sourcePages
+        });
+      }
+      return captureInlineSelection(globalThis.getSelection(), surfaces);
     }
 
     async function prepareRangeSnapshot(): Promise<{ snapshot: ChapteredWorkSnapshot; currentChapterId: string }> {

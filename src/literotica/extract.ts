@@ -3,6 +3,7 @@ import { fingerprintSource, normalizeSource } from '../core/identity';
 import { exportDocumentFromElement, type ExportNode, type ExportSnapshot } from '../export/reading';
 import type { ChapteredWorkSnapshot } from '../range/service';
 import type { TagContext } from '../tag-context';
+import { literoticaPageBreak, literoticaPageBreaks } from './pagination';
 
 export const LITEROTICA_SOURCE_ID = 'literotica' as const;
 export const LITEROTICA_CURRENT_PAGE_FAMILY_ID = 'literotica-current' as const;
@@ -51,6 +52,7 @@ export type LiteroticaExtraction =
         | 'missing-story-body'
         | 'unsupported-language'
         | 'invalid-pagination'
+        | 'reserved-page-boundary-collision'
         | 'complete-submission-unavailable'
         | 'challenge';
     }
@@ -102,8 +104,12 @@ export class LiteroticaAcquisitionError extends Error {
   }
 }
 
-export async function extractLiteroticaPage(document: Document, pageUrl: string): Promise<LiteroticaExtraction> {
-  const page = readerPageFromUrl(pageUrl);
+export async function extractLiteroticaPage(
+  document: Document,
+  pageUrl: string,
+  allowLoopbackFixtureRoutes = false
+): Promise<LiteroticaExtraction> {
+  const page = readerPageFromUrl(pageUrl, allowLoopbackFixtureRoutes);
   if (!page) return { status: 'ineligible', reason: 'not-literotica-story' };
   if (isGatePage(document)) return { status: 'ineligible', reason: 'challenge' };
   const language = document.documentElement.lang.trim().toLowerCase();
@@ -125,6 +131,9 @@ export async function extractLiteroticaPage(document: Document, pageUrl: string)
   const sourceText = storyText(storyContent, false);
   const modelText = storyText(storyContent, true);
   if (!sourceText) return { status: 'ineligible', reason: 'missing-story-body' };
+  if (literoticaPageBreaks(modelText).length > 0) {
+    return { status: 'ineligible', reason: 'reserved-page-boundary-collision' };
+  }
   const segments = sourceSegments(storyContent);
   const images = segments.filter((segment): segment is Extract<StorySegment, { kind: 'image' }> => segment.kind === 'image');
   const fingerprint = await fingerprintSource([
@@ -199,6 +208,7 @@ export async function acquireLiteroticaSubmission(
     fetcher?: FetchLike;
     delay?: (milliseconds: number) => Promise<void>;
     signal?: AbortSignal;
+    allowLoopbackFixtureRoutes?: boolean;
     onProgress?(update: { completed: number; total: number; page?: number }): void;
   } = {}
 ): Promise<EligibleLiteroticaExtraction> {
@@ -220,7 +230,7 @@ export async function acquireLiteroticaSubmission(
       throw new LiteroticaAcquisitionError(page, response.status === 429 || response.status >= 500 ? 'transient' : 'invalid-response');
     }
     const responseUrl = response.url || url.href;
-    const responsePage = readerPageFromUrl(responseUrl);
+    const responsePage = readerPageFromUrl(responseUrl, options.allowLoopbackFixtureRoutes);
     if (!responsePage || responsePage.currentPage !== page) {
       throw new LiteroticaAcquisitionError(page, 'identity-mismatch');
     }
@@ -228,7 +238,7 @@ export async function acquireLiteroticaSubmission(
       throw new LiteroticaAcquisitionError(page, 'cross-family');
     }
     const parsed = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const extraction = await extractLiteroticaPage(parsed, responseUrl);
+    const extraction = await extractLiteroticaPage(parsed, responseUrl, options.allowLoopbackFixtureRoutes);
     if (extraction.status !== 'eligible') {
       throw new LiteroticaAcquisitionError(page, extraction.reason === 'challenge' ? 'challenge' : 'invalid-response');
     }
@@ -252,6 +262,7 @@ export async function acquireLiteroticaWork(
     fetcher?: FetchLike;
     delay?: (milliseconds: number) => Promise<void>;
     signal?: AbortSignal;
+    allowLoopbackFixtureRoutes?: boolean;
     onProgress?(update: { completed: number; total: number; chapterOrdinal?: number; page?: number }): void;
   } = {}
 ): Promise<LiteroticaAcquiredWork> {
@@ -261,6 +272,7 @@ export async function acquireLiteroticaWork(
     fetcher,
     delay,
     signal: options.signal,
+    allowLoopbackFixtureRoutes: options.allowLoopbackFixtureRoutes,
     onProgress: options.onProgress
   });
   if (!completeCurrent.reader.series) {
@@ -318,7 +330,7 @@ export async function acquireLiteroticaWork(
     }
     const responseUrl = response.url || descriptor.url;
     const parsed = new DOMParser().parseFromString(await response.text(), 'text/html');
-    const extraction = await extractLiteroticaPage(parsed, responseUrl);
+    const extraction = await extractLiteroticaPage(parsed, responseUrl, options.allowLoopbackFixtureRoutes);
     if (extraction.status !== 'eligible') {
       throw new LiteroticaAcquisitionError(descriptor.ordinal, extraction.reason === 'challenge' ? 'challenge' : 'invalid-response');
     }
@@ -332,7 +344,8 @@ export async function acquireLiteroticaWork(
     const complete = await acquireLiteroticaSubmission(extraction, {
       fetcher,
       delay,
-      signal: options.signal
+      signal: options.signal,
+      allowLoopbackFixtureRoutes: options.allowLoopbackFixtureRoutes
     });
     submissions.set(complete.reader.submissionId, complete);
     completed += 1;
@@ -488,12 +501,12 @@ async function fetchReaderResponse(
   for (let attempt = 0; attempt < 3; attempt += 1) {
     signal?.throwIfAborted();
     try {
-      const response = await fetcher(url, {
+      const response = await fetchWithDeadline(fetcher, url, {
         credentials: 'include',
         redirect: 'manual',
         headers: { accept: 'text/html' },
         signal
-      });
+      }, 10_000);
       if (response.status !== 429 && response.status < 500) return response;
       if (attempt === 2) return response;
       await wait(delay, retryDelay(response.headers.get('retry-after'), attempt), signal);
@@ -506,6 +519,37 @@ async function fetchReaderResponse(
   throw new LiteroticaAcquisitionError(page, 'transient');
 }
 
+async function fetchWithDeadline(
+  fetcher: FetchLike,
+  url: string,
+  init: RequestInit,
+  timeoutMilliseconds: number
+): Promise<Response> {
+  const upstreamSignal = init.signal;
+  upstreamSignal?.throwIfAborted();
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(upstreamSignal?.reason);
+  upstreamSignal?.addEventListener('abort', forwardAbort, { once: true });
+  let rejectAbort: ((reason: unknown) => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
+  const rejectOnAbort = () => rejectAbort?.(controller.signal.reason);
+  controller.signal.addEventListener('abort', rejectOnAbort, { once: true });
+  const timer = setTimeout(() => {
+    const reason = new DOMException('The Literotica page request timed out.', 'TimeoutError');
+    controller.abort(reason);
+  }, timeoutMilliseconds);
+  try {
+    return await Promise.race([
+      fetcher(url, { ...init, signal: controller.signal }),
+      aborted
+    ]);
+  } finally {
+    clearTimeout(timer);
+    upstreamSignal?.removeEventListener('abort', forwardAbort);
+    controller.signal.removeEventListener('abort', rejectOnAbort);
+  }
+}
+
 async function combineSubmissionPages(
   current: EligibleLiteroticaExtraction,
   pages: Map<number, EligibleLiteroticaExtraction>
@@ -513,13 +557,25 @@ async function combineSubmissionPages(
   const ordered = Array.from({ length: current.reader.pageCount }, (_value, index) => pages.get(index + 1));
   if (ordered.some((page) => !page)) throw new LiteroticaAcquisitionError(1, 'invalid-response');
   const complete = ordered as EligibleLiteroticaExtraction[];
-  const segments = complete.flatMap((page) => page.segments);
+  const pageBodies = new Map<string, number>();
+  for (const [index, page] of complete.entries()) {
+    const body = page.modelText.replace(/\s+/gu, ' ').trim().toLocaleLowerCase('en-US');
+    const duplicateOf = pageBodies.get(body);
+    if (body.length >= 100 && duplicateOf !== undefined) {
+      throw new LiteroticaAcquisitionError(index + 1, 'invalid-response', `Reading page ${index + 1} duplicates page ${duplicateOf}.`);
+    }
+    pageBodies.set(body, index + 1);
+  }
+  const segments = complete.flatMap((page, index) => [
+    ...(index ? [{ kind: 'html' as const, html: literoticaPageBreak(index + 1) }] : []),
+    ...page.segments
+  ]);
   const sourceText = normalizeSource(complete.map((page) => page.sourceText));
   let imageOffset = 0;
-  const modelText = normalizeSource(complete.map((page) => {
+  const modelText = normalizeSource(complete.flatMap((page, index) => {
     const shifted = page.modelText.replace(/\[\[IMAGE:(\d+)\]\]/gu, (_match, index: string) => `[[IMAGE:${imageOffset + Number(index)}]]`);
     imageOffset += page.segments.filter((segment) => segment.kind === 'image').length;
-    return shifted;
+    return [...(index ? [literoticaPageBreak(index + 1)] : []), shifted];
   }));
   const images = segments.filter((segment): segment is Extract<StorySegment, { kind: 'image' }> => segment.kind === 'image');
   const fingerprint = await fingerprintSource([
@@ -554,20 +610,29 @@ async function combineSubmissionPages(
   };
 }
 
-function readerPageFromUrl(value: string): {
+function readerPageFromUrl(value: string, allowLoopbackFixtureRoutes = false): {
   url: URL;
   pageFamilyId: LiteroticaPageFamilyId;
   currentPage: number;
 } | undefined {
   try {
     const parsed = new URL(value);
-    if (parsed.protocol !== 'https:') return undefined;
-    const pageFamilyId = parsed.hostname === 'www.literotica.com'
+    const loopbackFixture = allowLoopbackFixtureRoutes
+      && parsed.protocol === 'http:'
+      && parsed.hostname === '127.0.0.1'
+      ? /^\/literotica-(current|classic)\/s\/[a-zA-Z0-9_-]+\/?$/u.exec(parsed.pathname)
+      : undefined;
+    const pageFamilyId = parsed.protocol === 'https:' && parsed.hostname === 'www.literotica.com'
       ? LITEROTICA_CURRENT_PAGE_FAMILY_ID
-      : parsed.hostname === 'classic.literotica.com'
+      : parsed.protocol === 'https:' && parsed.hostname === 'classic.literotica.com'
         ? LITEROTICA_CLASSIC_PAGE_FAMILY_ID
+        : loopbackFixture?.[1] === 'current'
+          ? LITEROTICA_CURRENT_PAGE_FAMILY_ID
+          : loopbackFixture?.[1] === 'classic'
+            ? LITEROTICA_CLASSIC_PAGE_FAMILY_ID
         : undefined;
-    if (!pageFamilyId || !/^\/s\/[a-zA-Z0-9_-]+\/?$/u.test(parsed.pathname)) return undefined;
+    const productionRoute = /^\/s\/[a-zA-Z0-9_-]+\/?$/u.test(parsed.pathname);
+    if (!pageFamilyId || (!productionRoute && !loopbackFixture)) return undefined;
     const rawPage = parsed.searchParams.get('page');
     const currentPage = rawPage === null ? 1 : Number(rawPage);
     if (!Number.isSafeInteger(currentPage) || currentPage < 1 || currentPage > 100_000) return undefined;

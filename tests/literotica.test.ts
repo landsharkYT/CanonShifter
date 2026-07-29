@@ -1,8 +1,36 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { acquireLiteroticaSubmission, acquireLiteroticaWork, extractLiteroticaPage } from '../src/literotica/extract';
 import { rangeSelection } from '../src/range/service';
+import { literoticaReadingPages, paginateLiteroticaReadingHtml, literoticaTransformedPage } from '../src/literotica/pagination';
 
 describe('Literotica Page adapter', () => {
+  it('creates stable transformed reading pages from final length rather than source boundaries', () => {
+    const sourcePage = (page: number) => `<p>${Array.from({ length: 100 }, (_, index) => `source-${page}-${index}`).join(' ')}</p>`;
+    const source = `${sourcePage(1)}[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]${sourcePage(2)}`;
+    const expanded = Array.from({ length: 4 }, (_, block) =>
+      `<p>${Array.from({ length: 100 }, (_, index) => `expanded-${block}-${index}`).join(' ')}</p>`
+    ).join('');
+
+    const retained = paginateLiteroticaReadingHtml(expanded, source);
+    expect(literoticaReadingPages(retained)).toHaveLength(4);
+    expect(retained).not.toContain('CANONSHIFTER_LITEROTICA_PAGE_BREAK');
+    expect(retained).toContain('CANONSHIFTER_READING_PAGE_BREAK');
+    expect(paginateLiteroticaReadingHtml(retained, source)).toBe(retained);
+
+    const malformed = expanded.replace('</p>', '</p>[[CANONSHIFTER_READING_PAGE_BREAK:99]][[CANONSHIFTER_READING_PAGE_BREAK:99]]');
+    const corrected = paginateLiteroticaReadingHtml(malformed, source);
+    expect(literoticaReadingPages(corrected)).toHaveLength(4);
+    expect(corrected).not.toContain('READING_PAGE_BREAK:99');
+  });
+
+  it('allows a shorter transformation to collapse native source pages without splitting blocks', () => {
+    const source = Array.from({ length: 4 }, (_, page) =>
+      `${page ? `[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:${page + 1}]]` : ''}<p>${'source '.repeat(100)}</p>`
+    ).join('');
+    const shorter = `<p>${'changed '.repeat(150)}</p>`;
+
+    expect(literoticaReadingPages(paginateLiteroticaReadingHtml(shorter, source))).toEqual([shorter]);
+  });
   it('extracts a Current one-shot through stable identity and excludes its structured Author’s Note', async () => {
     const extraction = await extractLiteroticaPage(
       new DOMParser().parseFromString(currentStoryPage(), 'text/html'),
@@ -110,6 +138,35 @@ describe('Literotica Page adapter', () => {
     )).resolves.toEqual({ status: 'ineligible', reason: 'not-literotica-story' });
   });
 
+  it('fails closed when source prose collides with the reserved native-page control token', async () => {
+    const html = currentStoryPage({ prose: 'A character types [[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]] literally.' });
+    await expect(extractLiteroticaPage(
+      new DOMParser().parseFromString(html, 'text/html'),
+      'https://www.literotica.com/s/synthetic-story'
+    )).resolves.toEqual({ status: 'ineligible', reason: 'reserved-page-boundary-collision' });
+  });
+
+  it('accepts loopback Current and Classic routes only through the explicit E2E fixture gate', async () => {
+    const currentUrl = 'http://127.0.0.1:8123/literotica-current/s/synthetic-story?page=2';
+    const classicUrl = 'http://127.0.0.1:8123/literotica-classic/s/synthetic-story';
+    const current = new DOMParser().parseFromString(currentStoryPage({ page: 2, pageCount: 2 }), 'text/html');
+    const classic = new DOMParser().parseFromString(classicStoryPage(), 'text/html');
+
+    await expect(extractLiteroticaPage(current, currentUrl)).resolves.toEqual({
+      status: 'ineligible',
+      reason: 'not-literotica-story'
+    });
+    await expect(extractLiteroticaPage(current, currentUrl, true)).resolves.toMatchObject({
+      status: 'eligible',
+      pageFamilyId: 'literotica-current',
+      reader: { currentPage: 2, pageCount: 2 }
+    });
+    await expect(extractLiteroticaPage(classic, classicUrl, true)).resolves.toMatchObject({
+      status: 'eligible',
+      pageFamilyId: 'literotica-classic'
+    });
+  });
+
   it('acquires every reading page before exposing a complete submission', async () => {
     const current = await extractLiteroticaPage(
       new DOMParser().parseFromString(currentStoryPage({ page: 2, pageCount: 3, prose: 'Second page.' }), 'text/html'),
@@ -140,9 +197,55 @@ describe('Literotica Page adapter', () => {
       'https://www.literotica.com/s/synthetic-story?page=3'
     ]);
     expect(complete.sourceText).toBe('First page.\nSecond page.\nThird page.');
+    expect(complete.modelText).toContain('First page.\n[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]\nSecond page.\n[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:3]]\nThird page.');
+    expect(literoticaTransformedPage(
+      '<p>Changed first.</p>[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]<p>Changed second.</p>[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:3]]<p>Changed third.</p>',
+      2,
+      3
+    )).toBe('<p>Changed second.</p>');
     expect(complete.reader).toMatchObject({ currentPage: 2, pageCount: 3 });
     expect(complete.chapters[0]?.sourceText).toBe(complete.sourceText);
     expect(complete.exportSnapshot.chapters[0]?.source.filter(({ type }) => type === 'paragraph')).toHaveLength(3);
+  });
+
+  it('rejects duplicated native page bodies before any transformation can start', async () => {
+    const prose = Array.from({ length: 40 }, (_, index) => `Duplicated source sentence ${index}.`).join(' ');
+    const current = await extractLiteroticaPage(
+      new DOMParser().parseFromString(currentStoryPage({ page: 1, pageCount: 2, prose }), 'text/html'),
+      'https://www.literotica.com/s/synthetic-story'
+    );
+    if (current.status !== 'eligible') throw new Error('Expected an eligible paginated fixture.');
+
+    await expect(acquireLiteroticaSubmission(current, {
+      fetcher: async (input) => {
+        const response = new Response(currentStoryPage({ page: 2, pageCount: 2, prose }), {
+          status: 200, headers: { 'content-type': 'text/html' }
+        });
+        Object.defineProperty(response, 'url', { value: String(input) });
+        return response;
+      },
+      delay: async () => undefined
+    })).rejects.toMatchObject({ page: 2, code: 'invalid-response' });
+  });
+
+  it('fails a permanently stalled reading-page request instead of waiting forever', async () => {
+    const current = await extractLiteroticaPage(
+      new DOMParser().parseFromString(currentStoryPage({ page: 1, pageCount: 2 }), 'text/html'),
+      'https://www.literotica.com/s/synthetic-story'
+    );
+    if (current.status !== 'eligible') throw new Error('Expected an eligible paginated fixture.');
+    vi.useFakeTimers();
+    try {
+      const acquisition = acquireLiteroticaSubmission(current, {
+        fetcher: async () => new Promise<Response>(() => undefined)
+      });
+      const rejected = expect(acquisition).rejects.toMatchObject({ code: 'transient', page: 2 });
+
+      await vi.runAllTimersAsync();
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses embedded story metadata when the rendered pagination omits numbered links', async () => {

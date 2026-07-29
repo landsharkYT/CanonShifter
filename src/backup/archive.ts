@@ -412,7 +412,7 @@ function assertChapterResult(value: unknown): asserts value is SavedChapterResul
     || !isTransformationGuardrails(value.guardrails) || typeof value.provider !== 'string' || typeof value.model !== 'string'
     || typeof value.createdAt !== 'string' || typeof value.rangeJobId !== 'string'
     || !['passed', 'accepted-anyway', 'not-checked'].includes(String(value.adherence))) throw new Error('Invalid V4 chapter result.');
-  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'overrideReasons', 'receipt'], 'chapter result');
+  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'overrideReasons', 'receipt', 'inlineEdit'], 'chapter result');
   if (value.instruction.length > 100_000 || value.provider.length > 1_000 || value.model.length > 1_000 || value.rangeJobId.length > 256) {
     throw new Error('Invalid V4 chapter result field bounds.');
   }
@@ -421,6 +421,13 @@ function assertChapterResult(value: unknown): asserts value is SavedChapterResul
     throw new Error('Invalid V4 chapter override reasons.');
   }
   if (value.receipt !== undefined) assertReceipt(value.receipt);
+  if (value.inlineEdit !== undefined) {
+    if (!isRecord(value.inlineEdit)) throw new Error('Invalid inline edit metadata.');
+    const inlineEdit = value.inlineEdit as Record<string, unknown>;
+    assertExactKeys(inlineEdit, ['selectedCharacters', 'selectedWords', 'replacementCharacters', 'replacementWords', 'deleted'], 'inline edit metadata');
+    if (!['selectedCharacters', 'selectedWords', 'replacementCharacters', 'replacementWords'].every((key) => Number.isSafeInteger(inlineEdit[key]) && Number(inlineEdit[key]) >= 0)
+      || typeof inlineEdit.deleted !== 'boolean') throw new Error('Invalid inline edit metadata.');
+  }
 }
 
 function assertChapterVersion(value: unknown): asserts value is ChapterVersion {
@@ -432,7 +439,7 @@ function assertChapterVersion(value: unknown): asserts value is ChapterVersion {
   const result = { ...value };
   delete result.versionId; delete result.versionNumber; delete result.parentVersionId;
   assertChapterResult(result);
-  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'overrideReasons', 'receipt', 'versionId', 'versionNumber', 'parentVersionId'], 'chapter version');
+  assertExactKeys(value, ['workId', 'chapterId', 'sourceFingerprint', 'transformedHtml', 'instruction', 'guardrails', 'provider', 'model', 'createdAt', 'rangeJobId', 'adherence', 'overrideReasons', 'receipt', 'inlineEdit', 'versionId', 'versionNumber', 'parentVersionId'], 'chapter version');
 }
 
 function validateVersionGraph(versions: ChapterVersion[], selections: ReadingSelection[]): void {

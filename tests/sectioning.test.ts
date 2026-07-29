@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planTransformationSections, replanRemainingSectionsSmaller, sectionOutputTokenBudget, sectionRequestFitsCapacity, sectionSourceTokenBudget, sectionSourceTokenBudgetForCapacity, transformationSourceText } from '../src/range/sectioning';
+import { estimateTokens } from '../src/transformation/service';
 
 describe('Transformation section planning', () => {
   it('builds canonical safe model input without flattening source formatting', () => {
@@ -33,6 +34,35 @@ describe('Transformation section planning', () => {
     for (const phrase of ['Opening paragraph', 'Second scene', 'Closing paragraph', '[[IMAGE:0]]']) {
       expect(assembledSource.split(phrase)).toHaveLength(2);
     }
+  });
+
+  it('keeps Literotica page boundaries out of provider-owned section text', () => {
+    const plan = planTransformationSections({
+      segments: [
+        { kind: 'html', html: `<p>${'First page sentence. '.repeat(20)}</p>` },
+        { kind: 'html', html: '[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]' },
+        { kind: 'html', html: `<p>${'Second page sentence. '.repeat(20)}</p>` }
+      ],
+      maximumSourceTokens: 100,
+      literoticaPagination: true
+    });
+
+    expect(plan.sections.every(({ sourceText }) => !sourceText.includes('CANONSHIFTER_LITEROTICA_PAGE_BREAK'))).toBe(true);
+    expect(plan.sections.flatMap(({ pageBreakBefore }) => pageBreakBefore === undefined ? [] : [pageBreakBefore])).toEqual([2]);
+    const firstPageTwo = plan.sections.findIndex(({ pageBreakBefore }) => pageBreakBefore === 2);
+    expect(plan.sections[firstPageTwo]?.sourceText).toContain('Second page sentence');
+  });
+
+  it('treats a page-marker-shaped literal as prose without verified Literotica pagination', () => {
+    const literal = '[[CANONSHIFTER_LITEROTICA_PAGE_BREAK:2]]';
+    const plan = planTransformationSections({
+      segments: [{ kind: 'html', html: `<p>A character types ${literal} into a terminal.</p>` }],
+      maximumSourceTokens: 100
+    });
+
+    expect(plan.sections).toHaveLength(1);
+    expect(plan.sections[0]).not.toHaveProperty('pageBreakBefore');
+    expect(plan.sections[0]?.sourceText).toContain(literal);
   });
 
   it('falls back to sentence boundaries while preserving paragraph markup', () => {
@@ -99,4 +129,54 @@ describe('Transformation section planning', () => {
     const storyText = (values: typeof initial) => values.map(({ sourceText }) => sourceText.replace(/<[^>]+>/gu, ' ')).join(' ').replace(/\s+/gu, ' ').trim();
     expect(storyText(replanned.slice(1))).toBe(storyText(initial.slice(1)));
   });
+
+  it('shrinks the failed section even when a later unfinished section is larger', () => {
+    const sentence = (label: string) => `${label} ${'deliberate words '.repeat(20)}.`;
+    const failedText = `<p>${sentence('Failed one')} ${sentence('Failed two')}</p>`;
+    const laterText = `<p>${Array.from({ length: 8 }, (_, index) => sentence(`Later ${index + 1}`)).join(' ')}</p>`;
+    const initial = [
+      { id: 'failed', ordinal: 1, sourceText: failedText, sourceTokens: estimateTokens(failedText), imageIds: [] },
+      { id: 'later', ordinal: 2, sourceText: laterText, sourceTokens: estimateTokens(laterText), imageIds: [] }
+    ];
+
+    const replanned = replanRemainingSectionsSmaller(initial, 0);
+
+    expect(replanned[0]!.sourceTokens).toBeLessThan(initial[0]!.sourceTokens);
+  });
+
+  it('does not let a later indivisible section block recovery of the failed section', () => {
+    const sentence = (label: string) => `${label} ${'deliberate words '.repeat(20)}.`;
+    const failedText = `<p>${sentence('Failed one')} ${sentence('Failed two')}</p>`;
+    const laterText = `<p>${'one-indivisible-run '.repeat(100)}ends.</p>`;
+    const later = {
+      id: 'later', ordinal: 2, sourceText: laterText,
+      sourceTokens: estimateTokens(laterText), imageIds: []
+    };
+
+    const replanned = replanRemainingSectionsSmaller([
+      { id: 'failed', ordinal: 1, sourceText: failedText, sourceTokens: estimateTokens(failedText), imageIds: [] },
+      later
+    ], 0);
+
+    expect(replanned[0]!.sourceTokens).toBeLessThan(estimateTokens(failedText));
+    expect(replanned.at(-1)).toMatchObject({
+      id: later.id,
+      sourceText: later.sourceText,
+      sourceTokens: later.sourceTokens
+    });
+  });
+
+  it('retains a page boundary only on the first smaller retry section', () => {
+    const sentence = (label: string) => `${label} ${'deliberate words '.repeat(20)}.`;
+    const sourceText = `<p>${sentence('Page opening')} ${sentence('Page continuation')}</p>`;
+    const initial = [{
+      id: 'page-two', ordinal: 1, sourceText, sourceTokens: estimateTokens(sourceText), imageIds: [], pageBreakBefore: 2
+    }];
+
+    const replanned = replanRemainingSectionsSmaller(initial, 0);
+
+    expect(replanned.length).toBeGreaterThan(1);
+    expect(replanned.map(({ pageBreakBefore }) => pageBreakBefore)).toEqual([2, ...Array(replanned.length - 1).fill(undefined)]);
+  });
+
 });
