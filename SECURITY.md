@@ -20,3 +20,9 @@ CanonShifter aims to:
 These are response targets for this maintainer-run project.
 
 CanonShifter has no telemetry. Security diagnostics stay in the reader's Firefox profile and omit story text, provider responses, and credentials. The reader chooses when to copy and submit them.
+
+## Secret scanning
+
+Gitleaks scans repository history on every push and pull request and also runs weekly. Contributors can run `npm run secrets:scan` after installing the Gitleaks CLI. If a real key is detected, revoke it before removing it from the repository; the value remains exposed in Git history even after a later commit deletes it.
+
+GitHub's own secret scanning and push protection should also be enabled under **Settings → Code security**. Push protection can stop supported credentials before Git accepts the push.

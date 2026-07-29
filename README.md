@@ -111,8 +111,11 @@ npm run dev
 npm run verify
 npm run test:e2e
 npm run security:check
+npm run secrets:scan
 ```
 
 `npm run dev` launches a disposable Firefox development profile. `npm run verify` runs linting, tests, type checking, the production build, and extension lint. Firefox E2E tests require Firefox 140 or newer and GeckoDriver.
+
+Gitleaks scans every push and pull request in GitHub. Install the [Gitleaks CLI](https://github.com/gitleaks/gitleaks#installing) to run `npm run secrets:scan` against Git history or `npm run secrets:scan:working` against current files. A detected credential must be revoked and replaced; deleting it from a later commit does not make the exposed value safe.
 
 Security problems should be reported privately as described in [SECURITY.md](SECURITY.md). Do not include credentials, authorization headers, story text, or provider responses in a report.

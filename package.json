@@ -35,6 +35,8 @@
     "lint:extension": "node scripts/check-extension-lint.mjs",
     "audit:copy": "node scripts/audit-copy-style.mjs",
     "audit:copy:all": "node scripts/audit-copy-style.mjs --all",
+    "secrets:scan": "node scripts/scan-secrets.mjs git",
+    "secrets:scan:working": "node scripts/scan-secrets.mjs working",
     "verify": "npm run lint && npm test && npm run typecheck && npm run build && npm run lint:extension",
     "security:check": "npm run verify && npm run zip && node scripts/security-check.mjs",
     "release:check": "npm ci && CANONSHIFTER_REQUIRE_FIREFOX_140_ESR=1 npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"

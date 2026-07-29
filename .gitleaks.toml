@@ -1,0 +1,30 @@
+title = "CanonShifter secret detection"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "canonshifter-provider-api-key"
+description = "Long credential assigned to an API-key, authorization, bearer, or provider-key field"
+regex = '''(?i)(?:api[_-]?key|authorization|bearer|provider[_-]?key)[\x20\t]*[:=][\x20\t]*["'`]([a-z0-9][a-z0-9_./+=-]{19,})["'`]'''
+secretGroup = 1
+entropy = 3.0
+keywords = ["api", "key", "authorization", "bearer", "provider"]
+
+[[rules.allowlists]]
+description = "Recognizable documentation and test placeholders"
+stopwords = ["example", "placeholder", "redacted", "dummy", "fixture"]
+
+[[allowlists]]
+description = "Generated and dependency directories"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)\.git/''',
+  '''(^|/)\.output/''',
+  '''(^|/)\.wxt/''',
+  '''(^|/)\.opencode/''',
+  '''(^|/)\.codex/''',
+  '''(^|/)\.agents/''',
+  '''(^|/)\.evidence/''',
+  '''(^|/)\.paid-tests/'''
+]
