@@ -2,6 +2,13 @@ node_modules
 .output
 .wxt
 .opencode
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 .evidence/stories/
 .evidence/firefox-profile/
 .evidence/*.mjs
