@@ -40,7 +40,7 @@
     "release:check": "npm ci && CANONSHIFTER_REQUIRE_FIREFOX_140_ESR=1 npm run test:e2e && npm run verify && npm run zip && node scripts/security-check.mjs --release"
   },
   "dependencies": {
-    "fflate": "^0.8.2",
+    "fflate": "^0.8.3",
     "vue": "^3.5.0"
   },
   "devDependencies": {
